@@ -755,7 +755,13 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-counter-slot > span { font-size: 21px; line-height: 1; }
 .wl-counter-slot small { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; text-align: center; }
 .wl-counter-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.wl-counter-offer { flex: 0 0 100%; margin-bottom: 4px; font-size: 20px; font-weight: 650; color: var(--wl-amber); font-variant-numeric: tabular-nums; }
+/* 缺陷 D49：台面货物的鉴定状态（台面槽位里画不下，单独一块） */
+.wl-counter-auth { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid var(--wl-rule); border-radius: 5px; background: #0f1e2a; }
+.wl-counter-auth__title { margin: 0; font-size: 11px; letter-spacing: .06em; color: var(--wl-muted); }
+.wl-counter-auth__row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.wl-counter-auth__name { color: #e0e8ed; }
+.wl-counter-auth__state { color: var(--wl-muted); }
+.wl-counter-auth__state--guess { color: var(--wl-amber); }.wl-counter-offer { flex: 0 0 100%; margin-bottom: 4px; font-size: 20px; font-weight: 650; color: var(--wl-amber); font-variant-numeric: tabular-nums; }
 .wl-counter-offer small { margin-right: 12px; font-size: 12px; font-weight: 400; color: var(--wl-muted); }
 .wl-counter-footer .wl-btn--primary { flex: 1; background: #b5d5d1; color: #122c32; }
 .wl-counter-footer .wl-btn--primary:disabled { opacity: .45; cursor: default; }

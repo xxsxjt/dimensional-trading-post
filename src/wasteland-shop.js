@@ -59,16 +59,18 @@
   // 真相（item.genuine）留在 shop 侧，不出仓库。
   function _publicAuthenticity(item) {
     if (!item || !item.appraised || !item.appraisal) {
-      return { appraised: false, verdict: null, confidence: 0 };
+      return { appraised: false, verdict: null, confidence: 0, binding: false, attempts: 0 };
     }
     return {
       appraised: true,
       verdict: item.appraisal.verdict,
       confidence: item.appraisal.confidence,
-      method: item.appraisal.method
+      method: item.appraisal.method,
+      /* 缺陷 D47：界面要靠它判断「这一眼算不算数」。 */
+      binding: item.appraisal.binding !== false,
+      attempts: item.appraisalAttempts || 0
     };
   }
-
   function adaptItem(item) {
     var sku = Core.ITEM_CATALOG[item.skuId] || {};
     var rot = !!item.rotated;
@@ -87,10 +89,11 @@
     delete out.genuine;
     out.appraised = auth.appraised;
     out.appraisal = auth.appraised ? {
-      verdict: auth.verdict, confidence: auth.confidence, method: auth.method
+      verdict: auth.verdict, confidence: auth.confidence, method: auth.method,
+      binding: auth.binding
     } : null;
-    out.fake = auth.appraised ? auth.verdict === 'fake' : false;
-    return out;
+    out.appraisalAttempts = auth.attempts;
+    out.fake = auth.appraised ? auth.verdict === 'fake' : false;    return out;
   }
 
   function adaptGrid(coreGrid, selId) {
@@ -120,10 +123,11 @@
         quality: item.quality,
         appraised: auth.appraised,
         appraisal: auth.appraised ? {
-          verdict: auth.verdict, confidence: auth.confidence, method: auth.method
+          verdict: auth.verdict, confidence: auth.confidence, method: auth.method,
+          binding: auth.binding
         } : null,
-        fake:    auth.appraised ? auth.verdict === 'fake' : false,
-        icon:    _itemIcon(item, sku),
+        appraisalAttempts: auth.attempts,
+        fake:    auth.appraised ? auth.verdict === 'fake' : false,        icon:    _itemIcon(item, sku),
         color:   CATEGORY_COLOR[cat] || '#7a8fa8'
       };
     });
@@ -1536,8 +1540,28 @@
   //   · 界面显示鉴定/议价技能（缺陷 D43），玩家才知道技能在长。
   //   · 柜台上没鉴定的货，出价按「未证实的真货」算（fakePenalty 不生效），
   //     鉴出是假的才压价 —— 玩家有动力先查再卖。
-  var APPRAISE_COST = 0;   // 鉴定不花钱，代价是时间（体力）与技能
-
+  /* 缺陷 D48：鉴定的代价。
+   *
+   * 以前这里只有一个 APPRAISE_COST = 0，而且**全文只出现一次** ——
+   * 是个没人用的死常量：把它改成 5 也不会有任何行为变化。
+   * 而旁边那句注释写着「代价是时间（体力）与技能」，
+   * 实际上鉴定既不花钱也不花体力，技能是唯一的长线。
+   *
+   * 现在把两半都写清楚，并且都**真的接上**：
+   *   APPRAISE_COST —— 第一次看**不花钱**。这是故意的：
+   *     鉴定必须人人能起步，否则新手一件货都查不了，
+   *     「交易即练习」这条成长线从第一天就断了。
+   *   APPRAISE_RETRY_COST —— **再看一眼**要花体力，而且一次比一次贵。
+   *     错判要能翻案，但翻案不能免费：免费的话玩家可以刷到满意为止，
+   *     鉴定技能的意义就归零了。体力从这一刻起才真的参与鉴定。
+   *   APPRAISE_BINDING_SKILL —— 眼力到这个数，结论才算数。
+   *   APPRAISE_MAX_ATTEMPTS —— 一件货最多看几眼（1 次首看 + 3 次复核）。
+   */
+  var APPRAISE_COST = 0;             // 第一次鉴定的**金钱**代价（故意是 0）
+  var APPRAISE_RETRY_COST = 8;       // 「再看一眼」的起步体力代价
+  var APPRAISE_RETRY_STEP = 6;       // 每多看一眼再涨这么多
+  var APPRAISE_MAX_ATTEMPTS = 4;     // 一件货最多看几眼
+  var APPRAISE_BINDING_SKILL = 1;    // 眼力 ≥ 1，结论才「算数」
   // 这个品类的鉴定技能（0-100）。
   function _identifySkill(category) {
     if (!state.playerSkill || !state.playerSkill.identify) return 0;
@@ -1556,31 +1580,57 @@
     return out;
   }
 
-  // 鉴定一件货。返回 {verdict, confidence, method}。
+  // 鉴定一件货。返回 {verdict, confidence, method, binding}。
   // 与 NPC.evaluateTrade 共用同一套判定，但**判定者换成了玩家**：
   // 玩家没有「鉴定专家」标签，靠的是自己的眼力（技能）。
+  //
+  // 缺陷 D47 / D48：**没练过眼力时，鉴定什么也看不出来。**
+  //
+  // 以前的写法是：
+  //     if (skill < 0.1) conf = 0.5 + (Math.random() - 0.5) * 0.6;
+  // 也就是纯噪声 —— 真货和仿品拿到的结论分布**完全一样**
+  // （探针实测 83 真 / 74 假 / 143 看不准，对 83 真 / 74 假 / 143 看不准）。
+  // 一条零信息的动作，却照样产出 25.8% 的「是仿品」这种**硬结论**，
+  // 于是玩家拿到一件**真货**、因为自己眼力不足被判死刑：
+  //   柜台拦下它 → 无处可卖 → 也没有任何翻案入口 → 永久死锁。
+  //
+  // 顺带查过另一支：skill ≥ 10 时真货的 conf 下界是 0.545 > 0.35，
+  // 也就是**真货永远不可能被判成仿品** ——
+  // 死锁完全来自「没练过眼力」这一支。
+  //
+  // 现在：
+  //   · 眼力没练出来 → 如实说「看不准」，结论 binding=false；
+  //     binding=false 的结论**不拦柜台、不改卖价**（等价于没查），
+  //     界面上写明「这一眼不算数」。
+  //   · 眼力练出来（skill ≥ APPRAISE_BINDING_SKILL）→ 硬结论才算数，
+  //     而这一支本来就准（真货不会误判、仿品不会误判）。
+  //   · 玩家仍可以「再看一眼」翻案，但要花体力（见 reappraiseItem）。
   function _appraiseItem(item) {
     if (!item) return null;
     var skill = _identifySkill(item.category) / 100;
 
     // 玩家手里的放大镜/检测仪之类的工具？先不引入道具系统，
-    // 这里只用技能值。但技能为 0 时也允许鉴定 ——
-    // 只是结论很可能「看不准」，这正是低技能的代价。
-    var conf;
-    if (skill < 0.1) {
-      // 完全没练过眼力：几乎纯猜。
-      conf = 0.5 + (Math.random() - 0.5) * 0.6;
-    } else {
-      var noise = (1 - skill) * 0.6;
-      var trueConf = item.genuine === false ? 0.2 - skill * 0.15 : 0.8 + skill * 0.15;
-      conf = trueConf + (Math.random() - 0.5) * noise;
-      conf = Math.max(0.05, Math.min(0.95, conf));
+    // 这里只用技能值。但眼力为 0 时也允许鉴定 ——
+    // 只是这时候**看不出来**，这正是低眼力的代价。
+    if (_identifySkill(item.category) < APPRAISE_BINDING_SKILL) {
+      // 一点眼力都没有：这一次什么也没看出来。
+      // 「看不准」是诚实的答案 —— 硬说「是仿品」那是拿噪声冒充结论。
+      return { verdict: 'uncertain', confidence: 0.5, method: 'skill', binding: false };
     }
+    var noise = (1 - skill) * 0.6;
+    var trueConf = item.genuine === false ? 0.2 - skill * 0.15 : 0.8 + skill * 0.15;
+    var conf = trueConf + (Math.random() - 0.5) * noise;
+    conf = Math.max(0.05, Math.min(0.95, conf));
     var verdict = conf > 0.5 ? 'authentic' : 'fake';
     if (Math.abs(conf - 0.5) < 0.15) verdict = 'uncertain';
-    return { verdict: verdict, confidence: Math.round(conf * 100) / 100, method: 'skill' };
+    return {
+      verdict: verdict,
+      confidence: Math.round(conf * 100) / 100,
+      method: 'skill',
+      /* 这一眼**算数**：眼力练出来了，硬结论才敢当依据。 */
+      binding: true
+    };
   }
-
   var APPRAISAL_LABEL = {
     authentic: '看着是真货',
     fake: '是仿品',
@@ -1593,18 +1643,39 @@
     if (!result) return null;
     item.appraised = true;
     item.appraisal = result;
+    /* 缺陷 D47：记下这是第几眼。
+     * 玩家要看得见自己鉴了几次、每次结论算不算数，
+     * 才知道这一眼该信几分、还能不能再看。 */
+    item.appraisalAttempts = (item.appraisalAttempts || 0) + 1;
     /* 缺陷 D42：鉴定结论写进备注。
      * 备注块（.wl-detail__notes）CSS 早就是为它写的，
      * 但 D32 只补了渲染的半边 —— 没有任何一处写过 notes，
      * 所以备注永远是空字符串。现在真的写了。 */
     var label = APPRAISAL_LABEL[result.verdict] || '看不准';
-    var line = '鉴定：' + label + '（把握 ' + Math.round(result.confidence * 100) + '%）';
+    var line = '鉴定：' + label + '（真货可能 ' + Math.round(result.confidence * 100) + '%）';
+    if (result.binding === false) line += ' —— 这一眼不算数';
     if (item.notes) {
       if (item.notes.indexOf(line) === -1) item.notes = item.notes + '\n' + line;
     } else {
       item.notes = line;
     }
     return result;
+  }
+  // 这一条结论**算不算数**。
+  //
+  // binding=false = 这一次是「没练出眼力的瞎猜」，不能当依据：
+  //   不拦柜台、不改卖价（等价于没查过）。
+  // 老存档里的结论没有 binding 字段（旧版写的），
+  // 那时写下的结论一律按「算数」处理，保持既有语义。
+  function _appraisalBinding(item) {
+    if (!item || !item.appraised || !item.appraisal) return false;
+    return item.appraisal.binding !== false;
+  }
+
+  // 「再看一眼」的体力代价：一次比一次贵。
+  function _appraisalRetryCost(item) {
+    var attempts = (item && item.appraisalAttempts) || 0;
+    return APPRAISE_RETRY_COST + APPRAISE_RETRY_STEP * Math.max(0, attempts - 1);
   }
 
   // 公开的鉴定动作：给仓库里（或柜台上）的一件货做鉴定。
@@ -1613,16 +1684,133 @@
     _lockWorld();
     var item = _findItemAnywhere(itemId);
     if (!item) return null;
-    if (item.appraised && item.appraisal) return item.appraisal;
+    /* 缺陷 D47：结论不再「一次定终身」。
+     *
+     * 以前这里只要有结论就直接返回，于是：
+     *   玩家眼力不足 → 结论写成 fake → 柜台把它拦下 →
+     *   柜台上架是唯一出货渠道 → 这件**真货**永远卖不掉，
+     *   而且玩家**没有任何办法翻案**。
+     *
+     * 现在分两种：
+     *   · 结论算数（binding）→ 不重掷，幂等（眼力练出来的人一眼定案）；
+     *   · 结论不算数（binding=false）→ 允许重看一次（免费）。
+     *     眼力练出来之后，这个动作会自动给出真正的结论。
+     */
+    if (item.appraised && item.appraisal && _appraisalBinding(item)) {
+      return item.appraisal;
+    }
+    /* 缺陷 D48：第一次鉴定的**金钱**代价。
+     *
+     * 以前这里有个 APPRAISE_COST = 0，全文只出现一次 ——
+     * 把它改成 5 也不会有任何行为变化，是个纯死常量，
+     * 「代价是时间（体力）与技能」那半句从来没落地过。
+     *
+     * 现在它真的参与结算：
+     *   第一次看 —— 免费（APPRAISE_COST = 0）。
+     *     这是故意的：鉴定必须人人能起步，否则新手一件货都查不了，
+     *     「交易即练习」这条成长线从第一天就断了。
+     *   「再看一眼」—— 花体力（见 reappraiseItem）。
+     *
+     * 常量被消费了，改它就有效果 ——
+     * 这正是 D48 说的「死常量」该有的反面。 */
+    if (APPRAISE_COST > 0) {
+      if (state.gold < APPRAISE_COST) {
+        state.todayEvents.push(_makeEvent('appraise_no_gold', '鉴定费不够',
+          '鉴定一件货要 ¤' + APPRAISE_COST + '，当前余额只剩 ¤' + state.gold + '。'));
+        render();
+        return item.appraisal || null;
+      }
+      state.gold -= APPRAISE_COST;
+    }
+    var wasBinding = _appraisalBinding(item);
     var result = _appraiseItemInState(item);
     state.todayEvents.push(_makeEvent('appraise', '鉴定',
       '【' + item.name + '】' + (APPRAISAL_LABEL[result.verdict] || '看不准') +
-      '（把握 ' + Math.round(result.confidence * 100) + '%）。'));
+      '（真货可能 ' + Math.round(result.confidence * 100) + '%）' +
+      (result.binding === false
+        ? ' —— 眼力不够，这一眼不算数。'
+        : '。' + (wasBinding ? '' : ''))));
+    /* 缺陷 D49：柜台上已经摆着的货，结论变了出价必须跟着变。 */
+    _refreshCounterOfferAfterAppraisal(item);
     Core.saveGame(state);
     render();
     return result;
   }
 
+  // 缺陷 D47：玩家可以要求**复核**（再看一眼）。
+  //
+  // 上面那条是「结论不算数时自动重看」；
+  // 这一条是「结论已经算数，但我就是怀疑自己这一眼」——
+  // 玩家有权怀疑自己的第一眼，尤其在眼力刚够格的时候。
+  //
+  // 复核不是白给的：
+  //   · 花体力（缺陷 D48：这一步才让「代价是体力」真的落地）；
+  //   · 一次比一次贵；
+  //   · 次数记在 item.appraisalAttempts 里，界面显示得出。
+  //
+  // 眼力不够时不给复核 —— 再看一眼也是白看，
+  // 要长眼力只能靠「交易即练习」多卖几件这类的货。
+  function reappraiseItem(itemId) {
+    if (state.gameOver) return null;
+    _lockWorld();
+    var item = _findItemAnywhere(itemId);
+    if (!item) return null;
+    if (!item.appraised || !item.appraisal) return appraiseItem(itemId);
+    if (_identifySkill(item.category) < APPRAISE_BINDING_SKILL) {
+      state.todayEvents.push(_makeEvent('appraise_untrained', '眼力不够',
+        '【' + item.name + '】现在这双眼睛看不出真假，再看也是白看 —— 多卖几件这类的货。'));
+      render();
+      return item.appraisal;
+    }
+    var attempts = item.appraisalAttempts || 0;
+    if (attempts >= APPRAISE_MAX_ATTEMPTS) {
+      state.todayEvents.push(_makeEvent('appraise_limit', '看不动了',
+        '【' + item.name + '】已经看了 ' + attempts + ' 眼，还是这个说法。'));
+      render();
+      return item.appraisal;
+    }
+    /* 缺陷 D48：复核要花体力。体力不够就**不花钱也不改结论**。 */
+    var cost = _appraisalRetryCost(item);
+    if (_stamina() < cost) {
+      state.todayEvents.push(_makeEvent('appraise_no_stamina', '体力不够',
+        '再看一眼要 ' + cost + ' 点体力，当前只剩 ' + Math.floor(_stamina()) + ' 点。'));
+      render();
+      return item.appraisal;
+    }
+    _spendStamina(cost);
+    /* 清掉旧结论，重新判一次。 */
+    item.appraised = false;
+    item.appraisal = null;
+    var result = _appraiseItemInState(item);
+    state.todayEvents.push(_makeEvent('reappraise', '复核',
+      '【' + item.name + '】再看一眼（-' + cost + ' 体力）：' +
+      (APPRAISAL_LABEL[result.verdict] || '看不准') +
+      '（真货可能 ' + Math.round(result.confidence * 100) + '%）。'));
+    /* 缺陷 D49：柜台上的货改了结论，出价必须重算。 */
+    _refreshCounterOfferAfterAppraisal(item);
+    Core.saveGame(state);
+    render();
+    return result;
+  }
+
+  // 缺陷 D49：鉴定结论变了，柜台出价跟着重算。
+  //
+  // 以前 appraiseItem 写完结论就 saveGame + render，
+  // **不重算柜台出价**。于是：
+  //   柜台上摆着一件货 → 玩家把它鉴了 → 结论是仿品
+  //   → 出价纹丝不动（仿品本该只值 35%）
+  //   → 玩家按原价成交，白丢 65% 的价差，界面还一句提示都没有。
+  //
+  // 这条链上柜台**已经有这件货**才需要重算；
+  // 还没上柜台的货被柜台拦下（handleCounterDrop），不归这里管。
+  function _refreshCounterOfferAfterAppraisal(item) {
+    var cs = state.counterState;
+    if (!cs || !item || !item.id) return false;
+    if (!Array.isArray(cs.slots) || cs.slots.indexOf(item.id) === -1) return false;
+    if (cs.phase !== 'active' && cs.phase !== 'negotiating') return false;
+    evaluateCounterOffer();
+    return true;
+  }
   // 找一件货：先看仓库，再看柜台，再看待领区。
   function _findItemAnywhere(itemId) {
     var entry = state.grid && state.grid.items ? state.grid.items[itemId] : null;
@@ -2874,15 +3062,22 @@
      *
      * 没鉴过的货照常能上柜台 —— 「未证实的真货」按真货估值，
      * 那才是鉴定这件事的赌注所在。 */
+    /* 缺陷 D47：只拦**算数**的仿品结论。
+     *
+     * 眼力不足时那一眼是瞎猜（binding=false），
+     * 拿瞎猜当依据把货拦下，等于「因为你自己眼力差所以不许卖」——
+     * 那不是保护玩家，那是拿噪声冒充结论。
+     * 这样的货照常能上柜台：「未证实的真货」按真货估值，
+     * 这正是鉴定这件事的赌注所在。 */
     if (entry.item.appraised && entry.item.appraisal &&
-        entry.item.appraisal.verdict === 'fake') {
+        entry.item.appraisal.verdict === 'fake' &&
+        _appraisalBinding(entry.item)) {
       state.todayEvents.push(_makeEvent('counter_fake_blocked', '这件是仿品',
         '「' + entry.item.name + '」鉴定出来是仿品，摆在柜台上只会被压价贱卖。' +
         '换一件没问题的货吧。'));
       render();
       return;
     }
-
     // 从仓库取出
     Core.remove(state.grid, itemId);
     cs.slots[slotIdx] = itemId;
@@ -3140,13 +3335,17 @@
       }
       totalValue += truthPrice;
 
-      var verdict = (item.appraised && item.appraisal) ? item.appraisal.verdict : null;
+      /* 缺陷 D47 / D49：只有**算数**的结论才影响卖价。
+       * 眼力不足时那一眼是瞎猜，拿它压价 25%/65% 是拿噪声当依据 ——
+       * 于是「眼力差的人卖货天生少赚」，而他根本没法通过练习改善，
+       * 因为练习正是鉴定技能唯一的来源。 */
+      var verdict = (item.appraised && item.appraisal && _appraisalBinding(item))
+        ? item.appraisal.verdict : null;
       if (item.genuine === false && verdict === 'fake') {
         fakePenalty = Math.min(fakePenalty, 0.35);
       } else if (verdict === 'uncertain') {
         fakePenalty = Math.min(fakePenalty, 0.75);
-      }
-    });
+      }    });
 
     // 他不收的货：只肯按两成价格清走（几乎是贱卖），
     // 而且不计入 wants 匹配。这样「工地采购不收药品」才有实际后果，
@@ -4473,8 +4672,11 @@
               /* 缺陷 D41：详情面板的「鉴定」按钮。
                * 返回鉴定结论 —— 界面要拿它刷新显示。 */
               return appraiseItem(id);
-            });
-          }
+            }, function (id) {
+              /* 缺陷 D47：详情面板的「再看一眼」按钮。
+               * 错判要能翻案 —— 但翻案有代价（体力），不是无限刷。 */
+              return reappraiseItem(id);
+            }, { retryCost: APPRAISE_RETRY_COST, bindingSkill: APPRAISE_BINDING_SKILL });          }
           UI.renderGrid(gridEl, adaptGrid(state.grid, selectedItemId), gridCb);
         },
         onDrop: function (payload) {
@@ -4513,17 +4715,26 @@
         // 收下他带来的货：这是前期唯一的进货方式
         onTakeOffer:   function (offerId, qty) {
           if (state.counterState.npcId) buyFromVisitor(state.counterState.npcId, offerId, qty);
-        }
-      };
-      if (UI.renderCounter) {
+        },
+        /* 缺陷 D49：台面上的货也要能就地查 —— 成交前才查最容易晚。 */
+        onAppraiseItem: function (itemId) { return appraiseItem(itemId); },
+        onReappraiseItem: function (itemId) { return reappraiseItem(itemId); }
+      };      if (UI.renderCounter) {
         var counterData = Object.assign({}, state.counterState, {
+          /* 缺陷 D49：台面上的货要带上鉴定状态和玩家的眼力，
+           * 界面才能标出「这件查过了 / 没查过 / 这一眼不算数」，
+           * 并给出就地复核的入口。 */
           slots: state.counterState.slots.map(function (id) {
             var item = id && state._counterItems && state._counterItems[id];
-            return item ? adaptItem(item) : null;
+            if (!item) return null;
+            var out = adaptItem(item);
+            out.identifySkill = _identifySkill(item.category);
+            return out;
           }),
-          offers: (state.counterState.npc && state.counterState.npc.offers) || []
-        });
-        UI.renderCounter(counterEl, counterData, counterCb);
+          offers: (state.counterState.npc && state.counterState.npc.offers) || [],
+          reappraiseCost: APPRAISE_RETRY_COST,
+          bindingSkill: APPRAISE_BINDING_SKILL
+        });        UI.renderCounter(counterEl, counterData, counterCb);
       } else {
         _renderCounterFallback(counterEl, state.counterState, counterCb);
       }
@@ -4599,8 +4810,10 @@
         }, function (id) {
           /* 缺陷 D41：详情面板的「鉴定」按钮。 */
           return appraiseItem(id);
-        });
-      } else {
+        }, function (id) {
+          /* 缺陷 D47：详情面板的「再看一眼」按钮。 */
+          return reappraiseItem(id);
+        }, { retryCost: APPRAISE_RETRY_COST, bindingSkill: APPRAISE_BINDING_SKILL });      } else {
         selectedItemId = null;
         detailEl.innerHTML = '<p class="wl-empty">点击仓库中的物品查看详情。</p>';
       }
@@ -5471,7 +5684,8 @@
     getState: function () { return state ? JSON.parse(JSON.stringify(state)) : null; },
     /* 缺陷 D41：鉴定动作。界面上「鉴定一下」按钮走的就是它。 */
     appraiseItem: function (itemId) { return appraiseItem(itemId); },
-    restart: function () {
+    /* 缺陷 D47：复核动作。 */
+    reappraiseItem: function (itemId) { return reappraiseItem(itemId); },    restart: function () {
       try { root.localStorage.removeItem(SAVE_KEY); } catch (e) {}
       state = null;
       if (root.document) {

@@ -263,6 +263,7 @@ const TEST_SUITES = [
   ['economy-contract', 'tests/economy-contract.cjs'],
   ['authenticity-contract', 'tests/authenticity-contract.cjs'],
   ['auction-clue-contract', 'tests/auction-clue-contract.cjs'],
+  ['appraisal-contract', 'tests/appraisal-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -338,7 +339,8 @@ const REPORTED_SUITE_ITEMS = [
   ['tests/debt-contract.cjs', 17],
   ['tests/economy-contract.cjs', 7],
   ['tests/authenticity-contract.cjs', 23],
-  ['tests/auction-clue-contract.cjs', 18]
+  ['tests/auction-clue-contract.cjs', 18],
+  ['tests/appraisal-contract.cjs', 34]
 ];
 ok('报告声明的各套件条数与真实 PASS 条数一致',
   REPORTED_SUITE_ITEMS.every(([rel, n]) => {
@@ -2170,8 +2172,17 @@ ok('D42 鉴定结论必须写进 item.notes',
   /item\.notes\s*=/.test(shopSrc41) && /鉴定：/.test(shopSrc41),
   '备注块 CSS 早就是为它写的，notes 却恒为空串');
 ok('D42 备注必须带上结论和把握程度',
-  /鉴定：['"]?\s*\+\s*label/.test(shopSrc41) && /把握/.test(shopSrc41),
+  /鉴定：['"]?\s*\+\s*label/.test(shopSrc41) &&
+  /真货可能/.test(shopSrc41),
   '只写「鉴定：仿品」不写把握，玩家无法决定信不信');
+/* 缺陷 D47 顺带把「把握 X%」改成了「真货可能 X%」——
+ * confidence 这个数在代码里的含义是 P(真货)，
+ * 标成「把握」玩家会读成「有把握认出是假」，方向正好反了。
+ * 所以这里查的是「备注里必须带一个百分比」，
+ * 而不是死抠那两个字。 */
+ok('D42 备注里的把握程度必须是个百分比',
+  /Math\.round\(result\.confidence\s*\*\s*100\)\s*\+\s*'\s*%/.test(shopSrc41),
+  '写「把握」而不给数 = 玩家还是没法判断信不信');
 ok('D42 详情面板必须渲染备注',
   /notes/.test(uiSrc41),
   '写了不渲染 = 还是死字段');
@@ -2317,6 +2328,133 @@ ok('D44-D46 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /auction-clue-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── D47–D49：鉴定链的三处连环缺陷 ───────────────────────
+ *
+ * D47 真货被误判成仿品 → 永久死锁（唯一出货渠道把货拦死，且无翻案出口）
+ * D48 APPRAISE_COST 是死常量；「代价是体力」只是注释
+ * D49 柜台上的货改了结论，出价不重算
+ *
+ * 这一轮的验收标准比前面几轮都高：
+ * 不光要「代码写了」，还要「测试真的在守门」。
+ * 所以下面除了查源码结构，还要**真的跑一遍变异套件** ——
+ * 把每一处修复逐个破坏掉，看回归测试会不会报警。
+ * 会写测试但测试抓不住缺陷，等于没修。 */
+const shopCode47 = src('src/wasteland-shop.js');
+const uiCode47 = src('src/wasteland-ui.js');
+
+/* ── D47：结论算不算数 ─────────────────────────────────── */
+ok('D47 鉴定结论必须带 binding 字段',
+  /binding\s*:/.test(shopCode47),
+  '没有这个字段就分不清「看清了」和「瞎猜」');
+ok('D47 眼力不够时结论必须不算数',
+  /APPRAISE_BINDING_SKILL/.test(shopCode47) &&
+  /binding\s*:\s*false/.test(shopCode47),
+  '眼力不够还出硬结论 = 误判直接变死刑');
+ok('D47 眼力够了时结论必须算数',
+  /binding\s*:\s*true/.test(shopCode47),
+  '练出来的眼力必须真的说话算数');
+ok('D47 必须有一个「结论算不算数」的判定函数',
+  /function\s+_appraisalBinding/.test(shopCode47),
+  '每个调用点各判一次 = 迟早有一处判错');
+ok('D47 柜台拦仿品必须先问结论算不算数',
+  /_appraisalBinding\(entry\.item\)/.test(shopCode47),
+  '不问就算数 = 瞎猜也拦货，真货被冤死');
+ok('D47 估值压价必须先问结论算不算数',
+  /_appraisalBinding\(item\)/.test(shopCode47),
+  '不问就算数 = 瞎猜也压价，玩家白亏 25%');
+ok('D47 玩家必须有一条翻案出口',
+  /function\s+reappraiseItem/.test(shopCode47) &&
+  /reappraiseItem\s*:/.test(shopCode47),
+  '不能翻案的误判就是死锁');
+ok('D47 复核次数必须有上限',
+  /APPRAISE_MAX_ATTEMPTS/.test(shopCode47),
+  '无限重掷 = 鉴定技能归零');
+
+/* ── D48：代价必须真的落地 ─────────────────────────────── */
+ok('D48 APPRAISE_COST 必须被代码消费（不是死常量）',
+  (() => {
+    const body = shopCode47.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    return (body.match(/APPRAISE_COST\b/g) || []).length >= 2;
+  })(),
+  '只声明不使用 = 改它没有任何行为变化（这正是缺陷本身）');
+ok('D48 复核必须扣体力',
+  /_spendStamina\(cost\)/.test(shopCode47),
+  '「代价是体力」不能只是一句注释');
+ok('D48 复核费用必须随次数递增',
+  /APPRAISE_RETRY_COST\s*\+\s*APPRAISE_RETRY_STEP\s*\*/.test(shopCode47),
+  '一次比一次贵 = 翻案不免费');
+ok('D48 体力不够时不得改结论',
+  /_stamina\(\)\s*<\s*cost/.test(shopCode47),
+  '收不到钱却把结论改了 = 白嫖');
+ok('D48 界面必须显示「真货可能 X%」',
+  /真货可能/.test(uiCode47),
+  '这个 confidence 是 P(真货)，标成「把握」玩家会读反');
+
+/* ── D49：柜台出价必须跟着结论走 ───────────────────────── */
+ok('D49 鉴定后必须重算柜台出价',
+  /function\s+_refreshCounterOfferAfterAppraisal/.test(shopCode47) &&
+  /_refreshCounterOfferAfterAppraisal\(item\)/.test(shopCode47),
+  '结论变了出价不变 = 玩家按原价成交，白丢 65%');
+ok('D49 复核后也必须重算柜台出价',
+  (() => {
+    const i = shopCode47.indexOf('function reappraiseItem');
+    const j = shopCode47.indexOf('function _refreshCounterOfferAfterAppraisal');
+    if (i < 0 || j < 0) return false;
+    const body = shopCode47.slice(i, j);
+    return /_refreshCounterOfferAfterAppraisal/.test(body);
+  })(),
+  '复核改的也是结论');
+ok('D49 柜台载荷必须带每件货的鉴定状态',
+  /appraisal\s*[:=]/.test(shopCode47) && /identifySkill/.test(shopCode47),
+  '界面拿不到状态就画不出「这件查过没有」');
+ok('D49 台面必须画出鉴定状态',
+  /wl-counter-auth/.test(uiCode47),
+  '整套 CSS 是死样式 = 界面其实什么都没画');
+ok('D49 界面必须说「未鉴定」',
+  /未鉴定/.test(uiCode47),
+  '查没查过必须看得出来');
+
+/* ── D47–D49：变异套件必须真的在守门 ─────────────────────
+ *
+ * 前面每轮都写过「变异测试」，但这一轮吃过亏：
+ * 变异套件一开始只抓住 9/16 —— 剩下 7 条「测试抓不住」，
+ * 也就是说**那些回归测试是摆设**，通过它们不代表行为是对的。
+ *
+ * 所以这里不写死「16 条」，而是**真的跑一遍**，
+ * 要求全部抓住、零漏网、零跳过。
+ * 写死数字的话，改了实现忘了改这里，数字就成了假账。 */
+const appraisalMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/appraisal-contract-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const appraisalMutOut = (appraisalMut.stdout || '') + (appraisalMut.stderr || '');
+const mutTotal = (appraisalMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const mutCaught = Number(mutTotal[1] || 0);
+const mutAll = Number(mutTotal[2] || 0);
+const mutMissed = (appraisalMutOut.match(/^MISSED/gm) || []).length;
+const mutSkipped = (appraisalMutOut.match(/^SKIP/gm) || []).length;
+ok('D47-D49 变异套件全部变异都被抓住',
+  appraisalMut.status === 0 && mutAll > 0 && mutCaught === mutAll && mutMissed === 0 && mutSkipped === 0,
+  '抓住 ' + mutCaught + '/' + mutAll + ' 漏网 ' + mutMissed + ' 跳过 ' + mutSkipped +
+  ' 退出码 ' + appraisalMut.status);
+
+/* ── D47–D49 测试文件必须存在并登记 ─────────────────────── */
+ok('D47-D49 鉴定契约回归文件存在',
+  existsSync(resolve(root, 'tests/appraisal-contract.cjs')));
+ok('D47-D49 鉴定契约变异测试文件存在',
+  existsSync(resolve(root, 'tests/appraisal-contract-mutation.cjs')));
+ok('D47-D49 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:appraisal'] && pkg.scripts['test:appraisal:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D47-D49 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /appraisal-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

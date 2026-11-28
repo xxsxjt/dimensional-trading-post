@@ -444,6 +444,47 @@
       extra.appendChild(renderSlots(8, slots.length));
       container.appendChild(extra);
     }
+    /* 缺陷 D49：台面上的货，鉴定状态必须看得见，而且能就地查。
+     *
+     * 以前台面只画图标和名字 —— 玩家把货摆上去之后，
+     * 既看不出这件查没查过，也没法在成交前补查一眼。
+     * 而「成交前才查」恰恰是最容易晚的一步：
+     * 查出来是仿品，出价已经按原价报过一次了。 */
+    var heldItems = slots.filter(Boolean);
+    if (heldItems.length) {
+      var authPanel = el('div', {class:'wl-counter-auth'});
+      authPanel.appendChild(el('h3', {class:'wl-counter-auth__title'}, '台面上的货 · 鉴定'));
+      heldItems.forEach(function (item) {
+        var a = item.appraisal || null;
+        var isBinding = !!(a && a.binding !== false);
+        var stateText = !item.appraised ? '未鉴定'
+          : (a.verdict === 'fake' ? '是仿品'
+            : (a.verdict === 'uncertain' ? '看不准' : '看着是真货'));
+        var row = el('div', {class:'wl-counter-auth__row'});
+        row.appendChild(el('span', {class:'wl-counter-auth__name'}, item.name || '货物'));
+        row.appendChild(el('span', {class:'wl-counter-auth__state' +
+          (item.appraised ? (isBinding ? '' : ' wl-counter-auth__state--guess') : '')},
+          stateText + (item.appraised && !isBinding ? '（不算数）' : '')));
+        var eyeNow = Math.floor(item.identifySkill || 0);
+        var trained = eyeNow >= (s.bindingSkill == null ? 1 : s.bindingSkill);
+        if (!item.appraised && cb.onAppraiseItem) {
+          var b1 = el('button', {type:'button',class:'wl-btn wl-btn--sm','aria-label':'鉴定 ' + (item.name || '货物')}, '🔍 查一下');
+          on(b1, 'click', function () { cb.onAppraiseItem(item.id); });
+          row.appendChild(b1);
+        } else if (item.appraised && !isBinding && trained && cb.onAppraiseItem) {
+          var b2 = el('button', {type:'button',class:'wl-btn wl-btn--sm','aria-label':'重新鉴定 ' + (item.name || '货物')}, '🔍 重新查');
+          on(b2, 'click', function () { cb.onAppraiseItem(item.id); });
+          row.appendChild(b2);
+        } else if (isBinding && trained && cb.onReappraiseItem) {
+          var b3 = el('button', {type:'button',class:'wl-btn wl-btn--sm','aria-label':'再看一眼 ' + (item.name || '货物')},
+            '🔁 再看一眼（' + (s.reappraiseCost == null ? 8 : s.reappraiseCost) + ' 体力）');
+          on(b3, 'click', function () { cb.onReappraiseItem(item.id); });
+          row.appendChild(b3);
+        }
+        authPanel.appendChild(row);
+      });
+      container.appendChild(authPanel);
+    }
     var footer = el('div', {class:'wl-counter-footer'});
     var offer = el('div', {class:'wl-counter-offer'});
     offer.appendChild(el('small', {}, '商旅出价'));
@@ -456,8 +497,7 @@
     on(cancelBtn, 'click', function () { if (cb.onCancel) cb.onCancel(); });
     footer.appendChild(confirmBtn);
     footer.appendChild(cancelBtn);
-    container.appendChild(footer);
-  }
+    container.appendChild(footer);  }
 
   function renderNpcQueue(container, npcs, callbacks) {
     var list = npcs || [], cb = callbacks || {};
@@ -729,9 +769,11 @@
     });
   }
 
-  function renderItemDetail(container, item, tools, playerSkill, marketPrice, onRotate, onAppraise) {
-    ensureStyles();
-    if (!item) { container.innerHTML = ''; return; }
+  function renderItemDetail(container, item, tools, playerSkill, marketPrice, onRotate, onAppraise, onReappraise, appraisalOpts) {
+    var aOpts = appraisalOpts || {};
+    var retryCost = aOpts.retryCost == null ? 8 : aOpts.retryCost;
+    var bindSkill = aOpts.bindingSkill == null ? 1 : aOpts.bindingSkill;
+    ensureStyles();    if (!item) { container.innerHTML = ''; return; }
     var conf = typeConf(item.type || item.category);
 
     container.innerHTML = '';
@@ -823,10 +865,48 @@
       var resText = v2 === 'fake' ? '是仿品'
         : (v2 === 'uncertain' ? '看不准' : '看着是真货');
       authBox.appendChild(el('b', {class:resClass}, '鉴定：' + resText));
+      /* 「把握」这个词在原来那个数字上是有歧义的：
+       * confidence 是「这件货是真货的概率」，
+       * 一件十拿九稳的仿品会显示成「把握 5%」——
+       * 明明是十拿九稳，却读作「几乎没把握」。
+       * 现在说清楚它是哪个概率。 */
       authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
         style: 'display:block;margin-top:3px;'},
-        '把握 ' + Math.round((item.appraisal.confidence || 0) * 100) + '%'));
-    } else {
+        '真货可能 ' + Math.round((item.appraisal.confidence || 0) * 100) + '%'));
+      /* 缺陷 D47：这一眼**算不算数**，玩家必须看得见。
+       * 不然他分不清「我看清了」和「我瞎猜的」。 */
+      var eyeNow = Math.floor(typeof playerSkill === 'number' ? playerSkill : 0);
+      var isBinding = item.appraisal.binding !== false;
+      authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+        style: 'display:block;margin-top:3px;'},
+        '眼力 ' + eyeNow + '/100 —— ' + (isBinding ? '这一眼算数' : '这一眼不算数')));
+      var looked = item.appraisalAttempts || 0;
+      if (looked > 1) {
+        authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+          style: 'display:block;margin-top:3px;'},
+          '这是第 ' + looked + ' 眼'));
+      }
+      /* 翻案出口（缺陷 D47）：看着不把握的一眼，玩家有权再看一次。
+       * 眼力练出来之后给「再看一眼」（花体力），
+       * 眼力还不够时不给 —— 再看也是白看。 */
+      if (isBinding && eyeNow >= bindSkill && onReappraise) {
+        var reBtn = el('button', {
+          type: 'button',
+          class: 'wl-btn wl-btn--sm',
+          style: 'margin-top:6px;',
+          'aria-label': '再看一眼',
+        }, '🔁 再看一眼（' + retryCost + ' 体力）');
+        on(reBtn, 'click', function () { onReappraise(item.id); });
+        authBox.appendChild(reBtn);
+      } else if (!isBinding && eyeNow < bindSkill) {
+        authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+          style: 'display:block;margin-top:3px;'},
+          '这双眼睛还看不出真假 —— 多卖几件这类的货，眼力会涨。'));
+      } else if (!isBinding) {
+        authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+          style: 'display:block;margin-top:3px;'},
+          '眼力够了，再查一次就能看准。'));
+      }    } else {
       authBox.appendChild(el('b', {class:'wl-detail__auth-result--unknown'}, '未鉴定'));
       authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
         style: 'display:block;margin-top:3px;'},
@@ -843,8 +923,13 @@
         authBox.appendChild(appBtn);
         authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
           style: 'display:block;margin-top:3px;'},
-          '这一类货的眼力 ' + Math.floor(skillVal) + ' / 100'));
-      }
+          '这一类货的眼力 ' + Math.floor(skillVal) + ' / 100' +
+          (skillVal < bindSkill ? '（还不够，看不出真假）' : '')));
+        if (skillVal < bindSkill) {
+          authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+            style: 'display:block;margin-top:3px;'},
+            '眼力够了才看得出真假 —— 成交几次这类的货就会长。'));
+        }      }
     }
     container.appendChild(authBox);
 
