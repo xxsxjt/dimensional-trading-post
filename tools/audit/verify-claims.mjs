@@ -278,6 +278,43 @@ ok('测试全部通过（无 FAIL）', failCount === 0 && suiteRuns.every(s => s
   'fail=' + failCount + ' ' + suiteStatus);
 ok('报告声明的测试项数与真实 PASS 条数一致', claimedTotal && Number(claimedTotal[1]) === passCount,
   '报告=' + (claimedTotal ? claimedTotal[1] : 'n/a') + ' 实际=' + passCount);
+
+/* 6a-0. 默认 test 链里的套件不许是「天生会飘」的。
+ *
+ * 这一条是被一次真实的飘红逼出来的：
+ * D47–D49 那一轮提交之后，audit:verify 隔了一轮突然报
+ * 「settlement-reporting=1 failed」，而失窃判定逻辑一行没动。
+ * 查下来是那条测试**本来就该飘** ——
+ * 它断言「80 天内至少发生一次失窃」，而那个存档第 34 天就收场了，
+ * 于是实际观察窗口只有 34 天，0.9^34 ≈ 2.8%。
+ *
+ * 所以这里做两件事：
+ *   1. 结算回归必须**连跑几遍**都绿 —— 飘一次的测试不算通过；
+ *   2. 它必须**接管随机源**，不许再靠真 Math.random 的运气。
+ *
+ * 判据写死「连跑 5 遍」是有意的：
+ * 2.8% 的飘率，5 遍全绿的概率是 87% ——
+ * 一次跑绿不能说明问题，但**反复跑都不飘**才说明它不飘。
+ * 真正的保险还是第 2 条（接管随机源），那一条是确定性的。 */
+const flakyGuard = (() => {
+  const rel = 'tests/settlement-reporting.cjs';
+  const file = resolve(root, rel);
+  const runs = [];
+  for (let i = 0; i < 5; i++) {
+    const r = spawnSync(process.execPath, [file], {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const m = out.match(/(\d+) passed, (\d+) failed/);
+    runs.push({status: r.status, pass: m ? Number(m[1]) : -1, fail: m ? Number(m[2]) : -1});
+  }
+  return runs;
+})();
+ok('结算回归不许天生会飘（连跑 5 遍都绿）',
+  flakyGuard.every(r => r.status === 0 && r.fail === 0),
+  flakyGuard.map(r => r.status + '/' + r.pass + '-' + r.fail).join(' '));
+ok('结算回归必须接管随机源（不许靠真 Math.random 的运气）',
+  /function\s+makeRnd/.test(src('tests/settlement-reporting.cjs')) &&
+  /Object\.create\(Math\)/.test(src('tests/settlement-reporting.cjs')),
+  '概率断言必须配确定性随机源，否则它就是运气游戏');
 ok('多日推演文件存在', existsSync(resolve(root, 'tests/soak.cjs')));
 ok('NPC 判定回归文件存在', existsSync(resolve(root, 'tests/npc-rules.cjs')));
 ok('分阵营声望回归文件存在', existsSync(resolve(root, 'tests/faction-rules.cjs')));

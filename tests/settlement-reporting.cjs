@@ -81,7 +81,32 @@ function makeNode(tag) {
 }
 const modules = ['wasteland-core','wasteland-npc','wasteland-shop'];
 
-function createSession(seed) {
+/* 可控的随机源。
+ *
+ * 这套测试以前用的是**真** Math.random —— 于是它天然会飘。
+ * 见下面 D33 那条测试的注释：失窃是概率事件，
+ * 而这条测试的默认存档会在第 34 天收场（欠租没还），
+ * 于是「80 天内至少发生一次失窃」这条断言的实际观察窗口只有 34 天，
+ * 而失窃概率是每天 10% —— 一次都不发生的概率约 0.9^34 ≈ 2.8%。
+ * 实测 200 局：5 局零失窃（2.5%），和这个数对得上。
+ *
+ * 结论：这条测试**本来就会飘**，而且和本轮改动无关
+ * （失窃判定逻辑一行没动）。
+ * 修法不是「多跑几天碰碰运气」，而是把随机源**接管** ——
+ * 需要概率的地方显式给出序列，不需要的地方给常量。
+ */
+function makeRnd(seed0) {
+  let a = (seed0 >>> 0) || 1;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const DEFAULT_SEED = 0x5eed1e;
+
+function createSession(seed, rnd) {
   const values = new Map(Object.entries(seed||{})), nodes = new Map(), callbacks = {};
   const document = {
     head: makeNode('head'), createElement: makeNode,
@@ -105,14 +130,16 @@ function createSession(seed) {
     renderLootClaim(n,i,cb){callbacks.loot={items:i,cb};}
   };
   window.WastelandUI = ui;
-  const context = vm.createContext({window,document,console,Math,Date,JSON,Object,Array,String,
+  const math = Object.create(Math);
+  math.random = rnd || makeRnd(DEFAULT_SEED);
+  const context = vm.createContext({window,document,console,Math:math,Date,JSON,Object,Array,String,
     Number,Boolean,parseInt,parseFloat,isNaN});
   for (const f of modules) {
     vm.runInContext(fs.readFileSync(path.join(root,'src',f+'.js'),'utf8'), context, {filename:f+'.js'});
   }
   window.WastelandShop.enter();
   return {
-    window, values, nodes, callbacks,
+    window, values, nodes, callbacks, rnd: math.random,
     core(){ return window.WastelandCore; },
     state(){ return window.WastelandShop.getState(); }
   };
@@ -123,7 +150,7 @@ function rewrite(s, mutate) {
   const live = s.state();
   mutate(live);
   s.values.set(SAVE_KEY, JSON.stringify(live));
-  return createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)});
+  return createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)}, s.rnd);
 }
 
 /* 「结束今天」在界面里是按钮，不是回调 —— 走按钮的 onclick。 */
@@ -733,11 +760,42 @@ test('D33 初始状态里 timers.theft 是 0', function () {
 
 test('D33 失窃时累计计数会加一，事件里的数字与计数一致', function () {
   /* 失窃是概率事件，所以跑很多天；
-   * 断言的是「计数只增不减」且「事件文本里的数字 == 状态里的计数」。 */
-  let s = createSession();
-  let maxSeen = 0, sawTheft = false;
+   * 断言的是「计数只增不减」且「事件文本里的数字 == 状态里的计数」。
+   *
+   * ── 这里以前会飘，原因值得记一笔 ──────────────────────────
+   *
+   * 这条测试用的是**真** Math.random（不是种子随机源），
+   * 于是「80 天内至少发生一次失窃」这条断言要靠运气。
+   * 而运气并不站在它这边：
+   *
+   *   · 失窃判定每天 10% 概率（无安保时），一次都不发生的概率
+   *     是 0.9^N；
+   *   · 但这个默认存档**会在第 34 天收场**（欠租没还，仓里的货
+   *     也补不上租金 —— 见 _checkInsolvent / DEBT_GRACE_DAYS），
+   *     所以「80 天」这个窗口其实只跑到第 34 天；
+   *   · 0.9^34 ≈ 2.8% —— 实测 200 局有 5 局零失窃（2.5%），对得上。
+   *
+   * 也就是说这条测试**本来就有约 3% 的概率红**，
+   * 而且和后来那些改动**完全无关**（失窃判定逻辑一行没动）。
+   * 它只是潜伏在默认 test 链里，哪天撞上了就表现为
+   * 「audit:verify 突然报测试数对不上」。
+   *
+   * 修法有两条，都要做：
+   *   1. **给足本金**，让 80 天窗口真的跑满 80 天（不再半路收场）；
+   *   2. **把随机源接管**（种子随机源），需要概率的地方显式给定。
+   *
+   * 只做第 1 条的话，0.9^80 ≈ 0.02% —— 几乎不再飘，但仍不是确定性的；
+   * 只做第 2 条的话，收场截断还在，窗口仍只有 34 天。
+   */
+  let s = rewrite(createSession(), function (st) {
+    /* 给足本金：这 80 天里不卖货也会一直欠租。
+     * 十万块够撑满整个窗口，不会中途收场。 */
+    st.gold = 100000;
+  });
+  let maxSeen = 0, sawTheft = false, endedAt = -1;
   for (let i = 0; i < 80; i++) {
     const st = s.state();
+    if (st.gameOver) { endedAt = i; break; }
     const t = (st.baseState && st.baseState.timers && st.baseState.timers.theft) || 0;
     assert.ok(t >= maxSeen, 'the theft counter must never go down');
     maxSeen = t;
@@ -753,7 +811,11 @@ test('D33 失窃时累计计数会加一，事件里的数字与计数一致', f
     endDay(s);
     s = rewrite(s, function () {});
   }
-  assert.ok(sawTheft, 'at least one theft must occur in 80 days, otherwise the assertion is vacuous');
+  assert.equal(endedAt, -1,
+    'the store must not go under before the observation window ends (it ended at day ' + endedAt + ')');
+  assert.ok(sawTheft,
+    'at least one theft must occur in 80 days, otherwise the assertion is vacuous');
+  assert.ok(maxSeen > 0, 'the theft counter must have actually moved: ' + maxSeen);
 });
 
 test('D33 基地面板拿到累计失窃次数', function () {
