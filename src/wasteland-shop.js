@@ -48,10 +48,32 @@
 
   // ── adaptGrid：Core.grid → UI.renderGrid 期待的格式 ──────────
   // 从 ITEM_CATALOG 取 icon/color
+  //
+  // 缺陷 D41：**不要再把 item.genuine 原样送到界面上**。
+  // 以前这里传 genuine / fake，界面照着画 ⚠ 和「仿品」——
+  // 玩家白拿鉴定结论，evaluateTrade / fakePenalty 整套成了死代码。
+  //
+  // 现在只送**玩家自己鉴出来的结论**：
+  //   appraised: false → 界面不显示任何真伪标记（还没查过）
+  //   appraised: true  → 界面按 appraisal.verdict 显示
+  // 真相（item.genuine）留在 shop 侧，不出仓库。
+  function _publicAuthenticity(item) {
+    if (!item || !item.appraised || !item.appraisal) {
+      return { appraised: false, verdict: null, confidence: 0 };
+    }
+    return {
+      appraised: true,
+      verdict: item.appraisal.verdict,
+      confidence: item.appraisal.confidence,
+      method: item.appraisal.method
+    };
+  }
+
   function adaptItem(item) {
     var sku = Core.ITEM_CATALOG[item.skuId] || {};
     var rot = !!item.rotated;
-    return Object.assign({}, item, {
+    var auth = _publicAuthenticity(item);
+    var out = Object.assign({}, item, {
       type:item.category || 'misc',
       icon:_itemIcon(item, sku),
       color:CATEGORY_COLOR[item.category] || '#a7b8ce',
@@ -61,6 +83,14 @@
       /* 缺陷 D19：把品牌溢价一起带出来，详情面板才显示得出溢价多少。 */
       brandPremium: Core.brandMultiplier ? Core.brandMultiplier(item) : 1
     });
+    /* 缺陷 D41：抹掉 genuine，改送玩家自己的鉴定结论。 */
+    delete out.genuine;
+    out.appraised = auth.appraised;
+    out.appraisal = auth.appraised ? {
+      verdict: auth.verdict, confidence: auth.confidence, method: auth.method
+    } : null;
+    out.fake = auth.appraised ? auth.verdict === 'fake' : false;
+    return out;
   }
 
   function adaptGrid(coreGrid, selId) {
@@ -77,6 +107,8 @@
       // 转向后的货在核心里占的是 h×w，UI 必须跟着换过来，
       // 否则格子渲染的尺寸和实际占位对不上。
       var rot  = !!item.rotated;
+      /* 缺陷 D41：格子上的真伪标记只反映玩家的鉴定结论。 */
+      var auth = _publicAuthenticity(item);
       return {
         id:      item.id,
         type:    cat,
@@ -85,9 +117,12 @@
         x:       entry.x,
         y:       entry.y,
         name:    item.name,
-        genuine: item.genuine,
         quality: item.quality,
-        fake:    !item.genuine,
+        appraised: auth.appraised,
+        appraisal: auth.appraised ? {
+          verdict: auth.verdict, confidence: auth.confidence, method: auth.method
+        } : null,
+        fake:    auth.appraised ? auth.verdict === 'fake' : false,
         icon:    _itemIcon(item, sku),
         color:   CATEGORY_COLOR[cat] || '#7a8fa8'
       };
@@ -108,7 +143,9 @@
   function _placeStarterItems(grid) {
     STARTER_SKUS.forEach(function (skuId) {
       try {
-        var item = Core.createItem(skuId, { quality: 3, genuine: true, origin: 'trade' });
+        var item = Core.createItem(skuId, { quality: 3, genuine: true, origin: 'trade',
+          /* 缺陷 D41：开局这几件是自己铺的底，确定是真货，直接标已鉴定。 */
+          appraised: true, appraisal: { verdict: 'authentic', confidence: 1, method: 'trust' } });
         for (var row = 0; row < grid.rows; row++) {
           var done = false;
           for (var col = 0; col < grid.cols; col++) {
@@ -174,7 +211,24 @@
       var quality = 2 + Math.floor(Math.random() * 4);
       var probe;
       try {
-        probe = Core.createItem(skuId, { quality: quality, genuine: genuine, origin: 'trade' });
+        /* 缺陷 D41：报价用的探针**一律当真货算**。
+         *
+         * computePrice 对假货只给 0.35 倍（这是仿品「实际只值这么多」）。
+         * 于是以前仿品在商旅的货架上标价 ¤5，真货标 ¤15 ——
+         * 玩家只要会看价格就知道哪件是假的，鉴定更是不必存在。
+         *
+         * 现在仿品也按真货报价：买到手之前，它看起来和真货一模一样。
+         * 仿品的代价是在**鉴定之后**才显现的（结论是假的 / 看不准），
+         * 以及在**卖出去之后**（对方可能翻脸，扣声望）。
+         * 这才是「假货」应有的玩法位置 —— 风险在信息不对称里。
+         *
+         * 注意这里**只建一个探针**：早先的写法是「假货另建一个真货探针再算一次」，
+         * 而 createItem 会调 _uid() → Math.random()，
+         * 每多建一件货就多消耗一次随机数，把整条种子随机流往后推 ——
+         * 于是依赖固定种子的测试会随机地多出一次夜间失窃、仓库腾出一格，
+         * 断言「满仓时两件货都该进待领区」就偶发失败。
+         * 报价要按真货算，但**只算一次**，随机流一位都不动。 */
+        probe = Core.createItem(skuId, { quality: quality, genuine: true, origin: 'trade' });
       } catch (e) { continue; }
       var listPrice = Core.computePrice(market, probe);
       if (!(listPrice > 0)) continue;
@@ -191,7 +245,11 @@
         h:         sku.h,
         qty:       1 + Math.floor(Math.random() * 2),
         quality:   quality,
-        genuine:   genuine,
+        /* 缺陷 D41：报价单**不带真伪**。
+         * 以前这里带 genuine，界面照着写「来路可疑」——
+         * 玩家在货架上就认出哪件是假的，鉴定成了摆设。
+         * 真伪留在 offer._genuine（shop 侧内部用），不出现在面板数据里。 */
+        _genuine: genuine,
         listPrice: listPrice,
         unitCost:  ask,
         from:      npcName || '商旅'
@@ -256,7 +314,8 @@
             h:         pick.sku.h,
             qty:       1,
             quality:   2,
-            genuine:   true,
+            /* 缺陷 D41：报价单不带真伪（这一件保证是真货）。 */
+            _genuine:  true,
             listPrice: pick.listPrice,
             unitCost:  newAsk,
             from:      npcName || '商旅'
@@ -488,7 +547,13 @@
       var item;
       try {
         item = Core.createItem(offer.skuId, {
-          quality: offer.quality, genuine: offer.genuine, origin: 'visitor',
+          /* 缺陷 D41：从商旅手里买来的货**未鉴定**。
+           * 真伪藏在 offer._genuine 里，界面上看不到，
+           * 玩家得自己花一次「鉴定」才知道。 */
+          quality: offer.quality,
+          genuine: offer._genuine !== false,
+          appraised: false,
+          origin: 'visitor',
           /* 缺陷 D32：供货方要记下来 —— 谁给的货，详情面板里看得到。 */
           supplier: npc.name
         });
@@ -699,6 +764,10 @@
         var item;
         try {
           item = Core.createItem(order.skuId, { quality: 3, genuine: true, origin: 'order', brand: order.brand,
+            /* 缺陷 D41：人脉订购的货是**知根知底**的，直接标成已鉴定。
+             * 查自己长期合作的人脉买来的货，没有意义。 */
+            appraised: true,
+            appraisal: { verdict: 'authentic', confidence: 1, method: 'trust' },
             /* 缺陷 D32：人脉订购的货记下供货方。 */
             supplier: order.contact });
         } catch (e) { break; }
@@ -1385,6 +1454,154 @@
   function _recoverStamina() {
     var cur = _stamina();
     state.playerSkill.health = Math.min(STAMINA_MAX, cur + STAMINA_RECOVER);
+  }
+
+  // ── 鉴定（缺陷 D41 / D42 / D43）────────────────────────────
+  //
+  // 以前真伪是「白送」的：界面直接把 item.genuine 画成 ⚠，
+  // 玩家长眼睛就能看出真假。于是鉴定这件事根本不存在 ——
+  //   · playerSkill.identify（升到 100 也只是让 NPC 少赔点）
+  //   · NPC.evaluateTrade（鉴定专家标签、抛硬币、噪声模型）
+  //   · fakePenalty（假货压价到 0.35）
+  // 三套机制全是死代码，因为**玩家从不需要鉴定**。
+  //
+  // 现在真伪要花一次「鉴定」动作才能知道：
+  //   1. 玩家在详情面板点「鉴定」→ 走 _appraiseItem
+  //   2. 鉴定按品类算准确率：技能越高越准，低技能时可能「看不准」
+  //   3. 结论写进 item.appraisal，备注也记一笔（缺陷 D42）
+  //   4. 界面上从此才显示真伪标记
+  //
+  // 另外三个配套：
+  //   · 玩家自己进的货（货源、订单、派遣战利品）**确定是真货**，
+  //     直接标成已鉴定 —— 查一遍自己买的货没有意义。
+  //   · 界面显示鉴定/议价技能（缺陷 D43），玩家才知道技能在长。
+  //   · 柜台上没鉴定的货，出价按「未证实的真货」算（fakePenalty 不生效），
+  //     鉴出是假的才压价 —— 玩家有动力先查再卖。
+  var APPRAISE_COST = 0;   // 鉴定不花钱，代价是时间（体力）与技能
+
+  // 这个品类的鉴定技能（0-100）。
+  function _identifySkill(category) {
+    if (!state.playerSkill || !state.playerSkill.identify) return 0;
+    var v = state.playerSkill.identify[category || 'misc'];
+    return typeof v === 'number' && isFinite(v) ? v : 0;
+  }
+
+  // 全部品类的鉴定技能（给界面显示）。
+  function _identifyAll() {
+    var out = {};
+    var src = (state.playerSkill && state.playerSkill.identify) || {};
+    Object.keys(src).forEach(function (k) {
+      var v = src[k];
+      if (typeof v === 'number' && isFinite(v) && v > 0) out[k] = Math.floor(v);
+    });
+    return out;
+  }
+
+  // 鉴定一件货。返回 {verdict, confidence, method}。
+  // 与 NPC.evaluateTrade 共用同一套判定，但**判定者换成了玩家**：
+  // 玩家没有「鉴定专家」标签，靠的是自己的眼力（技能）。
+  function _appraiseItem(item) {
+    if (!item) return null;
+    var skill = _identifySkill(item.category) / 100;
+
+    // 玩家手里的放大镜/检测仪之类的工具？先不引入道具系统，
+    // 这里只用技能值。但技能为 0 时也允许鉴定 ——
+    // 只是结论很可能「看不准」，这正是低技能的代价。
+    var conf;
+    if (skill < 0.1) {
+      // 完全没练过眼力：几乎纯猜。
+      conf = 0.5 + (Math.random() - 0.5) * 0.6;
+    } else {
+      var noise = (1 - skill) * 0.6;
+      var trueConf = item.genuine === false ? 0.2 - skill * 0.15 : 0.8 + skill * 0.15;
+      conf = trueConf + (Math.random() - 0.5) * noise;
+      conf = Math.max(0.05, Math.min(0.95, conf));
+    }
+    var verdict = conf > 0.5 ? 'authentic' : 'fake';
+    if (Math.abs(conf - 0.5) < 0.15) verdict = 'uncertain';
+    return { verdict: verdict, confidence: Math.round(conf * 100) / 100, method: 'skill' };
+  }
+
+  var APPRAISAL_LABEL = {
+    authentic: '看着是真货',
+    fake: '是仿品',
+    uncertain: '看不准'
+  };
+
+  // 对一件货执行鉴定，把结论写进物品本身。
+  function _appraiseItemInState(item) {
+    var result = _appraiseItem(item);
+    if (!result) return null;
+    item.appraised = true;
+    item.appraisal = result;
+    /* 缺陷 D42：鉴定结论写进备注。
+     * 备注块（.wl-detail__notes）CSS 早就是为它写的，
+     * 但 D32 只补了渲染的半边 —— 没有任何一处写过 notes，
+     * 所以备注永远是空字符串。现在真的写了。 */
+    var label = APPRAISAL_LABEL[result.verdict] || '看不准';
+    var line = '鉴定：' + label + '（把握 ' + Math.round(result.confidence * 100) + '%）';
+    if (item.notes) {
+      if (item.notes.indexOf(line) === -1) item.notes = item.notes + '\n' + line;
+    } else {
+      item.notes = line;
+    }
+    return result;
+  }
+
+  // 公开的鉴定动作：给仓库里（或柜台上）的一件货做鉴定。
+  function appraiseItem(itemId) {
+    if (state.gameOver) return null;
+    _lockWorld();
+    var item = _findItemAnywhere(itemId);
+    if (!item) return null;
+    if (item.appraised && item.appraisal) return item.appraisal;
+    var result = _appraiseItemInState(item);
+    state.todayEvents.push(_makeEvent('appraise', '鉴定',
+      '【' + item.name + '】' + (APPRAISAL_LABEL[result.verdict] || '看不准') +
+      '（把握 ' + Math.round(result.confidence * 100) + '%）。'));
+    Core.saveGame(state);
+    render();
+    return result;
+  }
+
+  // 找一件货：先看仓库，再看柜台，再看待领区。
+  function _findItemAnywhere(itemId) {
+    var entry = state.grid && state.grid.items ? state.grid.items[itemId] : null;
+    if (entry && entry.item) return entry.item;
+    var cs = state.counterState;
+    if (cs && cs.slots && cs.slots.indexOf(itemId) !== -1 &&
+        state._counterItems && state._counterItems[itemId]) {
+      return state._counterItems[itemId];
+    }
+    if (Array.isArray(state.returnedLoot)) {
+      for (var i = 0; i < state.returnedLoot.length; i++) {
+        if (state.returnedLoot[i] && state.returnedLoot[i].id === itemId) return state.returnedLoot[i];
+      }
+    }
+    return null;
+  }
+
+  // ── 鉴定状态迁移（缺陷 D41）────────────────────────────────
+  // 旧存档的货没有 appraised / appraisal 字段，一律补成「未鉴定」。
+  function _migrateAppraisalItem(item) {
+    if (!item || typeof item !== 'object') return;
+    if (item.appraised === true && item.appraisal &&
+        typeof item.appraisal.verdict === 'string') return;
+    item.appraised = false;
+    item.appraisal = null;
+  }
+
+  function _migrateAppraisalList(list) {
+    if (!Array.isArray(list)) return;
+    for (var i = 0; i < list.length; i++) _migrateAppraisalItem(list[i]);
+  }
+
+  function _migrateAppraisal(grid) {
+    if (!grid || !grid.items) return;
+    Object.keys(grid.items).forEach(function (id) {
+      var entry = grid.items[id];
+      if (entry && entry.item) _migrateAppraisalItem(entry.item);
+    });
   }
 
   // ── sendDispatch：派一队出去 ──────────────────────────────
@@ -2312,7 +2529,7 @@
        * 而它是**每个 NPC 各自一份**的 —— 柜台公式用的是
        * counterState.attitude（每次接待时随机滚的 0.9~1.1），
        * npc.attitude 从头到尾**没有任何一处读过**。
-       * 于是它是一个恒为 1.0 的死字段：看着像「这个商旅今天心情多��」，
+       * 于是它是一个恒为 1.0 的死字段：看着像「这个商旅今天心情多好」，
        * 实际上对出价没有任何影响。
        *
        * 现在它有定义了：角色的基线态度参与柜台出价的滚动区间。
@@ -2493,6 +2710,32 @@
     return null;
   }
 
+  /* 缺陷 D41：按**真货口径**给一件货估价。
+   *
+   * Core.computePrice 对假货只给 0.35 倍 —— 那是「仿品实际只值这么多」，
+   * 用在估值上没问题，但**用在任何玩家能看到的数字上就是泄底**：
+   * 货架标价、柜台出价、详情面板的市场均价，
+   * 只要有一处用了这个口径，玩家就等于被免费鉴定过了。
+   *
+   * 所以这里按真货重算一遍：同样的品质、同样的纯度、同样的品牌、
+   * 同样的陈年度，只是 genuine 改成 true。
+   * 假货的折扣不消失 —— 它挪到 fakePenalty 那个乘数上，
+   * 而且只在**玩家自己鉴出来**时才生效。 */
+  function _genuineScalePrice(item) {
+    if (!item) return 0;
+    var twin = {
+      basePrice: item.basePrice,
+      quality: item.quality,
+      category: item.category,
+      puritySystem: item.puritySystem,
+      purity: item.purity,
+      agedDays: item.agedDays,
+      brand: item.brand,
+      genuine: true
+    };
+    return Core.computePrice(state.market, twin);
+  }
+
   function _addDailyMarketEvents() {
     state.todayEvents = (state.todayEvents || []).filter(function (event) {
       return event.type !== 'welcome' && event.type !== 'npc_visit';
@@ -2535,6 +2778,25 @@
 
     var entry = state.grid.items[itemId];
     if (!entry) return;
+
+    /* 缺陷 D41：已经**鉴定出来是假货**的货，不该再上柜台。
+     *
+     * 以前柜台上放的货是「白送的仿品」——界面直接标着 ⚠，
+     * 玩家要么没看见，要么看见了也无所谓（反正 NPC 有一半概率不识破）。
+     * 现在真伪要玩家自己查，查出来的结论就是一份**行动依据**：
+     *   · 仿品 → 摆上去只会被压价到 0.35 白卖，不如另找出路；
+     *   · 所以这里直接拦下，并说清楚为什么被拦。
+     *
+     * 没鉴过的货照常能上柜台 —— 「未证实的真货」按真货估值，
+     * 那才是鉴定这件事的赌注所在。 */
+    if (entry.item.appraised && entry.item.appraisal &&
+        entry.item.appraisal.verdict === 'fake') {
+      state.todayEvents.push(_makeEvent('counter_fake_blocked', '这件是仿品',
+        '「' + entry.item.name + '」鉴定出来是仿品，摆在柜台上只会被压价贱卖。' +
+        '换一件没问题的货吧。'));
+      render();
+      return;
+    }
 
     // 从仓库取出
     Core.remove(state.grid, itemId);
@@ -2753,16 +3015,50 @@
 
     // 求总市场价并做 NPC 鉴定
     var totalValue  = 0;
+    /* 缺陷 D41：假货压价必须建立在**玩家的鉴定结论**上。
+     *
+     * 以前这里问的是 NPC 的鉴定（evaluateTrade）：NPC 没有鉴定工具时
+     * 判对率只有 50%。而玩家从不需要鉴定（界面直接把真伪画出来了），
+     * 于是这套机制跟玩家的行为完全脱节。
+     *
+     * 现在玩家可以自己鉴定（_appraiseItem / appraiseItem），
+     * 结论写在 item.appraisal 里。柜台上**没鉴定的货**，
+     * 按「未证实的真货」估值 —— 玩家不知道它是真是假，
+     * 所以按真货报价；等玩家鉴出是假货，它就再也上不了柜台
+     * （handleCounterDrop 会拦），玩家也就不会白赔 5 点声望。
+     */
     var fakePenalty = 1.0;
     wantedItems.forEach(function (item) {
-      var marketPrice = Core.computePrice(state.market, item);
-      totalValue += marketPrice;
-      var cat   = item.category || 'misc';
-      var skill = (state.playerSkill.identify && state.playerSkill.identify[cat]) || 0;
-      var ev    = NPC.evaluateTrade(npc, item, skill / 100);
-      if (!item.genuine && ev.verdict === 'fake') {
+      /* 缺陷 D41：柜台估值必须跟着**玩家知道的**走。
+       *
+       * 这里以前直接用 Core.computePrice —— 而它对假货只给 0.35 倍。
+       * 于是柜台出价本身就把真伪泄底了：一件仿品的出价只有真货的三成，
+       * 玩家不用鉴定，看一眼对方的开价就知道自己手上这件是假的。
+       * （这不是「玩家鉴定了才知道」，这是「对方出价替玩家鉴定了」。）
+       *
+       * 现在估值只按**真货市价**算，仿品的折扣单独走 fakePenalty，
+       * 而 fakePenalty 只在**玩家自己鉴出是假**时才生效：
+       *   没鉴过 → fakePenalty = 1.0（按真货市价估值）
+       *   鉴出是假 → fakePenalty = 0.35（对方只肯给仿品价）
+       *   看不准   → fakePenalty = 0.75（打个折）
+       *
+       * 结论写在 item.appraisal 里，是玩家亲手查出来的，
+       * 所以「先查再卖」这个动作才有意义：
+       * 查出来是假的，摆上柜台就只值三成，不查反而卖得更贵 ——
+       * 代价是玩家赌错了要赔 5 点声望（fakeFeedback 那一段）。
+       */
+      var truthPrice = Core.computePrice(state.market, item);
+      /* 仿品按真货市价入账 —— 否则 computePrice 的 0.35 倍
+       * 会在出价上直接标出「这件是假的」。 */
+      if (item.genuine === false) {
+        truthPrice = _genuineScalePrice(item);
+      }
+      totalValue += truthPrice;
+
+      var verdict = (item.appraised && item.appraisal) ? item.appraisal.verdict : null;
+      if (item.genuine === false && verdict === 'fake') {
         fakePenalty = Math.min(fakePenalty, 0.35);
-      } else if (ev.verdict === 'uncertain') {
+      } else if (verdict === 'uncertain') {
         fakePenalty = Math.min(fakePenalty, 0.75);
       }
     });
@@ -2865,12 +3161,32 @@
     // 假货延迟反馈。resolveOutcome 之前算出来了却没人调用，
     // 鉴定结论对玩家完全不可见。现在把它的判定落成事件，
     // 玩家能看见「他当场发现了 / 记下了 / 传出去了」。
+    //
+    // 缺陷 D41：这里要分清**两个互不相干的轴**。
+    //
+    //   轴一：玩家知道什么 → 决定**卖价**。
+    //     柜台上没鉴过的货按真货市价估值（不泄底），
+    //     鉴出是假的直接拦下不上柜台。这条在 evaluateCounterOffer 里。
+    //
+    //   轴二：买家知道什么 → 决定**会不会被骗**。
+    //     买家是**另一双眼睛**：他有没有鉴定工具、他的眼力够不够，
+    //     跟他有没有认真验货是两回事。
+    //     玩家的鉴定结论**不能**替买家下判断 ——
+    //     玩家没鉴过的货，买家照样可能当场识破（-5 声望）。
+    //     这才是「先查再卖」这个赌注的真实风险：
+    //     查清楚能免掉被识破，不查就靠自己的眼力硬扛。
+    //
+    // 所以这里回到 NPC.evaluateTrade —— 它判的是**买家**的眼里这件货是什么，
+    // 不是玩家的鉴定结论。之前把它换成 item.appraisal，
+    // 等于让玩家替买家看货，风险那一半整个消失了。
     cs.slots.filter(Boolean).forEach(function (id) {
       var item = state._counterItems && state._counterItems[id];
       if (!item || item.genuine !== false) return;
 
-      var skill = (state.playerSkill.identify && state.playerSkill.identify[item.category || 'misc']) || 0;
-      var ev = NPC.evaluateTrade(npc, item, skill / 100);
+      var cat   = item.category || 'misc';
+      var skill = (state.playerSkill && state.playerSkill.identify &&
+                   state.playerSkill.identify[cat]) || 0;
+      var ev    = NPC.evaluateTrade(npc, item, skill / 100);
       var outcome = NPC.resolveOutcome(npc, item, ev.verdict);
       var delay = 1 + Math.floor(Math.random() * 3);
       var feedback = {
@@ -3984,11 +4300,20 @@
           var entry    = state.grid.items[itemId];
           var detailEl = document.getElementById('wl-detail');
           if (detailEl && entry) {
-            var mkt  = Core.computePrice(state.market, entry.item);
             var cat  = entry.item.category || 'misc';
             var sk   = (state.playerSkill.identify && state.playerSkill.identify[cat]) || 0;
+            /* 缺陷 D41：详情面板的市场均价也必须按真货口径给。
+             * 用 computePrice 的话，一件仿品会显示成市价的三成 ——
+             * 玩家不用鉴定，看一眼「市场均价」就知道这件是假的。 */
+            var mkt  = entry.item.genuine === false
+              ? _genuineScalePrice(entry.item)
+              : Core.computePrice(state.market, entry.item);
             UI.renderItemDetail(detailEl, adaptItem(entry.item), [], sk, mkt, function (id) {
               rotateGridItem(id);
+            }, function (id) {
+              /* 缺陷 D41：详情面板的「鉴定」按钮。
+               * 返回鉴定结论 —— 界面要拿它刷新显示。 */
+              return appraiseItem(id);
             });
           }
           UI.renderGrid(gridEl, adaptGrid(state.grid, selectedItemId), gridCb);
@@ -4104,11 +4429,17 @@
     if (detailEl) {
       if (selectedItemId && state.grid.items[selectedItemId]) {
         var sel  = state.grid.items[selectedItemId];
-        var mkt2 = Core.computePrice(state.market, sel.item);
         var cat2 = sel.item.category || 'misc';
         var sk2  = (state.playerSkill.identify && state.playerSkill.identify[cat2]) || 0;
+        /* 缺陷 D41：同上，市场均价按真货口径给，不许泄底。 */
+        var mkt2 = sel.item.genuine === false
+          ? _genuineScalePrice(sel.item)
+          : Core.computePrice(state.market, sel.item);
         UI.renderItemDetail(detailEl, adaptItem(sel.item), [], sk2, mkt2, function (id) {
           rotateGridItem(id);
+        }, function (id) {
+          /* 缺陷 D41：详情面板的「鉴定」按钮。 */
+          return appraiseItem(id);
         });
       } else {
         selectedItemId = null;
@@ -4283,7 +4614,15 @@
          * 以前 timers.theft 恒为 0，玩家没法判断安保升级有没有用。 */
         theftCount: (state.baseState && state.baseState.timers &&
                      Number.isFinite(state.baseState.timers.theft))
-          ? state.baseState.timers.theft : 0
+          ? state.baseState.timers.theft : 0,
+        /* 缺陷 D43：鉴定与议价技能要看得见。
+         * 以前这两项只涨不显 —— 界面里「鉴定」「技能」「议价」三个词
+         * 一次都没出现过，玩家根本不知道自己在练什么，
+         * 于是「交易即练习」这条成长线等于不存在。 */
+        skills: {
+          identify:   _identifyAll(),
+          negotiate: (state.playerSkill && state.playerSkill.negotiate) || 0
+        }
       });
     } else {
       _renderBaseFallback(baseEl, state.baseState);
@@ -4903,6 +5242,23 @@
         health: 100
       };
     }
+    /* 缺陷 D41：旧存档里的货没有 appraised 字段。
+     *
+     * 迁移原则：**一律当作「未鉴定」**。
+     * 不能因为「这货看起来是真货」就替他标成已鉴定 ——
+     * 那样老存档里的假货会**白送鉴定结论**，
+     * 缺陷 D41 修完立刻在存量档上复活。
+     *
+     * 代价是老存档里那些本来是真货的货也要查一次 ——
+     * 这正是「鉴定的价值」：玩家从此知道自己眼力有多准。
+     */
+    _migrateAppraisal(state.grid);
+    if (Array.isArray(state.returnedLoot)) _migrateAppraisalList(state.returnedLoot);
+    if (state._counterItems && typeof state._counterItems === 'object') {
+      Object.keys(state._counterItems).forEach(function (id) {
+        _migrateAppraisalItem(state._counterItems[id]);
+      });
+    }
     // 队列必须绑在 state.fbPending 上，不能自建一个空数组。
     // 读档后 fbQueue 是从 JSON 来的空对象（方法全丢），所以每次读档都要重建；
     // 重建时把底座交给它，存档里的待结算反馈才认得出来、也才留得住。
@@ -4954,6 +5310,8 @@
   root.WastelandShop = {
     enter: mount,
     getState: function () { return state ? JSON.parse(JSON.stringify(state)) : null; },
+    /* 缺陷 D41：鉴定动作。界面上「鉴定一下」按钮走的就是它。 */
+    appraiseItem: function (itemId) { return appraiseItem(itemId); },
     restart: function () {
       try { root.localStorage.removeItem(SAVE_KEY); } catch (e) {}
       state = null;

@@ -866,6 +866,37 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 /* 累计失窃次数（缺陷 D33） */
 .wl-base__theft { margin-top: 8px !important; font-size: 10px; color: var(--wl-amber); font-variant-numeric: tabular-nums; }
 
+/* 手艺面板：鉴定 / 议价（缺陷 D43） */
+.wl-base__skills {
+  margin-top: 10px; padding: 9px 11px;
+  border: 1px solid var(--wl-rule); border-radius: 5px; background: #132330;
+}
+.wl-base__skills-title {
+  display: block; margin-bottom: 7px;
+  font-size: 10px; color: var(--wl-muted); letter-spacing: .1em;
+}
+.wl-base__skill-row {
+  display: flex; align-items: center; gap: 7px;
+  margin-bottom: 4px; font-size: 11px; color: var(--wl-text);
+}
+.wl-base__skill-row > span:first-child { flex: 0 0 52px; color: var(--wl-muted); }
+.wl-base__skill-row > b {
+  flex: 0 0 26px; text-align: right;
+  font-family: ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px; color: var(--wl-accent);
+}
+.wl-base__skill-meter {
+  flex: 1 1 auto; height: 5px; min-width: 20px;
+  border-radius: 3px; background: #22384a; overflow: hidden;
+}
+.wl-base__skill-meter::after {
+  content: ''; display: block; height: 100%;
+  background: linear-gradient(90deg, var(--wl-accent), var(--wl-good));
+}
+.wl-base__skill-empty {
+  margin: 4px 0 0 !important; font-size: 10px; line-height: 1.6; color: var(--wl-muted);
+}
+
 .wl-dispatch { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--wl-rule); }
 .wl-dispatch__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .wl-dispatch__title { font-size: 13px; font-weight: 650; color: var(--wl-accent); }

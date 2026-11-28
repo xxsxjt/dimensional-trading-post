@@ -199,7 +199,12 @@
           });
           cell.appendChild(iconNode(item.icon, typeConf(item.type).icon, 'wl-inventory-icon'));
           cell.appendChild(el('span', {class:'wl-inventory-name'}, item.name || typeConf(item.type).label));
-          if (item.genuine === false) cell.appendChild(el('span', {class:'wl-inventory-warning','aria-label':'仿品'}, '⚠'));
+          /* 缺陷 D41：格子上的 ⚠ 只在**玩家鉴出是假货**时才画。
+           * 以前判的是 item.genuine —— 真相白送，玩家长眼睛就能看出真假，
+           * 「鉴定」这件事整个不存在。 */
+          if (item.appraised && item.appraisal && item.appraisal.verdict === 'fake') {
+            cell.appendChild(el('span', {class:'wl-inventory-warning','aria-label':'仿品'}, '⚠'));
+          }
           if (item.quality) {
             var q = Math.max(1, Math.min(5, Math.round(item.quality)));
             var dots = el('span', {class:'wl-inventory-quality','aria-label':'品质 ' + q + '/5'});
@@ -395,7 +400,12 @@
         meta.appendChild(el('i', {class:'wl-supply-tag wl-supply-tag--' + offer.category}, conf.label));
         meta.appendChild(el('i', {}, '品质 ' + offer.quality + '/5'));
         meta.appendChild(el('i', {}, '剩 ' + offer.qty + ' 件'));
-        if (offer.genuine === false) meta.appendChild(el('i', {class:'wl-supply-tag wl-supply-tag--fake'}, '来路可疑'));
+        /* 缺陷 D41：货架上**不标真伪**。
+         * 以前这里写「来路可疑」，玩家在货架上就认出哪件是假的，
+         * 买回来再鉴定也就没意义了。真伪要买回去、查过才知道。 */
+        if (offer.appraised && offer.appraisal && offer.appraisal.verdict === 'fake') {
+          meta.appendChild(el('i', {class:'wl-supply-tag wl-supply-tag--fake'}, '是仿品'));
+        }
         info.appendChild(meta);
         row.appendChild(info);
 
@@ -719,7 +729,7 @@
     });
   }
 
-  function renderItemDetail(container, item, tools, playerSkill, marketPrice, onRotate) {
+  function renderItemDetail(container, item, tools, playerSkill, marketPrice, onRotate, onAppraise) {
     ensureStyles();
     if (!item) { container.innerHTML = ''; return; }
     var conf = typeConf(item.type || item.category);
@@ -739,10 +749,25 @@
     titleWrap.appendChild(el('span', {
       style: 'font-size:10px;padding:1px 6px;border:1px solid ' + conf.color + ';color:' + conf.color + ';',
     }, conf.icon + ' ' + conf.label));
-    if (item.genuine === false) {
+    /* 缺陷 D41：真伪标记只反映**玩家自己的鉴定结论**。
+     * 以前这里判的是 item.genuine —— 真相白送，
+     * 于是「鉴定」这件事根本不存在（evaluateTrade / fakePenalty 全成死代码）。
+     *
+     * 现在：
+     *   没鉴过 → 不显示任何标记（看不出来）
+     *   鉴出是假 → 红字「仿品」
+     *   看不准   → 灰字「存疑」
+     *   鉴出是真 → 绿字「已验真」
+     */
+    if (item.appraised && item.appraisal) {
+      var verdict = item.appraisal.verdict;
+      var badgeText = verdict === 'fake' ? '仿品'
+        : (verdict === 'uncertain' ? '存疑' : '已验真');
+      var badgeColor = verdict === 'fake' ? '#ff7e8e'
+        : (verdict === 'uncertain' ? '#8fa8c0' : '#85edbc');
       titleWrap.appendChild(el('span', {
-        style: 'margin-left:4px;font-size:10px;padding:1px 6px;border:1px solid #ff7e8e;color:#ff7e8e;',
-      }, '仿品'));
+        style: 'margin-left:4px;font-size:10px;padding:1px 6px;border:1px solid ' + badgeColor + ';color:' + badgeColor + ';',
+      }, badgeText));
     }
     hdr.appendChild(titleWrap);
     container.appendChild(hdr);
@@ -780,6 +805,48 @@
       });
       container.appendChild(attrGrid);
     }
+
+    /* 缺陷 D41：鉴定区。
+     *
+     * 真伪现在是**要玩家自己查**的 —— 界面不再白送「仿品」标记。
+     * 没鉴过的货，这里显示「未鉴定」，并给一个「鉴定」按钮；
+     * 鉴过的货，显示结论和把握程度。
+     *
+     * CSS 里 .wl-detail__auth / __auth-result--ok / --fake / --unknown /
+     * __auth-estimate 这一整套样式早就是为它写的，从来没被渲染过。
+     */
+    var authBox = el('div', {class:'wl-detail__auth'});
+    if (item.appraised && item.appraisal) {
+      var v2 = item.appraisal.verdict;
+      var resClass = v2 === 'fake' ? 'wl-detail__auth-result--fake'
+        : (v2 === 'uncertain' ? 'wl-detail__auth-result--unknown' : 'wl-detail__auth-result--ok');
+      var resText = v2 === 'fake' ? '是仿品'
+        : (v2 === 'uncertain' ? '看不准' : '看着是真货');
+      authBox.appendChild(el('b', {class:resClass}, '鉴定：' + resText));
+      authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+        style: 'display:block;margin-top:3px;'},
+        '把握 ' + Math.round((item.appraisal.confidence || 0) * 100) + '%'));
+    } else {
+      authBox.appendChild(el('b', {class:'wl-detail__auth-result--unknown'}, '未鉴定'));
+      authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+        style: 'display:block;margin-top:3px;'},
+        '看不出来是真是假 —— 得自己查。'));
+      if (onAppraise) {
+        var skillVal = typeof playerSkill === 'number' ? playerSkill : 0;
+        var appBtn = el('button', {
+          type: 'button',
+          class: 'wl-btn wl-btn--sm wl-btn--primary',
+          style: 'margin-top:6px;',
+          'aria-label': '鉴定这件货',
+        }, '🔍 鉴定一下');
+        on(appBtn, 'click', function () { onAppraise(item.id); });
+        authBox.appendChild(appBtn);
+        authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+          style: 'display:block;margin-top:3px;'},
+          '这一类货的眼力 ' + Math.floor(skillVal) + ' / 100'));
+      }
+    }
+    container.appendChild(authBox);
 
     /* 缺陷 D32：备注块终于被渲染了。
      * CSS 里 .wl-detail__notes / __notes-label / __notes-body 三条样式
@@ -1077,6 +1144,47 @@
       var theftLine = el('p', {class:'wl-base__theft'});
       theftLine.textContent = '累计失窃 ' + opt.theftCount + ' 次';
       leftPanel.appendChild(theftLine);
+    }
+
+    /* 缺陷 D43：鉴定与议价技能。
+     * 这两项以前只涨不显 —— 界面里「鉴定」「技能」「议价」三个词
+     * 一次都没出现过，玩家不知道自己在练什么，
+     * 「交易即练习」这条成长线等于不存在。
+     *
+     * 现在摆在设施面板下方，一眼能看见眼力和嘴皮子练到哪儿了。 */
+    var skills = opt.skills || null;
+    if (skills) {
+      var skillBox = el('div', {class:'wl-base__skills'});
+      skillBox.appendChild(el('span', {class:'wl-base__skills-title'}, '■ 手艺'));
+      var skillRows = [];
+      var identify = skills.identify || {};
+      Object.keys(identify).forEach(function (cat) {
+        skillRows.push({ label: typeConf(cat).label, value: identify[cat] });
+      });
+      skillRows.sort(function (a, b) { return b.value - a.value; });
+      skillRows.forEach(function (row) {
+        var line = el('div', {class:'wl-base__skill-row'});
+        line.appendChild(el('span', {}, row.label));
+        var meter = el('i', {class:'wl-base__skill-meter'});
+        meter.style.width = Math.max(0, Math.min(100, row.value)) + '%';
+        line.appendChild(meter);
+        line.appendChild(el('b', {}, String(row.value)));
+        skillBox.appendChild(line);
+      });
+      if (!skillRows.length) {
+        skillBox.appendChild(el('p', {class:'wl-base__skill-empty'},
+          '眼力还没练出来 —— 每卖出一件货，眼力就长一点。'));
+      }
+      var negLine = el('div', {class:'wl-base__skill-row'});
+      negLine.appendChild(el('span', {}, '议价'));
+      var negMeter = el('i', {class:'wl-base__skill-meter'});
+      negMeter.style.width = Math.max(0, Math.min(100, skills.negotiate || 0)) + '%';
+      negLine.appendChild(negMeter);
+      negLine.appendChild(el('b', {}, String(Math.floor(skills.negotiate || 0))));
+      skillBox.appendChild(negLine);
+      skillBox.appendChild(el('p', {class:'wl-base__skill-empty'},
+        '眼力越准，越能看出哪件货是仿的；嘴皮子越利，出价越高。'));
+      leftPanel.appendChild(skillBox);
     }
 
     container.appendChild(leftPanel);

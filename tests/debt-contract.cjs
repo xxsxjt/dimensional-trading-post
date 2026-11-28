@@ -79,7 +79,27 @@ function makeNode(tag) {
 }
 const modules = ['wasteland-core','wasteland-npc','wasteland-shop'];
 
-function createSession(seed) {
+/* 固定种子的随机数。
+ *
+ * 这一套测试断言的是**确定性**的状态迁移（欠债几天收场、余额口径），
+ * 而游戏里每天有若干处 Math.random()：夜间失窃判定、行情扰动、来访商旅。
+ * 用真随机的话，一次夜间失窃就可能把「资产盖得住债」的前提掀翻 ——
+ * 断言偶发失败，却跟被测逻辑没关系。
+ *
+ * 所以这里把 Math.random 换成种子化的 mulberry32：
+ * 同一颗种子 → 同一条随机流 → 同一个结果。 */
+function makeRnd(seed0) {
+  let a = (seed0 >>> 0) || 1;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const DEFAULT_SEED = 0x5eed1e;
+
+function createSession(seed, rnd) {
   const values = new Map(Object.entries(seed||{})), nodes = new Map(), callbacks = {};
   const document = {
     head: makeNode('head'), createElement: makeNode,
@@ -106,14 +126,16 @@ function createSession(seed) {
     renderLootClaim(n,i,cb){callbacks.loot={items:i,cb};}
   };
   window.WastelandUI = ui;
-  const context = vm.createContext({window,document,console,Math,Date,JSON,Object,Array,String,
+  const math = Object.create(Math);
+  math.random = rnd || makeRnd(DEFAULT_SEED);
+  const context = vm.createContext({window,document,console,Math:math,Date,JSON,Object,Array,String,
     Number,Boolean,parseInt,parseFloat,isNaN});
   for (const f of modules) {
     vm.runInContext(fs.readFileSync(path.join(root,'src',f+'.js'),'utf8'), context, {filename:f+'.js'});
   }
   window.WastelandShop.enter();
   return {
-    window, values, nodes, callbacks,
+    window, values, nodes, callbacks, rnd: math.random,
     core(){ return window.WastelandCore; },
     state(){ return window.WastelandShop.getState(); }
   };
@@ -124,7 +146,8 @@ function rewrite(s, mutate) {
   const live = s.state();
   mutate(live);
   s.values.set(SAVE_KEY, JSON.stringify(live));
-  return createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)});
+  /* 同一个随机流接着走 —— 读档不是新开局。 */
+  return createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)}, s.rnd);
 }
 
 function endDay(s) {

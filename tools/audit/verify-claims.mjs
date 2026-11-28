@@ -261,6 +261,7 @@ const TEST_SUITES = [
   ['settlement-reporting', 'tests/settlement-reporting.cjs'],
   ['debt-contract', 'tests/debt-contract.cjs'],
   ['economy-contract', 'tests/economy-contract.cjs'],
+  ['authenticity-contract', 'tests/authenticity-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -334,7 +335,8 @@ const REPORTED_SUITE_ITEMS = [
   ['tests/build-retention.cjs', 1],
   ['tests/build-orphan-salvage.cjs', 1],
   ['tests/debt-contract.cjs', 17],
-  ['tests/economy-contract.cjs', 7]
+  ['tests/economy-contract.cjs', 7],
+  ['tests/authenticity-contract.cjs', 23]
 ];
 ok('报告声明的各套件条数与真实 PASS 条数一致',
   REPORTED_SUITE_ITEMS.every(([rel, n]) => {
@@ -2107,6 +2109,100 @@ ok('D36-D40 契约必须进默认 test 链',
   })(),
   '不进默认链 = CI 跑不到');
 
+
+/* ── D41–D43：真伪白送 / notes 死字段 / 技能不可见 ──────────────
+ *
+ * 这一轮查的是「机制存在但玩家用不到」的三条：
+ *   D41 假货被界面直接标出来 → 鉴定技能 / evaluateTrade / fakePenalty 整套成死代码
+ *   D42 item.notes 是死字段（创建时恒为 ''，D32 只补了渲染半边）
+ *   D43 鉴定 / 议价技能界面完全不可见（UI 里「鉴定/技能/议价」出现 0 次）
+ *
+ * 这里做源码级断言，把每一条修复钉住。 */
+const shopSrc41 = src('src/wasteland-shop.js');
+const uiSrc41   = src('src/wasteland-ui.js');
+
+/* ── D41 真伪不许白送 ───────────────────────────────────── */
+ok('D41 界面载荷必须抹掉原始 genuine 字段',
+  /delete out\.genuine/.test(shopSrc41),
+  '真相一旦送到界面上，鉴定这件事就不存在了');
+ok('D41 必须有「玩家自己的鉴定结论」这一层闸门',
+  /function\s+_publicAuthenticity/.test(shopSrc41),
+  '真伪只能由玩家亲手鉴出来的结论代表');
+ok('D41 未鉴定的货不许带任何真伪结论',
+  /if\s*\(!item\s*\|\|\s*!item\.appraised\s*\|\|\s*!item\.appraisal\)\s*\{[\s\S]{0,200}?verdict:\s*null/.test(shopSrc41),
+  '未鉴过就要真的什么都没有');
+ok('D41 界面不许直接读 item.genuine',
+  !/\b(item|offer|cell)\.genuine\b/.test(uiSrc41.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')),
+  '界面一读真相，鉴定技能就是白送');
+ok('D41 格子上的 ⚠ 只在玩家鉴出是假时才画',
+  /item\.appraised\s*&&\s*item\.appraisal\s*&&\s*item\.appraisal\.verdict\s*===\s*'fake'/.test(uiSrc41),
+  '按真相画 ⚠ = 长眼睛就能看出真假');
+ok('D41 货架上不许标「来路可疑」',
+  !/来路可疑/.test(uiSrc41.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')),
+  '货架上认出真假，买回来再鉴定就没意义了');
+ok('D41 必须有「按真货口径」的估值函数',
+  /function\s+_genuineScalePrice/.test(shopSrc41),
+  '假货的 0.35 倍折扣一旦显示出来，价格本身就是鉴定结论');
+ok('D41 柜台估值必须走真货口径',
+  /if\s*\(item\.genuine\s*===\s*false\)\s*\{\s*truthPrice\s*=\s*_genuineScalePrice/.test(shopSrc41),
+  '出价本身替玩家鉴定了真假 —— 玩家不用查');
+ok('D41 详情面板市场均价必须走真货口径',
+  /var mkt\s*=\s*entry\.item\.genuine\s*===\s*false/.test(shopSrc41) &&
+  /_genuineScalePrice/.test(shopSrc41),
+  '看价格就知道真假 = 鉴定白送');
+ok('D41 柜台必须拦下已鉴出的仿品',
+  /entry\.item\.appraised\s*&&\s*entry\.item\.appraisal\s*&&[\s\S]{0,120}?entry\.item\.appraisal\.verdict\s*===\s*'fake'/.test(shopSrc41),
+  '已知的仿品摆上柜台只会被贱卖');
+ok('D41 柜台拦下仿品必须有可读事件',
+  /counter_fake_blocked/.test(shopSrc41),
+  '玩家得知道为什么摆不上去');
+ok('D41 详情面板必须给未鉴定的货一个鉴定动作',
+  /onAppraise/.test(uiSrc41) && /appraiseItem/.test(shopSrc41),
+  '鉴定必须是玩家能按的一个动作，不是一个自动结论');
+ok('D41 玩家鉴定必须落进 item.appraisal',
+  /item\.appraised\s*=\s*true/.test(shopSrc41) && /item\.appraisal\s*=\s*result/.test(shopSrc41),
+  '结论不落库 = 下一次又重掷 = 鉴定没有意义');
+
+/* ── D42 notes 不许再是死字段 ───────────────────────────── */
+ok('D42 鉴定结论必须写进 item.notes',
+  /item\.notes\s*=/.test(shopSrc41) && /鉴定：/.test(shopSrc41),
+  '备注块 CSS 早就是为它写的，notes 却恒为空串');
+ok('D42 备注必须带上结论和把握程度',
+  /鉴定：['"]?\s*\+\s*label/.test(shopSrc41) && /把握/.test(shopSrc41),
+  '只写「鉴定：仿品」不写把握，玩家无法决定信不信');
+ok('D42 详情面板必须渲染备注',
+  /notes/.test(uiSrc41),
+  '写了不渲染 = 还是死字段');
+
+/* ── D43 技能必须看得见 ─────────────────────────────────── */
+ok('D43 设施面板必须收到技能数据',
+  /skills:\s*\{[\s\S]{0,200}?identify/.test(shopSrc41) &&
+  /skills:\s*\{[\s\S]{0,200}?negotiate/.test(shopSrc41),
+  '只涨不显 = 「交易即练习」这条成长线不存在');
+ok('D43 界面必须渲染鉴定与议价技能',
+  /鉴定|议价/.test(uiSrc41) && /wl-base__skills/.test(uiSrc41),
+  '界面里「鉴定」「技能」「议价」三个词一次都没出现过');
+ok('D43 技能条必须有独立样式类',
+  /wl-base__skill/.test(uiSrc41),
+  '混在普通文字里等于没有');
+
+/* ── 本轮测试文件必须存在 ─────────────────────────────── */
+ok('D41-D43 真伪契约回归文件存在',
+  existsSync(resolve(root, 'tests/authenticity-contract.cjs')));
+ok('D41-D43 真伪契约变异测试文件存在',
+  existsSync(resolve(root, 'tests/authenticity-contract-mutation.cjs')));
+ok('D41-D43 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:auth'] && pkg.scripts['test:auth:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D41-D43 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /authenticity-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
 
 /* 6c. 报告声明的「audit:verify 项数」必须等于本脚本自身的检查项数
  * 这一条自己数自己，所以拿「本条也计入后的总数」来比 ——

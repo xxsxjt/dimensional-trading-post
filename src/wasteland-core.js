@@ -333,6 +333,24 @@
     var origin=overrides.origin||'unknown';
     var expiry=overrides.expiry!=null?overrides.expiry:sku.expiryDays;
     var agedDays=overrides.agedDays!=null?overrides.agedDays:(sku.agedDays!=null?sku.agedDays:undefined);
+    /* 缺陷 D41：真伪不再是一个「玩家免费看得见」的字段。
+     *
+     * 以前 `genuine` 直接送到界面上：网格画 ⚠、详情面板写「仿品」、
+     * 商旅的货标「来路可疑」。于是**鉴定这件事根本不存在** ——
+     * 玩家只要长眼睛，就能百分百看出真假，
+     * 而 evaluateTrade / fakePenalty / playerSkill.identify 整套
+     * （升技能、假货压价、假货反馈）全是死代码。
+     *
+     * 现在真伪是**需要玩家动手查**的：
+     *   · appraised:false → 界面上不显示任何真伪标记
+     *   · 玩家花一次「鉴定」动作，才把结论写进 item.appraisal
+     *   · item.appraisal = {verdict, confidence, method}
+     *
+     * appraised 缺省为 false（未鉴定的货就是看不出真假）。
+     * 玩家自己进货源、订单、派遣这些**确定是真货**的渠道，
+     * 那边直接标成已鉴定 —— 便宜货也没必要查一遍。
+     */
+    var appraised = overrides.appraised === true;
     var item={
       id: _uid(),
       skuId: skuId,
@@ -344,6 +362,9 @@
       rotated: false,
       quality: quality,
       genuine: genuine,
+      /* 缺陷 D41：真伪要鉴过才知道。appraisal 存鉴定结论。 */
+      appraised: appraised,
+      appraisal: overrides.appraisal || null,
       expiry: expiry,
       origin: origin,
       basePrice: sku.basePrice,
@@ -362,7 +383,7 @@
        *   （.wl-detail__notes / __notes-label / __notes-body）
        *   是**为它写的，却从来没被渲染过**。
        *   现在备注真的会写、也会显示：
-       *   · 假货鉴定出结果时，鉴定结论写进备注
+       *   · 假货鉴定出结果时，鉴定结论写进备注（缺陷 D42）
        *   · 失窃/过期这类经历写进备注
        */
       supplier: overrides.supplier || sku.supplier || null,
@@ -721,7 +742,10 @@
       }
       var skuId=skus[Math.floor(Math.random()*skus.length)];
       var quality=_randInt(spec.qualityRange[0],spec.qualityRange[1]);
-      loot.push(createItem(skuId,{quality:quality,origin:'salvage'}));
+      loot.push(createItem(skuId,{quality:quality,origin:'salvage',
+        /* 缺陷 D41：派遣捡回来的货是自己翻出来的，没有仿品问题，
+         * 直接标成已鉴定（不必让玩家查一遍自己的战利品）。 */
+        appraised:true,appraisal:{verdict:'authentic',confidence:1,method:'trust'}}));
     }
     return loot;
   }
