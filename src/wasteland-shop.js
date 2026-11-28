@@ -493,6 +493,19 @@
       debtDays: state.debtDays || 0,
       owed: owed,
       liquidValue: liquid,
+      /* 缺陷 D46：收场那一刻仓库到底还剩多少货，必须记下来。
+       *
+       * 浮层文案以前无条件写「仓库也空了」/「仓库已经空了」，
+       * 但 D36 之后有**两条**收场路径，其中欠债那条恰恰是
+       * 「仓里还有货、但这些货补不上窟窿」才收的场。
+       * 于是浮层在玩家最需要看清账的时候说了假话：
+       *   玩家看到「仓库也空了」→ 以为自己一针一线都没了；
+       *   实际仓库里还躺着几件货，只是加起来不够还债。
+       *
+       * 这两个字段是文案的**依据**，不是装饰：
+       * 界面照着它们说话，说不出仓库空着之外的谎话。 */
+      stockCount: Object.keys(state.grid && state.grid.items ? state.grid.items : {}).length,
+      warehouseEmpty: !Object.keys(state.grid && state.grid.items ? state.grid.items : {}).length,
       on:   Date.now()
     };
     state.todayEvents.push(_makeEvent('game_over', '经营失败',
@@ -523,6 +536,52 @@
     }
     Core.saveGame(state);
     return true;
+  }
+
+  /* 经营失败浮层的文案（缺陷 D46）。
+   *
+   * 以前这里只有一句写死的分支：
+   *   inDebt ? '……租金没能付上，仓库也空了。'
+   *           : '……仓库已经空了，余额也不够再进货。'
+   *
+   * 两条都断言「仓库空了」。但 D36 之后收场有**两条**路径，
+   * 欠债那条恰恰是「仓里还有货、只是这些货补不上窟窿」才收的场 ——
+   * 实测：余额 -¤500、仓里 5 件货（合计只值 ¤89），
+   * 连续欠租一个周期后收场，浮层却说「仓库也空了」。
+   *
+   * 玩家在最需要看清账的时候拿到了假账：
+   *   他以为自己一针一线都没了，其实仓库里还躺着几件货。
+   *
+   * 现在文案照着 gameOver 里的事实说话：
+   *   · 仓库真的空了 → 就说空了
+   *   · 仓库还有货   → 说出还剩几件、合计能变多少钱，
+   *                     以及为什么这些钱不够还债
+   * 旧存档没有 stockCount / liquidValue，按「未知」处理，
+   * 不猜、不替它编一个「空了」。 */
+  function _gameOverCopy(over) {
+    if (!over) return '';
+    var day  = over.day != null ? over.day : '?';
+    var week = over.week != null ? over.week : 0;
+    /* 仓库到底空没空：优先看新字段；
+     * 旧存档没有这两个字段时，只能说「未知」，不能替它编一个「空了」。 */
+    var known = over.stockCount != null || over.warehouseEmpty != null;
+    var empty = known ? (over.warehouseEmpty === true || over.stockCount === 0) : null;
+    var tail;
+    if (empty === true) {
+      tail = '仓库也空了。';
+    } else if (empty === false) {
+      var n = over.stockCount || 0;
+      var worth = Math.round(over.liquidValue || 0);
+      tail = '仓库里还剩 ' + n + ' 件货，合计只值 ¤' + worth + '，补不上这个洞。';
+    } else {
+      tail = '仓库里的货没能填上这个洞。';
+    }
+    if (over.inDebt) {
+      return '第 ' + day + ' 天的租金没能付上，' + tail +
+        '共经营 ' + week + ' 周，欠款 ¤' + Math.abs(over.gold || 0) + '。';
+    }
+    return '第 ' + day + ' 天，' + tail +
+      '余额也不够再进货。共经营 ' + week + ' 周，余额 ¤' + (over.gold || 0) + '。';
   }
 
   // ── buyFromVisitor：从上门商旅手里收货 ─────────────
@@ -1602,6 +1661,32 @@
       var entry = grid.items[id];
       if (entry && entry.item) _migrateAppraisalItem(entry.item);
     });
+  }
+
+  /* ── 拍卖线索迁移（缺陷 D45）──────────────────────────────
+   *
+   * 旧存档里的拍卖带着**旧格式**的线索：八条写死的「世界出处」
+   *（'能量读数指向北端核爆废土' 之类），与这一档真正会开出的货无关。
+   *
+   * 这些线索是**说谎的**，而玩家正是靠它们判断该出多少钱 ——
+   * 存量档里留着它们，等于让缺陷继续生效。
+   *
+   * 迁移原则：**按当前档位重新生成**。
+   * 不去修补旧线索的措辞（改不出「覆盖了哪些品类」这个结构化信息），
+   * 直接用 _buildAuctionClues 重建一局 —— 线索本来就是每周刷新的，
+   * 重建的代价是零，收益是存量档立刻不再说谎。 */
+  function _migrateAuctionClues() {
+    var auc = state.auction;
+    if (!auc || typeof auc !== 'object') return;
+    if (!auc.tier || !AUCTION_POOL[auc.tier]) return;
+    var clues = Array.isArray(auc.clues) ? auc.clues : [];
+    /* 新格式的线索带 categories 字段。已经有它的就不用动。 */
+    var needRebuild = clues.length === 0;
+    for (var i = 0; !needRebuild && i < clues.length; i++) {
+      if (!clues[i] || !Array.isArray(clues[i].categories)) needRebuild = true;
+    }
+    if (!needRebuild) return;
+    auc.clues = _buildAuctionClues(auc.tier);
   }
 
   // ── sendDispatch：派一队出去 ──────────────────────────────
@@ -3377,44 +3462,118 @@
     high: ['morphine', 'cigar_box', 'fake_id', 'explosive', 'pistol']
   };
 
+  /* ── 拍卖线索（缺陷 D45）───────────────────────────────────
+   *
+   * 线索必须与**这一档真正会开出的货**对得上。
+   *
+   * 以前线索是这么写的：
+   *   '能量读数指向北端核爆废土'、'封条标记为灵霄宗门药材货物'、……
+   * 八条全是**世界出处**，跟奖池里的品类一点关系都没有：
+   *
+   *   low  奖池 = 杂项 ×2 + 装备 ×2
+   *   mid  奖池 = 装备 / 酒类 / 药品 / 烟草
+   *   high 奖池 = 药品 / 烟草 / 违禁品
+   *
+   * 而奖品是**结算时随机抽**的（_buildAuctionPrize 在奖池里挑）。
+   * 于是「封条标记为灵霄宗门药材货物」这一局完全可能开出两把手枪 ——
+   * 线索是**说谎的**，而玩家正是靠线索判断该出多少钱。
+   *
+   * 更糟的是那条注释：「线索只指向两个已开放的世界」。
+   * 可整个奖池是**废土系**的货（滤芯、多功能刀、防毒面具、吗啡、炸药），
+   * 唯独没有一件是灵霄宗门界的 —— 指着宗门找货，扑空是必然的。
+   *
+   * 修法：线索改为描述**这一档的货物品类**，并且
+   *   「所有线索提到的品类之并集」==「这一档奖池的全部品类」。
+   * 这样无论开出哪一件货，线索都提过它的品类 —— 线索不再说谎，
+   * 而且它给的信息是有用的（这一档大概能开出什么类的货）。
+   *
+   * 分组方式：把这一档的品类切成 1/2/3 组（对应 low/mid/high 的线索数），
+   * 每组一条线索。分组是从 AUCTION_POOL **推出来的** ——
+   * 奖池改了，线索跟着改，不会再各说各话。
+   */
+  var AUCTION_CLUE_FLAVOR = {
+    misc:      '来源不明的杂件',
+    equipment: '防护器械与工具',
+    alcohol:   '成瓶烈酒',
+    medicine:  '针剂与药盒',
+    tobacco:   '压平的烟盒',
+    illegal:   '拆过封条的无票据',
+    water:     '封存的水桶',
+    food:      '罐头与压缩口粮',
+    chemical:  '分装试剂',
+    material:  '打包的零件料',
+    tech:      '拆解的电子模块'
+  };
+  var AUCTION_CLUE_HEADS = [
+    '封条背面写着货单：',
+    '压在箱底的一张清单：',
+    '箱侧贴着的拣货单：'
+  ];
+
+  /* 这一档奖池里出现的品类（按奖池顺序，去重）。 */
+  function _auctionTierCategories(tier) {
+    var pool = AUCTION_POOL[tier] || AUCTION_POOL.low;
+    var cats = [];
+    for (var i = 0; i < pool.length; i++) {
+      var def = Core.ITEM_CATALOG[pool[i]];
+      if (!def) continue;
+      var c = def.category;
+      if (cats.indexOf(c) === -1) cats.push(c);
+    }
+    return cats;
+  }
+
+  /* 把这一档的品类分组，每组一条线索。
+   * 组的并集必须等于全部品类 —— 这是「线索不说谎」的契约。 */
+  function _auctionClueGroups(tier) {
+    var cats = _auctionTierCategories(tier);
+    if (!cats.length) return [];
+    var want = tier === 'low' ? 1 : tier === 'mid' ? 2 : 3;
+    var n = Math.min(want, cats.length);
+    var per = Math.ceil(cats.length / n);
+    var groups = [];
+    for (var i = 0; i < cats.length; i += per) {
+      groups.push(cats.slice(i, i + per));
+    }
+    return groups;
+  }
+
+  /* 生成本周的线索。
+   *
+   * 循环次数是**固定的**（按品类数切分），不靠「抽到没用过的就重抽」——
+   * 随机源退化时也不会挂死（缺陷 D45 顺手保住了 D17 那条性质）。 */
+  function _buildAuctionClues(tier) {
+    var groups = _auctionClueGroups(tier);
+    var clues = [];
+    for (var i = 0; i < groups.length; i++) {
+      var cats = groups[i];
+      var parts = [];
+      for (var j = 0; j < cats.length; j++) {
+        var c = cats[j];
+        parts.push(AUCTION_CLUE_FLAVOR[c] ||
+          (Core.CATEGORY_NAMES && Core.CATEGORY_NAMES[c]) || c);
+      }
+      var head = AUCTION_CLUE_HEADS[Math.floor(Math.random() * AUCTION_CLUE_HEADS.length)];
+      clues.push({
+        id:         'c' + clues.length,
+        label:      head + parts.join('、'),
+        /* 结构化字段：测试据此核对「线索覆盖的品类 == 奖池的品类」。 */
+        categories: cats.slice(),
+        revealed:   true
+      });
+    }
+    return clues;
+  }
+
   // ── 周拍卖状态构造 ────────────────────────────────────────
   function _createAuctionState() {
     var tiers = ['low', 'mid', 'high'];
     var tier  = tiers[Math.floor(Math.random() * tiers.length)];
     var base  = tier === 'low' ? 80 : tier === 'mid' ? 200 : 500;
-    // 线索只指向两个已开放的世界。此前这里还写着机械末日、蒸汽帝国、星际外站等
-    // 开发中的世界名，玩家照线索去找会扑空——拍卖的可信度就没了。
-    var cluePool = [
-      '能量读数指向北端核爆废土','箱体附有废土军需印记',
-      '包装内衬带有灵霄宗门阵纹','货柜锁为废土民用制式',
-      '残存电子讯号自核爆废土传来','封条标记为灵霄宗门药材货物',
-      '木质铭牌使用灵霄宗门商会纹章','边框刻有丹房炼炉刻度'
-    ];
-    var clueCount = tier === 'low' ? 1 : tier === 'mid' ? 2 : 3;
-    /* 线索必须互不相同，而且不能靠「重试直到抽到没用过的」来实现。
-     *
-     * 以前这里是 while + 随机重抽：抽到用过的就再来一次。
-     * 一旦随机源退化（同一局里 Math.random 一直返回同一个值，
-     * 或者被测试/插件钉死），每次抽的都是同一条，
-     * 循环就永远出不来 —— 整个游戏卡死在开拍卖这一步。
-     *
-     * 现在改成「先洗牌，再取前 N 条」：
-     * 结果一样是不重复的线索，但循环次数固定，不会挂。
-     */
-    var used = {}, clues = [];
-    var shuffledClues = cluePool.slice();
-    for (var ci = shuffledClues.length - 1; ci > 0; ci--) {
-      var cj = Math.floor(Math.random() * (ci + 1));
-      var tmp = shuffledClues[ci];
-      shuffledClues[ci] = shuffledClues[cj];
-      shuffledClues[cj] = tmp;
-    }
-    for (var ck = 0; ck < clueCount && ck < shuffledClues.length; ck++) {
-      var c = shuffledClues[ck];
-      if (used[c]) continue;
-      used[c] = true;
-      clues.push({ id: 'c' + clues.length, label: c, revealed: true });
-    }
+    /* 缺陷 D45：线索改由奖池推出 —— 见 _buildAuctionClues 的说明。
+     * 以前这里是八条写死的「世界出处」线索，与这一档真正会开出的货无关，
+     * 而且奖项是随机抽的，于是线索经常是在说谎。 */
+    var clues = _buildAuctionClues(tier);
     var names = [
       '裂隙漂流物 #' + (100 + Math.floor(Math.random() * 900)),
       '封存维度货箱', '界门遗失行李'
@@ -4487,9 +4646,7 @@
         overEl.hidden = false;
         var overBody = document.getElementById('wl-over-body');
         if (overBody) {
-          overBody.textContent = (state.gameOver.inDebt
-            ? '第 ' + state.gameOver.day + ' 天的租金没能付上，仓库也空了。共经营 ' + state.gameOver.week + ' 周，欠款 ¤' + Math.abs(state.gameOver.gold) + '。'
-            : '第 ' + state.gameOver.day + ' 天，仓库已经空了，余额也不够再进货。共经营 ' + state.gameOver.week + ' 周，余额 ¤' + state.gameOver.gold + '。');
+          overBody.textContent = _gameOverCopy(state.gameOver);
         }
       } else {
         overEl.hidden = true;
@@ -5253,6 +5410,8 @@
      * 这正是「鉴定的价值」：玩家从此知道自己眼力有多准。
      */
     _migrateAppraisal(state.grid);
+    /* 缺陷 D45：旧存档里的拍卖线索是旧格式（与世界出处绑定），重建。 */
+    _migrateAuctionClues();
     if (Array.isArray(state.returnedLoot)) _migrateAppraisalList(state.returnedLoot);
     if (state._counterItems && typeof state._counterItems === 'object') {
       Object.keys(state._counterItems).forEach(function (id) {

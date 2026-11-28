@@ -1498,6 +1498,48 @@
     statusBar.appendChild(el('span', {}, '回合: ' + (s.round || 1) + '/' + (s.maxRound || '?')));
     container.appendChild(statusBar);
 
+    /* 缺陷 D44：本周线索必须画出来。
+     *
+     * 线索是拍卖里**唯一**由玩家拿来判断「这箱货是什么」的依据，
+     * 而它以前只存在于数据里：
+     *   · 商店侧每一局都生成 1~3 条（_createAuctionState）
+     *   · CSS 里整套 .wl-auction__clues / .wl-clue-grid / .wl-clue-card
+     *     / .wl-clue-card--revealed / .wl-clue-card__icon
+     *     / .wl-clue-card__label 早就是为它写的
+     *   · 界面也**确实把 clues 传进来了**（shop 的 render 里有一行 clues: auc.clues）
+     *
+     * 但 renderAuction 从头到尾没有读过 s.clues —— 一次都没有。
+     * 于是这一整套 CSS 是**死样式**，线索也是**死数据**：
+     * 玩家每周开拍卖，看见的只有货箱名、价格和出价框，
+     * 永远不知道这箱货的来历。
+     *
+     * 现在把它画出来，复用已有的那套样式（不新造 class）。
+     * 揭开的线索给 --revealed 修饰，未揭开的按遮蔽画。
+     */
+    var clues = Array.isArray(s.clues) ? s.clues : [];
+    if (clues.length) {
+      var clueBox = el('div', {class:'wl-auction__clues'});
+      var clueHead = el('p', {
+        style: 'margin:0 0 6px;font-size:10px;letter-spacing:.16em;color:' + MUTED + ';',
+      }, '本周线索');
+      clueBox.appendChild(clueHead);
+      var clueGrid = el('div', {class:'wl-clue-grid'});
+      clues.forEach(function (clue) {
+        if (!clue) return;
+        var revealed = clue.revealed !== false;
+        var card = el('div', {
+          class: 'wl-clue-card' + (revealed ? ' wl-clue-card--revealed' : ''),
+        });
+        card.appendChild(el('span', {class:'wl-clue-card__icon', 'aria-hidden':'true'},
+          revealed ? '🔍' : '❔'));
+        card.appendChild(el('span', {class:'wl-clue-card__label'},
+          revealed ? esc(clue.label || '') : '线索尚未查明'));
+        clueGrid.appendChild(card);
+      });
+      clueBox.appendChild(clueGrid);
+      container.appendChild(clueBox);
+    }
+
     /* 冻结款必须写出来（缺陷 D10）。
      *
      * 玩家出价以后，那笔钱就**不能再花了**。

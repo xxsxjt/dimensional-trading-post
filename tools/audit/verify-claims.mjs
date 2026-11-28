@@ -262,6 +262,7 @@ const TEST_SUITES = [
   ['debt-contract', 'tests/debt-contract.cjs'],
   ['economy-contract', 'tests/economy-contract.cjs'],
   ['authenticity-contract', 'tests/authenticity-contract.cjs'],
+  ['auction-clue-contract', 'tests/auction-clue-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -336,7 +337,8 @@ const REPORTED_SUITE_ITEMS = [
   ['tests/build-orphan-salvage.cjs', 1],
   ['tests/debt-contract.cjs', 17],
   ['tests/economy-contract.cjs', 7],
-  ['tests/authenticity-contract.cjs', 23]
+  ['tests/authenticity-contract.cjs', 23],
+  ['tests/auction-clue-contract.cjs', 18]
 ];
 ok('报告声明的各套件条数与真实 PASS 条数一致',
   REPORTED_SUITE_ITEMS.every(([rel, n]) => {
@@ -2201,6 +2203,120 @@ ok('D41-D43 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /authenticity-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── D44–D46：线索盲视 / 开箱谎报 / 浮层假账 ───────────────
+ *
+ * 这一轮查的是「拍卖每周给玩家的那条唯一依据」：
+ *   D44 线索只存在于数据里，界面一次都没画过（整套 CSS 是死样式）
+ *   D45 线索内容是写死的世界出处（核爆废土 / 灵霄宗门），
+ *        而奖池里一件宗门货都没有 —— 指着宗门找货必然扑空
+ *   D46 收场浮层无条件写「仓库也空了」，但欠债收场那条路仓里往往还有货
+ *
+ * 这里做源码级断言，把每一条修复钉住。 */
+const shopSrc44 = src('src/wasteland-shop.js');
+const uiSrc44   = src('src/wasteland-ui.js');
+/* 剥注释再查「旧写法已经不在了」——
+ * 源码注释里**故意**留着旧写法做对照，不剥注释会把说明文字当成真实代码。 */
+const shopCode44 = shopSrc44.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+const uiCode44   = uiSrc44.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+
+/* ── D44 线索必须画出来 ─────────────────────────────────── */
+ok('D44 界面必须读 s.clues',
+  /var\s+clues\s*=\s*Array\.isArray\(s\.clues\)/.test(uiCode44),
+  '线索只进数据不进界面 = 整套 CSS 是死样式');
+ok('D44 线索必须挂到拍卖面板上',
+  /clueBox\.appendChild\(clueGrid\)[\s\S]{0,80}?container\.appendChild\(clueBox\)/.test(uiCode44),
+  '渲染了但不挂上去 = 一样看不见');
+ok('D44 线索块必须用已有的那套样式类',
+  /wl-auction__clues/.test(uiCode44) && /wl-clue-grid/.test(uiCode44) &&
+  /wl-clue-card/.test(uiCode44),
+  '另造一套 class = 老样式继续当死样式');
+ok('D44 揭开的线索必须带 --revealed 修饰',
+  /wl-clue-card--revealed/.test(uiCode44),
+  '揭开状态不区分 = 盲视和已查长得一样');
+ok('D44 未揭开的线索不许把内容写出来',
+  /revealed\s*\?\s*esc\(clue\.label\s*\|\|\s*''\)\s*:\s*'线索尚未查明'/.test(uiCode44),
+  '未揭开的线索直接写字 = 盲视机制形同虚设');
+ok('D44 商店侧必须把线索传给界面',
+  /clues:\s*auc\.clues/.test(shopCode44),
+  '数据层送到了、界面层没接 = 白送');
+
+/* ── D45 线索不许说谎 ───────────────────────────────────── */
+ok('D45 必须有「按奖池读品类」的函数',
+  /function\s+_auctionTierCategories/.test(shopCode44),
+  '线索必须由奖池反推，不能写死');
+ok('D45 线索品类必须来自 AUCTION_POOL',
+  /function\s+_auctionTierCategories[\s\S]{0,200}?AUCTION_POOL\[tier\]/.test(shopCode44),
+  '不读奖池 = 线索与奖品无关');
+ok('D45 线索必须带结构化的 categories 字段',
+  /categories:\s*cats\.slice\(\)/.test(shopCode44),
+  '没有结构化字段 = 测试没法核对「线索覆盖 == 奖池品类」');
+ok('D45 线索条数必须随档位走',
+  /var\s+want\s*=\s*tier\s*===\s*'low'\s*\?\s*1\s*:\s*tier\s*===\s*'mid'\s*\?\s*2\s*:\s*3/.test(shopCode44),
+  '每档几条是设计，不是随机的');
+ok('D45 线索分组必须覆盖全部品类（不能只用第一组）',
+  /function\s+_auctionClueGroups[\s\S]{0,600}?groups\.push\(cats\.slice\(i,\s*i\s*\+\s*per\)\)/.test(shopCode44),
+  '只用第一组 = 大部分奖品没人提过');
+ok('D45 线索生成不许靠「抽到没用过的就重抽」',
+  !/while\s*\([\s\S]{0,200}?重抽/.test(shopCode44) &&
+  !/clueUsed|usedClues|used\.indexOf/.test(shopCode44),
+  '重抽式写法在随机源退化时会死循环');
+/* 措辞检查只圈线索措辞表 —— 商店里别处出现「核爆废土 / 灵霄宗门」是正常的
+ *（那两个世界本来就在游戏里），只有**线索措辞**里出现才是缺陷。 */
+const clueFlavor44 = (() => {
+  const a = shopCode44.indexOf('AUCTION_CLUE_FLAVOR');
+  const b = shopCode44.indexOf('function _auctionTierCategories');
+  return a >= 0 && b > a ? shopCode44.slice(a, b) : '';
+})();
+ok('D45 线索措辞不许再提世界出处',
+  !!clueFlavor44 && !/核爆废土|灵霄宗门/.test(clueFlavor44),
+  '奖池里一件宗门货都没有 —— 指着宗门找货必然扑空');
+ok('D45 旧存档的旧线索必须在读档时重建',
+  /function\s+_migrateAuctionClues/.test(shopCode44) &&
+  /auc\.clues\s*=\s*_buildAuctionClues\(auc\.tier\)/.test(shopCode44),
+  '不重建 = 缺陷在存量档上继续生效');
+
+/* ── D46 收场浮层不许说假账 ─────────────────────────────── */
+ok('D46 收场记录必须记下剩余库存件数',
+  /stockCount:\s*Object\.keys\(/.test(shopCode44),
+  '浮层要如实说仓里还剩多少货，先得有这个数');
+ok('D46 收场记录必须记下仓库是否空着',
+  /warehouseEmpty:\s*!Object\.keys\(/.test(shopCode44),
+  '「空不空」是浮层那句话的依据');
+ok('D46 必须有一个按收场记录生成文案的函数',
+  /function\s+_gameOverCopy/.test(shopCode44),
+  '文案必须由数据生成，不能写死');
+ok('D46 浮层必须走那个函数',
+  /_gameOverCopy\(state\.gameOver\)/.test(shopCode44),
+  '写死文案 = 又会开始说假话');
+ok('D46 空仓库和不确定必须分开说',
+  /empty\s*===\s*true[\s\S]{0,200}?仓库也空了/.test(shopCode44) &&
+  /仓库里的货没能填上这个洞/.test(shopCode44),
+  '旧存档没有这两个字段时只能说「不知道」，不能替它编一个「空了」');
+ok('D46 仓里还有货时必须报出件数和折价',
+  /还剩\s*'\s*\+\s*n\s*\+\s*'\s*件货/.test(shopCode44),
+  '玩家在最需要看清账的时候得知道还剩多少');
+ok('D46 浮层不许无条件宣称仓库空了',
+  !/仓库也空了。共经营/.test(shopCode44),
+  '欠债收场那条路仓里往往还有货');
+
+/* ── 本轮测试文件必须存在 ─────────────────────────────── */
+ok('D44-D46 线索契约回归文件存在',
+  existsSync(resolve(root, 'tests/auction-clue-contract.cjs')));
+ok('D44-D46 线索契约变异测试文件存在',
+  existsSync(resolve(root, 'tests/auction-clue-contract-mutation.cjs')));
+ok('D44-D46 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:auction:clue'] && pkg.scripts['test:auction:clue:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D44-D46 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /auction-clue-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
