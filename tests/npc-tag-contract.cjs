@@ -884,17 +884,26 @@ test('D58: the tag effects table never draws a random number', function () {
 
 test('D58: the counter tag wiring does not draw a random number', function () {
   const src = fs.readFileSync(path.join(root,'src','wasteland-shop.js'), 'utf8');
+  /* 缺陷 D59 之后，标签读法被收进 _applyCounterTagRules ——
+   * evaluateCounterOffer 走的是那个共用函数。
+   * 守卫点跟着真正的调用点走：柜台这条线上的标签读法不许抽随机数。 */
+  const helper = src.indexOf('function _applyCounterTagRules');
+  assert.ok(helper >= 0, 'the counter must route its tag read through _applyCounterTagRules');
+  const helperBody = src.slice(helper, helper + 1500);
+  assert.ok(/NPC\.counterTagBonus\s*\(/.test(helperBody),
+    '_applyCounterTagRules must call counterTagBonus');
+  assert.ok(!/Math\.random\s*\(/.test(helperBody),
+    'the tag wiring must not draw a random number');
+
+  /* 接线点周围也不许有随机 —— evaluateCounterOffer 里本来就有随机
+   * （attitude 之类），所以只看标签读法调用点的邻近窗口。 */
   const i = src.indexOf('function evaluateCounterOffer');
   const body = src.slice(i, i + 12000);
-  /* evaluateCounterOffer 里本来就有随机（attitude 之类），
-   * 所以不能简单数 Math.random 的次数。
-   * 要数的是**新增的那几行**：counterTagBonus 的调用点附近
-   * 不该有随机，而且 counterTagBonus 本身不许抽。 */
-  const at = body.indexOf('NPC.counterTagBonus');
-  assert.ok(at >= 0, 'evaluateCounterOffer must call counterTagBonus');
+  const at = body.indexOf('_applyCounterTagRules');
+  assert.ok(at >= 0, 'evaluateCounterOffer must apply the counter tag rules');
   const around = body.slice(Math.max(0, at - 300), at + 300);
   assert.ok(!/Math\.random\(\)/.test(around),
-    'the tag wiring must not draw a random number next to the counterTagBonus call');
+    'the tag wiring must not draw a random number next to the tag-rules call');
 });
 
 /* ═══════════════════════════════════════════════════════════

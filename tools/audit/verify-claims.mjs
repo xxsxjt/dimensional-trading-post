@@ -269,6 +269,7 @@ const TEST_SUITES = [
   ['counter-consequence-contract', 'tests/counter-consequence-contract.cjs'],
   ['intel-contract', 'tests/intel-contract.cjs'],
   ['npc-tag-contract', 'tests/npc-tag-contract.cjs'],
+  ['counter-rule-lifecycle', 'tests/counter-rule-lifecycle.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -3180,6 +3181,119 @@ ok('D58 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /npc-tag-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════════
+ * D59：柜台标签规则的生命周期
+ *
+ * D58 把标签接上了后果，接上之后暴露出两个新洞：
+ *   · 上台时规则是 undefined → 玩家在决定摆什么货时看不到规矩
+ *   · 换商旅时规则不清 → 上一个人的门槛串到下一个人身上
+ * ═══════════════════════════════════════════════════════════════ */
+const shopSrc59 = stripComments(src('src/wasteland-shop.js'));
+const uiSrc59   = stripComments(src('src/wasteland-ui.js'));
+
+/* ── D59：规则字段必须在初始状态里就存在 ─────────────────── */
+ok('D59 初始柜台状态必须带四个标签规则字段',
+  /tagMultiplier\s*:\s*1\.0/.test(shopSrc59) &&
+  /tagRequiresSet\s*:\s*false/.test(shopSrc59) &&
+  /tagQualityFloor\s*:\s*0/.test(shopSrc59) &&
+  /tagInstallment\s*:\s*false/.test(shopSrc59),
+  '字段不存在 = 界面读到 undefined，规则提示整条咽下去');
+
+/* ── D59：规则必须跟着商旅走，不跟着货走 ─────────────────── */
+ok('D59 必须有共用的标签规则读法 _applyCounterTagRules',
+  /function\s+_applyCounterTagRules/.test(shopSrc59),
+  '没有共用读法 = 上台、清空、摆货三条路各写一份，早晚写岔');
+ok('D59 商旅上台时必须立刻摆出标签规则',
+  (() => {
+    const i = shopSrc59.indexOf('function activateNpc');
+    if (i < 0) return false;
+    const body = shopSrc59.slice(i, i + 3000);
+    return /_applyCounterTagRules\s*\(\s*npc\s*,\s*1\.0\s*\)/.test(body);
+  })(),
+  '上台不摆 = 玩家在决定摆什么货的时候看不到规矩');
+ok('D59 台面清空时规矩必须保留（摆回基准值）',
+  (() => {
+    const i = shopSrc59.indexOf('function evaluateCounterOffer');
+    if (i < 0) return false;
+    const body = shopSrc59.slice(i, i + 2000);
+    const j = body.indexOf('if (!itemIds.length)');
+    if (j < 0) return false;
+    const branch = body.slice(j, j + 900);
+    return /_applyCounterTagRules\s*\(/.test(branch);
+  })(),
+  '清空 = 玩家把货取回，规矩就整条消失了');
+ok('D59 换商旅时必须清掉上一位的标签规则',
+  (() => {
+    const i = shopSrc59.indexOf('function _returnCounterItems');
+    if (i < 0) return false;
+    const body = shopSrc59.slice(i, i + 2000);
+    return /tagMultiplier\s*=\s*1\.0/.test(body) &&
+           /tagRequiresSet\s*=\s*false/.test(body) &&
+           /tagQualityFloor\s*=\s*0/.test(body) &&
+           /tagInstallment\s*=\s*false/.test(body);
+  })(),
+  '不清 = 甲的门槛串到乙身上，玩家照着不属于他的规矩摆货');
+ok('D59 清场时必须清掉标签规则',
+  (() => {
+    const i = shopSrc59.indexOf('function _resetCounterState');
+    if (i < 0) return false;
+    const body = shopSrc59.slice(i, i + 1200);
+    return /tagMultiplier\s*=\s*1\.0/.test(body) &&
+           /tagQualityFloor\s*=\s*0/.test(body);
+  })(),
+  '成交后柜台还挂着上一位的规矩');
+ok('D59 标签规则读法不许抽随机数（PRNG 契约）',
+  (() => {
+    const i = shopSrc59.indexOf('function _applyCounterTagRules');
+    if (i < 0) return false;
+    let depth = 0, end = i;
+    for (let k = i; k < shopSrc59.length; k++) {
+      if (shopSrc59[k] === '{') depth++;
+      else if (shopSrc59[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+    }
+    const fn = shopSrc59.slice(i, end);
+    return (fn.match(/Math\.random\s*\(/g) || []).length === 0;
+  })(),
+  '多抽一次 = 整条种子随机流偏移');
+ok('D59 柜台面板必须读得到规则字段',
+  /tagRequiresSet/.test(uiSrc59) &&
+  /tagQualityFloor/.test(uiSrc59) &&
+  /tagInstallment/.test(uiSrc59));
+
+/* ── D59：变异套件必须真的在守门 ─────────────────────────── */
+const ruleMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/counter-rule-lifecycle-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const ruleMutOut = (ruleMut.stdout || '') + (ruleMut.stderr || '');
+const rMutTotal = (ruleMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const rMutCaught = Number(rMutTotal[1] || 0);
+const rMutAll = Number(rMutTotal[2] || 0);
+const rMutMissed = (ruleMutOut.match(/^MISSED/gm) || []).length;
+const rMutSkipped = (ruleMutOut.match(/^SKIP/gm) || []).length;
+ok('D59 变异套件全部变异都被抓住',
+  ruleMut.status === 0 && rMutAll > 0 &&
+  rMutCaught === rMutAll && rMutMissed === 0 && rMutSkipped === 0,
+  '抓住 ' + rMutCaught + '/' + rMutAll + ' 漏网 ' + rMutMissed + ' 跳过 ' + rMutSkipped +
+  ' 退出码 ' + ruleMut.status);
+
+/* ── D59：测试文件必须存在并登记 ─────────────────────────── */
+ok('D59 柜台规则生命周期回归文件存在',
+  existsSync(resolve(root, 'tests/counter-rule-lifecycle.cjs')));
+ok('D59 柜台规则生命周期变异测试文件存在',
+  existsSync(resolve(root, 'tests/counter-rule-lifecycle-mutation.cjs')));
+ok('D59 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:rule'] && pkg.scripts['test:rule:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D59 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /counter-rule-lifecycle\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

@@ -2892,7 +2892,16 @@
         slots:    new Array(32).fill(null),
         phase:    'idle',
         offer:    null,
-        attitude: 1.0
+        attitude: 1.0,
+        /* 缺陷 D59：柜台的标签规则字段必须**一开始就存在**。
+         * 以前这四个字段只在 evaluateCounterOffer 里被赋值，
+         * 而那个函数只在「台面上有货」时才跑 ——
+         * 于是商旅刚上台时它们是 undefined，
+         * 界面读到 undefined 就把规则提示整条咽下去了。 */
+        tagMultiplier:   1.0,
+        tagRequiresSet:  false,
+        tagQualityFloor: 0,
+        tagInstallment:  false
       },
       /* 缺陷 D36：连续欠债天数（欠债缓冲期的计数）。 */
       debtDays:    0,
@@ -3566,6 +3575,14 @@
     cs.bulkMet       = false;
     cs.excludedCount = 0;
     cs.wantRatio     = 1.0;
+    /* 缺陷 D59：标签规则也得跟着柜台一起清。
+     * 以前这里只清了需求进度，甲商旅的「指定规格」门槛会留在
+     * state.counterState 上，等乙商旅上台时他的规则提示里
+     * 还挂着甲的门槛 —— 玩家照着一条不属于他的规矩去摆货。 */
+    cs.tagMultiplier   = 1.0;
+    cs.tagRequiresSet  = false;
+    cs.tagQualityFloor = 0;
+    cs.tagInstallment  = false;
     return {returned: returned, stranded: stranded};
   }
 
@@ -3618,6 +3635,37 @@
     return OUTCOME_LABELS[outcome] || '没有声张';
   }
 
+  // ── _applyCounterTagRules：把商旅的标签规则摆到柜台上 ──────
+  //
+  /* 缺陷 D59：标签规则的生命周期必须**跟着商旅走**，而不是跟着台面上的货走。
+   *
+   * 以前这四个字段只在 evaluateCounterOffer 里被赋值，
+   * 而那个函数只在「台面上有货」时才跑。于是规则有两个破洞：
+   *   1. 商旅刚上台、柜台还空着时 → 规则是 undefined，界面不显示，
+   *      玩家在决定「摆什么货」的时候看不到规矩；
+   *   2. 玩家把货取回、台面重新空了时 → 规则被清成默认值，
+   *      商旅明明还站在柜前，规矩却消失了。
+   *
+   * 现在规则跟着**商旅**走：上台时摆一次，
+   * 台面有货时按达成率刷新一次，台面清空时再摆回基准值。
+   *
+   * 【PRNG 契约】counterTagBonus 不抽随机数，这里也不会。 */
+  function _applyCounterTagRules(npc, wantRatio) {
+    var cs = state.counterState;
+    var bonus = (NPC.counterTagBonus && NPC.counterTagBonus(npc, {
+      items: cs.slots.filter(Boolean).map(function (id) {
+        return state._counterItems && state._counterItems[id];
+      }).filter(Boolean),
+      wantRatio: (typeof wantRatio === 'number' && isFinite(wantRatio)) ? wantRatio : 1.0
+    })) || {multiplier: 1.0, requiresSet: false, qualityFloor: 0,
+            installment: false, prefer: null};
+    cs.tagMultiplier   = bonus.multiplier;
+    cs.tagRequiresSet  = !!bonus.requiresSet;
+    cs.tagQualityFloor = bonus.qualityFloor || 0;
+    cs.tagInstallment  = !!bonus.installment;
+    return bonus;
+  }
+
   // ── evaluateCounterOffer：计算 NPC 出价 ──────────────────
   function evaluateCounterOffer() {
     var cs  = state.counterState;
@@ -3633,11 +3681,12 @@
       cs.bulkMet = false;
       cs.excludedCount = 0;
       cs.wantRatio = 1.0;
-      /* 缺陷 D58：标签状态一起清空。 */
-      cs.tagMultiplier   = 1.0;
-      cs.tagRequiresSet  = false;
-      cs.tagQualityFloor = 0;
-      cs.tagInstallment  = false;
+      /* 缺陷 D59：台面空了，**商旅的规矩还在**。
+       * 以前这里把标签字段清成默认值 ——
+       * 玩家把货取回/rules 就从柜台上消失了，
+       * 而商旅明明还站在那儿，规矩一条都没少。
+       * 现在摆回基准值（没缺口 → 不打折）。 */
+      _applyCounterTagRules(npc, 1.0);
       return;
     }
 
@@ -3719,15 +3768,7 @@
      * 它必须排在**估值循环之前** ——
      * 「指定规格」的品质门槛要按件作用在 totalValue 里，
      * 而 totalValue 是在下面那个循环里累出来的。 */
-    var tagBonus = (NPC.counterTagBonus && NPC.counterTagBonus(npc, {
-      items: items,
-      wantRatio: wantRatio
-    })) || {multiplier: 1.0, requiresSet: false, qualityFloor: 0,
-            installment: false, prefer: null};
-    cs.tagMultiplier = tagBonus.multiplier;
-    cs.tagRequiresSet = !!tagBonus.requiresSet;
-    cs.tagQualityFloor = tagBonus.qualityFloor || 0;
-    cs.tagInstallment = !!tagBonus.installment;
+    var tagBonus = _applyCounterTagRules(npc, wantRatio);
 
     // 议价技能：从来没被读过，升级等于白升。
     // 现在让它真正影响出价：技能越高，越能把「他本来愿意付的价」谈下来。
@@ -4240,6 +4281,21 @@
     state.counterState.bulkMet       = false;
     state.counterState.excludedCount = 0;
     state.counterState.wantRatio     = 1.0;
+    /* 缺陷 D59：标签规则必须在商旅**上台那一刻**就摆到柜台上。
+     *
+     * 以前这四个字段只在 evaluateCounterOffer 里被赋值，
+     * 而那个函数只在「台面上有货」时才跑 ——
+     * 于是玩家面对刚上门的商旅时，柜台上是空的，
+     * 界面读到的 tagQualityFloor 是 undefined，
+     * 「只收品质 3 以上的货」「只收整单」这类**决定摆什么货**的规矩
+     * 一条都不显示。玩家只能先把货摆上去，才知道他有规矩，
+     * 而那时候已经摆错了。
+     *
+     * 现在上台就把规则报出来：玩家在**决定摆什么**的时候就能看到规矩。
+     * 台面上没货时 wantRatio 视为 1.0（没缺口 → 不打折），
+     * 所以摆货前显示的 multiplier 是「不打折基准」，
+     * 摆上货之后会按达成率重新算。 */
+    _applyCounterTagRules(npc, 1.0);
 
     state.todayEvents.push(_makeEvent('npc_activated', npc.name + ' 上柜台',
       '等待出价，需求：' + (npc.wants.length

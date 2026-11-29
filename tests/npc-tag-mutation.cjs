@@ -32,11 +32,7 @@ const MUTATIONS = [
     /* D58：柜台出价不再接标签 —— 整条标签定价线路断掉。 */
     name: 'M1 柜台出价不再接标签',
     file: SHOP,
-    from: `    var tagBonus = (NPC.counterTagBonus && NPC.counterTagBonus(npc, {
-      items: items,
-      wantRatio: wantRatio
-    })) || {multiplier: 1.0, requiresSet: false, qualityFloor: 0,
-            installment: false, prefer: null};`,
+    from: `    var tagBonus = _applyCounterTagRules(npc, wantRatio);`,
     to: `    var tagBonus = {multiplier: 1.0, requiresSet: false, qualityFloor: 0,
             installment: false, prefer: null};`
   },
