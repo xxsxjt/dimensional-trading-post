@@ -97,9 +97,12 @@ const MUTATIONS = [
     file: SHOP,
     from: `      state.receivables.push({
         id:      'rec_' + Date.now() + '_' + (state.receivables.length),
+        npcId:   npc.id,
         npcName: npc.name,
+        faction: faction,
         amount:  deferred,
         dueDay:  state.day + 3,
+        risk:    risk,
         label:   npc.name + ' 的尾款'
       });`,
     to: `      /* mutated: the balance is never booked */`
@@ -108,10 +111,14 @@ const MUTATIONS = [
     /* D58：应收账到期不回收 —— 尾款永远是空头支票。 */
     name: 'M9 应收账到期不回收',
     file: SHOP,
-    from: `        if (state.day + 1 >= rec.dueDay) {
-          state.gold += rec.amount;`,
-    to: `        if (false) {
-          state.gold += rec.amount;`
+    from: `      if (state.day + 1 < rec.dueDay) {
+        stillDue.push(rec);
+        return;
+      }`,
+    to: `      if (false) {
+        stillDue.push(rec);
+        return;
+      }`
   },
   {
     /* D58：柜台的标签状态不清空 —— 下一位商旅继承上一位的规则。 */

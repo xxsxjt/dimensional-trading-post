@@ -791,6 +791,17 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-intel-row--up > span { color: var(--wl-danger); }
 .wl-intel-row--down { border-left-color: var(--wl-good); }
 .wl-intel-row--down > span { color: var(--wl-good); }
+/* 缺陷 D60：欠条板。未结的尾款要一眼看清：谁欠的、欠多少、风险多大、还剩几天。 */
+.wl-receivable-board { display: flex; flex-direction: column; gap: 6px; }
+.wl-receivable-row { display: grid; grid-template-columns: auto 1fr; gap: 4px 8px; align-items: baseline; padding: 9px 11px; border: 1px solid var(--wl-rule); border-left-width: 3px; border-radius: 4px; background: #132330; }
+.wl-receivable-row > b { font-size: 12px; font-weight: 650; color: #dbe6ea; }
+.wl-receivable-row > span { font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; color: var(--wl-amber); }
+.wl-receivable-row > small { grid-column: 1 / -1; font-size: 10px; color: var(--wl-muted); }
+.wl-receivable-row--good { border-left-color: var(--wl-good); }
+.wl-receivable-row--fair { border-left-color: var(--wl-amber); }
+.wl-receivable-row--poor { border-left-color: #ff9f5a; }
+.wl-receivable-row--bad { border-left-color: var(--wl-danger); }
+.wl-receivable-row--bad > small { color: #ff9fb0; }
 .wl-reference-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .wl-reference-table th { padding: 0 0 10px; color: var(--wl-muted); font-size: 11px; font-weight: 400; }
 .wl-reference-table td { padding: 10px 0; border-top: 1px solid var(--wl-rule); color: #c7d7e1; }

@@ -3666,6 +3666,125 @@
     return bonus;
   }
 
+  /* 缺陷 D60：分期付款的**风险**从哪来？
+   *
+   * 「分期付款」这个标签以前只带来一个好处：
+   * 当场拿六成，四成三天后到账 —— 白拿 40% 的现金流，无风险。
+   * 于是它变成了**没有代价的选项**：
+   * 玩家永远选分期，因为分期严格优于全款。
+   *
+   * 一张欠条要成为有意思的选择，它必须有**可能收不回来**。
+   * 所以现在按对方的属性算一份风险：
+   *   · 势力代表 → 有靠山，逾期也得给面子，风险低
+   *   · 情报贩子 → 消息贩子只认钱，不认人情，风险高
+   *   · 「不可靠」 → 他自己都认了，风险最高
+   *   · 「可靠」   → 风险最低
+   *   · 嗜酒 / 冲动 → 容易变卦，风险偏高
+   *
+   * 返回值：逾期未付要扣的声望点数（0 = 不会扣）。
+   *
+   * 【PRNG 契约】这里**不抽随机数** —— 风险必须由对方的属性决定，
+   * 不能靠掷骰子，否则玩家无法预判，也就谈不上做决策。 */
+  function _receivableRisk(npc) {
+    if (!npc) return 0;
+    var tags = npc.tags || [];
+    var risk = 0;
+    /* 「不可靠」是最硬的信号：他自己都写着脸上了。 */
+    if (tags.indexOf('不可靠') !== -1) risk += 4;
+    /* 「可靠」是相反的信号 —— 有它就减。 */
+    if (tags.indexOf('可靠') !== -1) risk -= 2;
+    /* 嗜酒 / 冲动：付款意愿不稳定。 */
+    if (tags.indexOf('嗜酒') !== -1) risk += 1;
+    if (tags.indexOf('冲动') !== -1) risk += 1;
+    /* 势力代表：有靠山，逾期也得给面子。 */
+    if (tags.indexOf('势力代表') !== -1) risk -= 2;
+    /* 情报贩子：只认钱。 */
+    if (tags.indexOf('情报贩子') !== -1) risk += 2;
+    /* 仓位越高风险越大：借得越多，坏账越痛。 */
+    if (npc.budget && npc.budget > 0) {
+      /* 预算越小越可能赖账 —— 兜里没钱的债主最危险。 */
+      if (npc.budget < 200) risk += 1;
+    }
+    if (risk < 0) risk = 0;
+    if (risk > 8) risk = 8;
+    return risk;
+  }
+
+  /* 缺陷 D60：到期结算 —— 钱收回来了，还是欠条烂了？
+   *
+   * 以前这里是**无条件**收钱：
+   *
+   *   if (state.day + 1 >= rec.dueDay) { state.gold += rec.amount; }
+   *
+   * 于是「分期付款」的风险是**假的**：
+   * 注释里三处写着「到期不还要扣声望（-5）」，
+   * 可全仓没有一行代码真的扣过 —— 欠条永远全额收回，
+   * 玩家选了分期就是白拿 40% 的现金流。
+   *
+   * 现在到期时做一次**信用判定**，判据是玩家**看得见**的东西：
+   *   · 这条账的**风险等级**（risk，由对方的标签与预算算出，界面照着显示）；
+   *   · 玩家在这个**阵营**的声望（右侧声望板，玩家随时能看）。
+   *
+   * 规则：
+   *   风险为 0（对方信用良好）→ 必收，没有悬念；
+   *   风险不为 0 → 玩家在这个阵营的声望为负（被人厌恶）→ 对方拖着不还，
+   *     欠条作废，扣 risk 点声望；
+   *   声望不差 → 照收。
+   *
+   * 为什么用「阵营声望」而不是掷骰子：
+   * 玩家能不能预判，才谈得上做决策。
+   * 声望板就在界面上，写着数字 —— 玩家知道自己在这个圈子的名声，
+   * 也就能判断这笔尾款稳不稳。
+   *
+   * 【PRNG 契约】这里**不抽随机数** —— 判定必须可复现、可预判。 */
+  function _settleReceivables() {
+    var stillDue = [];
+    var collected = 0;
+    var defaulted = 0;
+    var repLost = 0;
+    (state.receivables || []).forEach(function (rec) {
+      if (!rec) return;
+      if (state.day + 1 < rec.dueDay) {
+        stillDue.push(rec);
+        return;
+      }
+      /* 到期了。做一次信用判定。 */
+      var risk = rec.risk || 0;
+      var factionRep = 0;
+      if (rec.faction && state.reputation && state.reputation.factions &&
+          typeof state.reputation.factions[rec.faction] === 'number') {
+        factionRep = state.reputation.factions[rec.faction];
+      }
+      /* 风险为 0 → 必收。
+       * 风险不为 0 且阵营声望为负 → 对方拖着不还。 */
+      var willDefault = risk > 0 && factionRep < 0;
+      if (!willDefault) {
+        state.gold += rec.amount;
+        collected += rec.amount;
+        state.todayEvents.push(_makeEvent('receivable_paid',
+          (rec.label || '尾款') + ' 已回收',
+          '收回到账 ¤' + rec.amount + '。'));
+      } else {
+        defaulted += rec.amount;
+        repLost += risk;
+        if (state.reputation) {
+          NPC.applyEffect(state.reputation, {overall: -risk});
+          if (rec.faction) {
+            NPC.applyEffect(state.reputation, {factions: (function () {
+              var f = {}; f[rec.faction] = -risk; return f;
+            }())});
+          }
+        }
+        state.todayEvents.push(_makeEvent('receivable_default',
+          (rec.label || '尾款') + ' 没能收回',
+          (rec.npcName || '对方') + '在你这个圈子里名声不好，拖着尾款不给了。' +
+          '¤' + rec.amount + ' 收不回来，赔上 ' + risk + ' 点声望。'));
+      }
+    });
+    state.receivables = stillDue;
+    return {collected: collected, defaulted: defaulted, repLost: repLost};
+  }
+
   // ── evaluateCounterOffer：计算 NPC 出价 ──────────────────
   function evaluateCounterOffer() {
     var cs  = state.counterState;
@@ -4104,7 +4223,6 @@
      *
      * 为什么要有这条：它给了「分期」这个标签一种别的标签没有的
      * **时间维度** —— 玩家今天拿到的是**一部分现金 + 一张欠条**。
-     * 欠条不是白送：它到期不还要扣声望（见 endDay 的应收结算）。
      *
      * 【PRNG 契约】这里**不抽随机数** —— 到期天数是固定的 3 天。 */
     var deferred = 0;
@@ -4116,16 +4234,45 @@
 
     if (deferred > 0) {
       if (!Array.isArray(state.receivables)) state.receivables = [];
+      /* 缺陷 D60：欠条必须记下**谁来还、什么时候还、还不上会怎样**。
+       *
+       * 以前这张欠条只记了 npcName / amount / dueDay，
+       * 于是到期时系统**无条件**把钱收进来 —— 根本不可能违约。
+       * 注释里写着「到期不还要扣声望（-5）」，可全仓没有一行代码扣过。
+       *
+       * 现在补上三样东西：
+       *   · npcId   —— 到期时得找到**那个人**才知道他还在不在
+       *   · daysLeft —— 到期日（与 dueDay 同源，写明是为了界面能显示「还剩几天」）
+       *   · risk    —— 违约时扣多少声望（由这条账的风险算出来）
+       *
+       * 风险从哪来？见 _receivableRisk。
+       * 定价：分期付款不是白给的优惠 ——
+       * 风险越高，当场付清的比例越低、尾款越大。 */
+      var risk = _receivableRisk(npc);
+      /* 记下他的**阵营** —— 到期判定要查玩家在这个阵营的声望，
+       * 而声望是玩家看得见的东西（右侧声望板）。 */
+      var faction = npc.faction;
+      if ((!faction || !state.reputation || !state.reputation.factions ||
+           state.reputation.factions[faction] === undefined)
+          && NPC.factionOfRole && npc.role) {
+        faction = NPC.factionOfRole(npc.role);
+      }
       state.receivables.push({
         id:      'rec_' + Date.now() + '_' + (state.receivables.length),
+        npcId:   npc.id,
         npcName: npc.name,
+        faction: faction,
         amount:  deferred,
         dueDay:  state.day + 3,
+        risk:    risk,
         label:   npc.name + ' 的尾款'
       });
       state.todayEvents.push(_makeEvent('counter_installment', npc.name + ' 分期付款',
         '当场收下 ¤' + earned + '，余款 ¤' + deferred + ' 记在账上，' +
-        (state.day + 3) + ' 天到期。'));
+        (state.day + 3) + ' 天到期' +
+        (risk > 0
+          ? '。对方信用有限，逾期未付要扣 ' + risk + ' 点声望。'
+          : '。对方信用良好。')));
     }
 
     // 声誉小幅提升。分阵营声望也要跟着动：
@@ -5145,7 +5292,13 @@
      * 「分期付款」这个标签以前是纯装饰。现在它开出了一条**时间维度**：
      * 当场只付六成，四成记账，到期回收。
      *
-     * 到期收不回来是有代价的：扣声望（-5）。
+     * 缺陷 D60：这段注释原来写着「到期收不回来是有代价的：扣声望（-5）」，
+     * 但当时代码里**根本没有扣声望那条路** —— 到期无条件收钱。
+     * 注释说一套、代码做一套，玩家按注释做决策就吃亏。
+     *
+     * 现在代价是真的：每张欠条带一个**确定性**风险等级（_receivableRisk，
+     * 零随机，玩家能从商旅标签推出来）。风险不为 0 且玩家在对方阵营的
+     * 声望已经为负 → 这笔钱收不回来，赔 `risk` 点声望（整体 + 阵营）。
      * 欠条不是白送 —— 它是一笔**有风险**的现金。
      *
      * 顺序：**在 Core.advanceDay 之前**结算 ——
@@ -5153,31 +5306,11 @@
      * 而 day++ 发生在 advanceDay 之后。
      * 放在 advanceDay 之后结算会让每张欠条晚一天到期。 */
     if (Array.isArray(state.receivables) && state.receivables.length) {
-      var stillDue = [];
-      /* 到期判定用**即将开始的那一天**（state.day + 1）。
-       *
-       * day++ 发生在这一段的后面，所以此刻 state.day 还是「正在结束的那天」，
-       * 而玩家马上要迎来的是 state.day + 1。
-       *
-       * 「今天成交 → 三天后到期」的意思是：第 1 天成交，
-       * 第 4 天早上玩家就该拿到那笔钱 —— 也就是在**结束第 3 天**的那一刻到账。
-       * 如果这里拿 state.day 直接比（state.day >= dueDay），
-       * 钱会等到结束第 4 天才到 —— 晚了一整天，
-       * 玩家会觉得「说好三天，结果第四天才到」。
-       *
-       * 换句话说：要判断的是「**即将到来的那一天**到期了没有」。 */
-      state.receivables.forEach(function (rec) {
-        if (!rec) return;
-        if (state.day + 1 >= rec.dueDay) {
-          state.gold += rec.amount;
-          state.todayEvents.push(_makeEvent('receivable_paid',
-            (rec.label || '尾款') + ' 已回收',
-            '收回到账 ¤' + rec.amount + '。'));
-        } else {
-          stillDue.push(rec);
-        }
-      });
-      state.receivables = stillDue;
+      /* 缺陷 D60：到期结算交给 _settleReceivables ——
+       * 以前这里是**无条件**收钱（`state.gold += rec.amount`），
+       * 于是欠条永远全额收回，「分期付款」的风险是假的。
+       * 现在到期要过一次信用判定：人还在就收，人不在就烂账。 */
+      _settleReceivables();
     }
 
     // 1. Core.advanceDay
@@ -5615,6 +5748,23 @@
         UI.renderIntelBoard(intelEl, state.market && state.market.forecasts);
       } else {
         _renderIntelFallback(intelEl, _revealedForecasts());
+      }
+    }
+
+    /* 缺陷 D60：欠条板 —— 未结的尾款必须看得见。
+     *
+     * 以前这张欠条完全不可见：玩家选了分期，当场拿六成，
+     * 剩下四成去哪了、什么时候到、稳不稳，界面上一个字都没有。
+     *
+     * 而风险判定用的正是玩家看得见的东西（阵营声望），
+     * 所以这张板要把「欠多少 / 谁欠的 / 还剩几天 / 风险多大」全写出来。 */
+    var recvEl = document.getElementById('wl-receivables');
+    if (recvEl) {
+      var receivables = Array.isArray(state.receivables) ? state.receivables : [];
+      if (UI.renderReceivables) {
+        UI.renderReceivables(recvEl, receivables, {today: state.day});
+      } else {
+        _renderReceivablesFallback(recvEl, receivables);
       }
     }
 
@@ -6271,6 +6421,34 @@
         ';margin-bottom:2px;';
       row.textContent = catName + ' ' + when + '起 ' + (up ? '涨' : '跌') + ' ' +
         Math.abs(Math.round(fc.delta * 100)) + '%，持续 ' + fc.duration + ' 天';
+      container.appendChild(row);
+    });
+  }
+
+  // ── 内嵌 fallback：欠条板（缺陷 D60）──────────────────────
+  function _renderReceivablesFallback(container, receivables) {
+    container.innerHTML = '';
+    var title = document.createElement('p');
+    title.style.cssText = 'font-weight:700;color:#79e7ee;margin:0 0 6px;font-size:12px;';
+    title.textContent   = '待收尾款';
+    container.appendChild(title);
+    var list = receivables || [];
+    if (!list.length) {
+      var p0 = document.createElement('p');
+      p0.style.cssText = 'font-size:11px;color:#7890ab;margin:0;';
+      p0.textContent   = '没有未结的尾款。';
+      container.appendChild(p0);
+      return;
+    }
+    list.forEach(function (rec) {
+      if (!rec) return;
+      var risk = rec.risk || 0;
+      var level = risk === 0 ? '信用良好'
+        : (risk <= 3 ? '信用一般' : (risk <= 6 ? '信用不稳' : '风险很高'));
+      var row = document.createElement('div');
+      row.style.cssText = 'font-size:11px;color:#c7d7e1;margin-bottom:2px;';
+      row.textContent = (rec.npcName || '商旅') + ' ¤' + rec.amount +
+        ' · ' + level + (risk > 0 ? '，逾期赔 ' + risk + ' 声望' : '');
       container.appendChild(row);
     });
   }

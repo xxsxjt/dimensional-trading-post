@@ -870,6 +870,60 @@
     });
   }
 
+  /* 缺陷 D60：欠条板（分期付款的应收账）。
+   *
+   * 以前这张欠条**完全不可见** ——
+   * 玩家选了分期，当场拿到六成，剩下四成去哪了、什么时候到、稳不稳，
+   * 界面上一个字都没有。
+   *
+   * 而风险判定用的正是玩家看得见的东西（见 _settleReceivables）：
+   * 阵营声望。所以这张板必须把
+   *   · 欠多少
+   *   · 谁欠的
+   *   · 还剩几天到期
+   *   · 风险多大（逾期要赔多少声望）
+   * 全部写出来 —— 玩家据此判断「这笔尾款稳不稳、值不值」。
+   *
+   * 风险等级用文字说，不用数字吓唬人：
+   *   0    → 「信用良好」  → 必收
+   *   1~3  → 「信用一般」
+   *   4~6  → 「信用不稳」
+   *   7~8  → 「风险很高」
+   */
+  function renderReceivables(container, receivables, opts) {
+    var o = opts || {};
+    var list = receivables || [];
+    container.innerHTML = '';
+    container.style.cssText = '';
+    container.className = 'wl-receivable-board';
+    if (!list.length) {
+      container.appendChild(el('p', {class:'wl-empty'}, o.emptyText || '没有未结的尾款。'));
+      return;
+    }
+    var today = typeof o.today === 'number' ? o.today : null;
+    list.forEach(function (rec) {
+      if (!rec) return;
+      var risk = rec.risk || 0;
+      var level = risk === 0 ? 'good'
+        : (risk <= 3 ? 'fair' : (risk <= 6 ? 'poor' : 'bad'));
+      var levelText = risk === 0 ? '信用良好'
+        : (risk <= 3 ? '信用一般' : (risk <= 6 ? '信用不稳' : '风险很高'));
+      var row = el('div', {class:'wl-receivable-row wl-receivable-row--' + level});
+      row.appendChild(el('b', {}, rec.npcName || '商旅'));
+      /* 还剩几天 —— 到期日与商店侧的判定同源（dueDay）。 */
+      var left = '';
+      if (today !== null && typeof rec.dueDay === 'number') {
+        var days = rec.dueDay - today;
+        left = days <= 0 ? '今天到期' : (days + ' 天后到期');
+      }
+      row.appendChild(el('span', {}, '¤' + rec.amount));
+      row.appendChild(el('small', {}, levelText +
+        (risk > 0 ? '，逾期赔 ' + risk + ' 声望' : '') +
+        (left ? ' · ' + left : '')));
+      container.appendChild(row);
+    });
+  }
+
   function renderItemDetail(container, item, tools, playerSkill, marketPrice, onRotate, onAppraise, onReappraise, appraisalOpts) {
     var aOpts = appraisalOpts || {};
     var retryCost = aOpts.retryCost == null ? 8 : aOpts.retryCost;
@@ -2078,6 +2132,7 @@
     renderNpcQueue: renderNpcQueue,
     renderMarketBoard: renderMarketBoard,
     renderIntelBoard: renderIntelBoard,
+    renderReceivables: renderReceivables,
     renderEventLog: renderEventLog,
     renderReputation: renderReputation,
     renderContacts: renderContacts,

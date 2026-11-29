@@ -270,6 +270,7 @@ const TEST_SUITES = [
   ['intel-contract', 'tests/intel-contract.cjs'],
   ['npc-tag-contract', 'tests/npc-tag-contract.cjs'],
   ['counter-rule-lifecycle', 'tests/counter-rule-lifecycle.cjs'],
+  ['receivable-contract', 'tests/receivable-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -3073,7 +3074,11 @@ ok('D58 分期付款的尾款必须记账',
   /state\.receivables\.push\(/.test(shopSrc58) &&
   /dueDay\s*:\s*state\.day\s*\+\s*3/.test(shopSrc58));
 ok('D58 应收账必须到期回收',
-  /state\.day\s*\+\s*1\s*>=\s*rec\.dueDay/.test(shopSrc58) &&
+  /* D60 把结算拆成了「先判到期、再判违约」两段，
+   * 所以这里不能再找 `state.day + 1 >= rec.dueDay` 那个写法 ——
+   * 现在是「未到期就留下，到期才往下走」。
+   * 回收动作本身（state.gold += rec.amount）仍在。 */
+  /state\.day\s*\+\s*1\s*<\s*rec\.dueDay/.test(shopSrc58) &&
   /state\.gold\s*\+=\s*rec\.amount/.test(shopSrc58),
   '不回收 = 尾款是空头支票');
 ok('D58 应收账必须初始化并有存档迁移兜底',
@@ -3294,6 +3299,112 @@ ok('D59 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /counter-rule-lifecycle\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * D60：分期付款的欠条必须看得见，代价必须是真的
+ *
+ * D58 造了分期付款，代码注释和 AUDIT.md 都写着
+ * 「欠条不是白送：它到期不还要扣声望（-5）」。
+ * 但实现里根本没有扣声望那条路 —— 到期无条件收钱。
+ * 注释说一套、代码做一套，玩家按注释做决策就吃亏。
+ *
+ * 而且 state.receivables 全场没有任何界面读它 ——
+ * 谁欠你多少、什么时候到期，界面上一片空白。
+ *
+ * D60 两件事：
+ * 1. 真的风险：按商旅属性算风险等级，阵营声望为负且风险不为 0 → 烂账扣声望。
+ * 2. 真的界面：新增「待收尾款」板，把债主、金额、风险、到期日全摆出来。
+ * ═══════════════════════════════════════════════════════════ */
+const htmlSrc60 = src('wasteland.html');
+const uiSrc60 = src('src/wasteland-ui.js');
+
+ok('D60 应收账必须记下风险等级',
+  /risk\s*:\s*risk/.test(shopSrc58) && /function\s+_receivableRisk/.test(shopSrc58),
+  '不记风险 = 到期只能无脑收钱，风险成了摆设');
+ok('D60 应收账必须记下阵营（判定依据玩家看得见）',
+  /faction\s*:\s*faction/.test(shopSrc58));
+ok('D60 应收账必须记下债主 id 与到期日',
+  /npcId\s*:\s*npc\.id/.test(shopSrc58) &&
+  /dueDay\s*:\s*state\.day\s*\+\s*3/.test(shopSrc58));
+ok('D60 风险读法必须是确定性的（不许抽随机数）',
+  (() => {
+    const i = shopSrc58.indexOf('function _receivableRisk');
+    const fn = shopSrc58.slice(i, i + 1200);
+    return i >= 0 && fn.indexOf('Math.random') === -1;
+  })(),
+  '抽随机 = 玩家无法预判，只能赌');
+ok('D60 风险等级必须落在 0~8 且随标签单调变化',
+  (() => {
+    const i = shopSrc58.indexOf('function _receivableRisk');
+    const fn = shopSrc58.slice(i, i + 1200);
+    return /不可靠/.test(fn) && /可靠/.test(fn) && /情报贩子/.test(fn) && /势力代表/.test(fn) &&
+      /if\s*\(risk\s*<\s*0\)\s*risk\s*=\s*0/.test(fn) && /if\s*\(risk\s*>\s*8\)\s*risk\s*=\s*8/.test(fn);
+  })(),
+  '风险区间不封顶 = 一次烂账能把你声望打到负无穷');
+ok('D60 到期必须有真的烂账分支',
+  /var\s+willDefault\s*=\s*risk\s*>\s*0\s*&&\s+factionRep\s*<\s*0/.test(shopSrc58),
+  '没有烂账分支 = 注释里那句「扣声望」是假的');
+ok('D60 烂账必须扣声望（整体 + 阵营）',
+  /NPC\.applyEffect\(state\.reputation,\s*\{overall:\s*-risk\}\)/.test(shopSrc58) &&
+  /factions/.test(shopSrc58),
+  '不扣声望 = 欠条没有代价');
+ok('D60 烂账必须记事件（玩家要看得见）',
+  /receivable_default/.test(shopSrc58));
+ok('D60 风险为 0 的欠条必须无条件收回',
+  /willDefault\s*=\s*risk\s*>\s*0\s*&&/.test(shopSrc58),
+  '风险为 0 也可能烂账 = 信用好的人也被赖账');
+ok('D60 未到期不许提前结算',
+  /state\.day\s*\+\s*1\s*<\s*rec\.dueDay/.test(shopSrc58));
+ok('D60 界面必须有「待收尾款」板',
+  /id="wl-receivables"/.test(htmlSrc60),
+  '没有板 = 玩家看不见自己欠条，state.receivables 是死数据');
+ok('D60 界面模块必须导出 renderReceivables',
+  /renderReceivables/.test(uiSrc60) &&
+  /renderReceivables\s*[:=]/.test(uiSrc60),
+  '不导出 = 商店调不到，板永远空着');
+ok('D60 欠条板必须显示风险等级与逾期代价',
+  /levelText/.test(uiSrc60) && /逾期赔/.test(uiSrc60),
+  '只写「信用不稳」不写赔多少声望 = 玩家算不出代价');
+ok('D60 欠条板必须显示债主、金额、到期日',
+  /rec\.npcName/.test(uiSrc60) && /rec\.amount/.test(uiSrc60) && /rec\.dueDay/.test(uiSrc60));
+ok('D60 欠条板必须有样式（没样式的板等于没画）',
+  /wl-receivable-row/.test(src('src/wasteland-shop.css')));
+ok('D60 商店必须真的渲染欠条板',
+  /UI\.renderReceivables/.test(shopSrc58),
+  '不渲染 = 板在 HTML 里躺着永远是空的');
+
+/* ── D60：变异套件必须真的在守门 ─────────────────────────── */
+const recvMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/receivable-contract-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const recvMutOut = (recvMut.stdout || '') + (recvMut.stderr || '');
+const recvMutTotal = (recvMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const recvMutCaught = Number(recvMutTotal[1] || 0);
+const recvMutAll = Number(recvMutTotal[2] || 0);
+const recvMutMissed = (recvMutOut.match(/^MISSED/gm) || []).length;
+const recvMutSkipped = (recvMutOut.match(/^SKIP/gm) || []).length;
+ok('D60 变异套件全部变异都被抓住',
+  recvMut.status === 0 && recvMutAll > 0 &&
+  recvMutCaught === recvMutAll && recvMutMissed === 0 && recvMutSkipped === 0,
+  '抓住 ' + recvMutCaught + '/' + recvMutAll + '，漏 ' + recvMutMissed + '，跳过 ' + recvMutSkipped);
+
+/* ── D60：测试文件必须存在并登记 ─────────────────────────── */
+ok('D60 应收账回归文件存在',
+  existsSync(resolve(root, 'tests/receivable-contract.cjs')));
+ok('D60 应收账变异测试文件存在',
+  existsSync(resolve(root, 'tests/receivable-contract-mutation.cjs')));
+ok('D60 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:receivable'] && pkg.scripts['test:receivable:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D60 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /receivable-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
