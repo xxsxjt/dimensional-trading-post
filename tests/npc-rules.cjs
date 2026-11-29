@@ -89,8 +89,30 @@ function createSession(seed, random) {
  * 另外 Math.random 必须钉死：
  * 假货反馈的延迟是 1 + floor(random*3)，不钉死就不知道它哪天到期，
  * 断言会飘。钉成 0 → 延迟 1 天 → 第二天结算时立刻到期。
+ *
+ * 缺陷 D55 / D56：**后果必须钉死**，不能靠运气。
+ * 以前这里只钉了 random，商旅身上带着什么性格标签全看运气 ——
+ * 于是 resolveOutcome 可能返回 'face'（当场翻脸），
+ * 而翻脸在 D55 修好之后是「整笔交易作废、不付钱、不进延迟队列」，
+ * 延迟反馈那条断言就会飘。
+ * 现在显式把商旅的标签写成 ['守法']：
+ *   · resolveOutcome 里 '守法' 走的是 `Math.random() < 0.6 ? 'report' : 'note'`
+ *   · 两种都是「会追责」的后果 → 都进延迟队列 → 都扣 -5
+ * 所以这一条断言测的是「延迟反馈结算一次」，不再被「当场翻脸」串味。
+ *
+ * random 钉成 0.7（不是 0）：
+ *   · evaluateTrade 眼力不足时是纯猜测 `Math.random() < 0.5 ? 'authentic' : 'fake'`
+ *     → 0.7 得到 'fake'（件件是假货，买家识破）
+ *   · resolveOutcome 的当场识破判定 `Math.random() < 0.3` → 0.7 不触发
+ *   · '守法' 分支 `Math.random() < 0.6` → 0.7 不触发 → 'note'（记在心里）
+ *   · 延迟 = 1 + floor(0.7 * 3) = 3 天（断言里推 6 天，覆盖得住）
+ * 三个判定同时被钉死，这条断言才真的是在测「结算一次」。
+ *
+ * 想要 'face' 就用 ['多疑'] + random 0.1，
+ * 想要 'nothing'/'silent' 就用 ['软弱']（'软弱' 走 resolveOutcome 的
+ * `if(tags.indexOf('软弱')!==-1)return'nothing'` 分支，与 random 无关）。
  */
-function makeFakeSaleSession(random) {
+function makeFakeSaleSession(random, tags) {
   let seed = createSession(undefined, random);
   for (let i=0;i<300;i++) {
     seed = createSession(undefined, random);
@@ -110,6 +132,8 @@ function makeFakeSaleSession(random) {
   const visitor = live.todayNPCs.find(v=>!v.intel);
   visitor.wants = [{category:item.category, subtype:item.subtype, minQuality:0}];
   visitor.budget = 5000;
+  /* 缺陷 D55 / D56：把后果钉死，别让性格标签靠运气。 */
+  visitor.tags = tags || ['守法'];
   s.values.set(SAVE_KEY, JSON.stringify(live));
   s = createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)}, random);
   return {s, visitor, itemId:entries[0][0], item};
@@ -121,9 +145,12 @@ function makeFakeSaleSession(random) {
  *   1. 声望总变化必须是 -5（+2 成交 −5 反馈）。
  *   2. 事件日志里 'feedback' 类型的事件只能有 1 条。
  * 第 2 条是关键——只看声望差值的话，一次扣 -10 和 一次扣 -5 加一次 +5 会撞。
+ *
+ * 缺陷 D55 / D56：random 钉成 0.7（见 makeFakeSaleSession 的注释），
+ * 后果被钉死成 'note'（记在心里）—— 会追责，所以走延迟队列。
  */
 {
-  const {s, visitor, itemId} = makeFakeSaleSession(() => 0);
+  const {s, visitor, itemId} = makeFakeSaleSession(() => 0.7);
   const before = s.state().reputation.overall;
 
   s.nodes.get('wl-switch-shop').onclick();
@@ -137,8 +164,8 @@ function makeFakeSaleSession(random) {
   assert.equal((afterSale.fbPending||[]).length, 1,
     'selling a fake must record exactly one pending feedback');
 
-  /* 反馈延迟钉死成 1 天，所以第一次 endDay 就该到期。
-   * 多推几天确认不会二次到期。
+  /* 反馈延迟钉死成 3 天，所以推满 6 天足够让它到期，
+   * 也够确认它不会二次到期。
    */
   let st = afterSale;
   let feedbackEvents = 0;
@@ -211,7 +238,10 @@ console.log('PASS the feedback queue and the save file share one array, so pendi
  */
 {
   /* 新游戏路径（createInitialState 建的队列） */
-  const s = createSession();
+  /* 缺陷 D55 / D56：随机源钉成 0.7 —— 后果被钉死成 'note'（会追责），
+   * 否则真随机可能抽到 'face'（当场翻脸，整笔作废，不进队列）
+   * 或 'nothing'（不了了之，不进队列），这条断言就会飘。 */
+  const s = createSession(undefined, () => 0.7);
   const raw = s.values.get(SAVE_KEY);
   const saved = JSON.parse(raw);
   const ids = Object.keys(saved.grid.items || {});
@@ -220,23 +250,27 @@ console.log('PASS the feedback queue and the save file share one array, so pendi
   /* 造一件假货，走完整的「上柜 → 成交」链路 */
   saved.grid.items[ids[0]].item.genuine = false;
   s.values.set(SAVE_KEY, JSON.stringify(saved));
-  const s2 = createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)});
+  const s2 = createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)}, () => 0.7);
 
   const v = s2.state().todayNPCs.find(x => !x.intel && !x.activated);
   assert.ok(v, 'a visitor must be available to sell to');
-  s2.nodes.get('wl-switch-shop').onclick();
-  s2.callbacks.queue.cb.onActivate(v.id);
-  s2.callbacks.grid.onSelect(ids[0]);
-  s2.callbacks.counter.onConfirm();
+  /* 把后果钉死：'守法' → 'note'（记在心里）→ 进延迟队列。 */
+  v.tags = ['守法'];
+  s2.values.set(SAVE_KEY, JSON.stringify(s2.state()));
+  const s2b = createSession({[SAVE_KEY]: s2.values.get(SAVE_KEY)}, () => 0.7);
+  s2b.nodes.get('wl-switch-shop').onclick();
+  s2b.callbacks.queue.cb.onActivate(v.id);
+  s2b.callbacks.grid.onSelect(ids[0]);
+  s2b.callbacks.counter.onConfirm();
 
-  assert.equal((s2.state().fbPending||[]).length, 1,
+  assert.equal((s2b.state().fbPending||[]).length, 1,
     'the fake sale must put exactly one entry into the queue');
-  assert.equal(JSON.parse(s2.values.get(SAVE_KEY)).fbPending.length, 1,
+  assert.equal(JSON.parse(s2b.values.get(SAVE_KEY)).fbPending.length, 1,
     'the queue entry must be in the save file — the queue and the save must be the same array');
 
   /* 读档路径（队列是读档时重建的） */
-  const raw2 = s2.values.get(SAVE_KEY);
-  const s3 = createSession({[SAVE_KEY]: raw2});
+  const raw2 = s2b.values.get(SAVE_KEY);
+  const s3 = createSession({[SAVE_KEY]: raw2}, () => 0.7);
   assert.equal((s3.state().fbPending||[]).length, 1,
     'the entry must still be there after a reload');
   /* 结算一天：倒计时走一格。
@@ -268,7 +302,7 @@ console.log('PASS the queue stays bound to state.fbPending across new-game, relo
  *   · 反馈在存档往返中直接消失 —— 卖出假货后存盘退出重进，那 -5 就被躲掉了
  */
 {
-  const {s, visitor, itemId} = makeFakeSaleSession(() => 0);
+  const {s, visitor, itemId} = makeFakeSaleSession(() => 0.7);
   s.nodes.get('wl-switch-shop').onclick();
   s.callbacks.queue.cb.onActivate(visitor.id);
   s.callbacks.grid.onSelect(itemId);
@@ -282,7 +316,7 @@ console.log('PASS the queue stays bound to state.fbPending across new-game, relo
   /* 存档往返：用同一个存档重新开一局 */
   const raw = s.values.get(SAVE_KEY);
   assert.ok(raw, 'the sale must have been persisted');
-  const reloaded = createSession({[SAVE_KEY]: raw}, () => 0);
+  const reloaded = createSession({[SAVE_KEY]: raw}, () => 0.7);
   assert.equal((reloaded.state().fbPending||[]).length, 1,
     'a pending feedback must survive a save/reload round-trip');
 

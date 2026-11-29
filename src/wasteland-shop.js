@@ -3558,13 +3558,148 @@
     cs.phase = 'negotiating';
   }
 
+  // ── _resetCounterState：把柜台状态清空 ────────────────────
+  //
+  // 成交（正常 / 翻脸作废）和换界走的是同一套清场逻辑，
+  // 拆成两个函数是为了让「翻脸作废」和「正常成交」不会各写一份而写岔。
+  function _resetCounterState() {
+    var cs = state.counterState;
+    cs.slots    = new Array(32).fill(null);
+    cs.phase    = 'idle';
+    cs.offer    = null;
+    cs.npcId    = null;
+    cs.attitude = 1.0;
+    // 需求进度与「他不肯收的件数」跟着柜台一起清空（缺陷 D13）。
+    // 留着的话，下一位商旅一上台，界面上先显示的是上一个人的需求进度。
+    cs.demands       = [];
+    cs.bulkMet       = false;
+    cs.excludedCount = 0;
+    cs.wantRatio     = 1.0;
+    state._counterItems = {};
+  }
+
+  // ── _returnCounterItemsToWarehouse：把柜台上的货全退进仓库 ──
+  //
+  // 返回 {returned, overflow}：
+  //   returned = 成功退回仓库的件数
+  //   overflow = 仓库放不下、转到待领区的件数
+  //
+  // 与 _returnCounterItems 的区别：那个函数同时清空柜台状态，
+  // 而且**放不下的货留在柜台上**（缺陷 D27 的既定设计：
+  // 玩家自己能取回，界面也看得见）。
+  // 这里用于「成交被拒」——货被买家退回，不能留在柜台上等下一位客人，
+  // 必须有个去处：仓库放不下就转待领区，**货不能凭空消失**。
+  function _returnCounterItemsToWarehouse() {
+    var cs = state.counterState;
+    var returned = 0, overflow = 0;
+    var overflowItems = [];
+    cs.slots.filter(Boolean).forEach(function (id) {
+      var item = state._counterItems && state._counterItems[id];
+      if (!item) return;
+      if (_placeInWarehouse(item)) {
+        returned++;
+      } else {
+        overflow++;
+        overflowItems.push(item);
+      }
+    });
+    if (overflowItems.length) {
+      if (!state.returnedLoot) state.returnedLoot = [];
+      state.returnedLoot = state.returnedLoot.concat(overflowItems);
+    }
+    return { returned: returned, overflow: overflow };
+  }
+
   // ── confirmCounterSale：确认成交 ──────────────────────────
+  //
+  /* 缺陷 D55 / D56：成交的**后果**必须先于**结算**算清楚。
+   *
+   * 以前这段的顺序是反的：
+   *   1. 先 `state.gold += cs.offer`（钱入账）
+   *   2. 再逐件算假货的后果
+   *   3. 不管后果是什么，都往延迟队列里塞一条 -5 声望
+   *   4. outcome === 'face' 时额外记一条「拒绝收货并拂袖而去」
+   *
+   * 于是玩家能同时读到两件互相打架的事：
+   *   · 记事本：「向 X 成交，入账 ¤17。」
+   *   · 记事本：「【货】被当场识破，X 拒绝收货并拂袖而去。」
+   *   · 余额：+17
+   *   · 而那条 -5 声望还进了延迟队列，几天之后再扣一次。
+   *
+   * 货没了，钱照拿，声望照扣 ——
+   * 「当场翻脸」这个后果在实现上只影响了一句记事文案。
+   *
+   * 探针实测（缺陷 D55）：卖一件仿品，买家当场识破，
+   *   goldDelta = +17，fbPending 里躺着一条 {overall:-5}，
+   *   todayEvents 里同时有 counter_sale 和 counter_sale_rejected。
+   *
+   * 缺陷 D56 更隐蔽：延迟反馈是**无条件**入队的。
+   * 而 resolveOutcome 的六种后果里，「没有声张」（silent）
+   * 和「不了了之」（nothing）根本不代表任何公开的追责 ——
+   * 买家既没声张也没举报，凭什么扣玩家 5 点声望？
+   * 于是「软弱」「健谈」这些性格标签在后果上全是装饰：
+   * 不管对方当场翻脸还是闷声不响，一律扣 5 点。
+   *
+   * 现在顺序反过来：**先算后果，再结算**。
+   *   · face（当场翻脸）→ 整笔交易作废：货退回仓库，钱不付，
+   *     声望**立刻** -5（当场识破不需要等几天），不进延迟队列。
+   *   · note / spread / report（记下 / 传出 / 举报）→
+   *     正常成交，但进延迟队列，到期扣 -5。
+   *   · silent / nothing（没有声张 / 不了了之）→
+   *     买家什么都没说，**不扣声望，也不进队列**。
+   */
   function confirmCounterSale() {
     _lockWorld();
     var cs  = state.counterState;
     var npc = _findNpc(cs.npcId);
     if (!npc || cs.offer == null || cs.offer <= 0) return;
 
+    // ── 第一步：先算清楚每一件仿品的后果 ──────────────────────
+    //
+    // 必须在入账之前算完：一旦钱付了、货没了，
+    // 「当场翻脸」就没有任何东西可以作废了。
+    //
+    // 判定的是**买家**眼里这件货是什么（NPC.evaluateTrade），
+    // 不是玩家的鉴定结论 —— 玩家没鉴过的货，买家照样可能当场识破。
+    var fakeRecords = [];
+    cs.slots.filter(Boolean).forEach(function (id) {
+      var item = state._counterItems && state._counterItems[id];
+      if (!item || item.genuine !== false) return;
+
+      var cat   = item.category || 'misc';
+      var skill = (state.playerSkill && state.playerSkill.identify &&
+                   state.playerSkill.identify[cat]) || 0;
+      var ev    = NPC.evaluateTrade(npc, item, skill / 100);
+      var outcome = NPC.resolveOutcome(npc, item, ev.verdict);
+      fakeRecords.push({ id: id, item: item, verdict: ev.verdict, outcome: outcome });
+    });
+
+    // ── 第二步：当场翻脸 → 整笔交易作废（缺陷 D55）────────────
+    var rejected = fakeRecords.filter(function (rec) { return rec.outcome === 'face'; });
+    if (rejected.length) {
+      // 货退回仓库；仓库放不下的转待领区 —— 货不能凭空消失。
+      var back = _returnCounterItemsToWarehouse();
+
+      // 声望立刻扣：当场识破不需要等几天。
+      // 这一笔**不进延迟队列** —— 队列是给「回头才传开的风声」用的。
+      if (state.reputation) NPC.applyEffect(state.reputation, { overall: -5 });
+
+      npc.activated = true;
+
+      var names = rejected.map(function (rec) { return '【' + rec.item.name + '】'; }).join('');
+      var tail  = back.overflow > 0
+        ? '（仓库放不下的 ' + back.overflow + ' 件已转到待领区。）'
+        : (back.returned > 0 ? '（' + back.returned + ' 件货已退回仓库。）' : '');
+      state.todayEvents.push(_makeEvent('counter_sale_rejected', npc.name + ' 当场翻脸',
+        names + '被当场识破，' + npc.name + ' 拒绝收货，整笔交易作废，一分钱没付。' + tail));
+
+      _resetCounterState();
+      Core.saveGame(state);
+      render();
+      return;
+    }
+
+    // ── 第三步：正常成交 ───────────────────────────────────
     var earned = cs.offer;
     state.gold += earned;
     npc.activated = true;
@@ -3614,9 +3749,7 @@
     var summary = '向 ' + npc.name + '（' + npc.label + '）成交，入账 ¤' + earned + '。';
     state.todayEvents.push(_makeEvent('counter_sale', '柜台成交', summary));
 
-    // 假货延迟反馈。resolveOutcome 之前算出来了却没人调用，
-    // 鉴定结论对玩家完全不可见。现在把它的判定落成事件，
-    // 玩家能看见「他当场发现了 / 记下了 / 传出去了」。
+    // 假货的**延迟**后果。
     //
     // 缺陷 D41：这里要分清**两个互不相干的轴**。
     //
@@ -3628,26 +3761,33 @@
     //     买家是**另一双眼睛**：他有没有鉴定工具、他的眼力够不够，
     //     跟他有没有认真验货是两回事。
     //     玩家的鉴定结论**不能**替买家下判断 ——
-    //     玩家没鉴过的货，买家照样可能当场识破（-5 声望）。
+    //     玩家没鉴过的货，买家照样可能当场识破。
     //     这才是「先查再卖」这个赌注的真实风险：
     //     查清楚能免掉被识破，不查就靠自己的眼力硬扛。
     //
     // 所以这里回到 NPC.evaluateTrade —— 它判的是**买家**的眼里这件货是什么，
     // 不是玩家的鉴定结论。之前把它换成 item.appraisal，
     // 等于让玩家替买家看货，风险那一半整个消失了。
-    cs.slots.filter(Boolean).forEach(function (id) {
-      var item = state._counterItems && state._counterItems[id];
-      if (!item || item.genuine !== false) return;
-
-      var cat   = item.category || 'misc';
-      var skill = (state.playerSkill && state.playerSkill.identify &&
-                   state.playerSkill.identify[cat]) || 0;
-      var ev    = NPC.evaluateTrade(npc, item, skill / 100);
-      var outcome = NPC.resolveOutcome(npc, item, ev.verdict);
+    //
+    // 缺陷 D55 / D56：后果已经**在上面**算好了（fakeRecords）。
+    // 这一段只负责处理「不翻脸」的那些：
+    //
+    //   · note / spread / report —— 买家记下了 / 传出去了 / 举报了。
+    //     这三种会追责，进延迟队列，到期扣 -5。
+    //   · silent / nothing —— 买家**什么都没说**。
+    //     「没有声张」「不了了之」不代表任何公开的追责，
+    //     凭什么扣玩家 5 点声望？
+    //     以前这两种后果照样扣 —— 于是「软弱」「健谈」这些性格标签
+    //     在后果上全是装饰：不管对方当场翻脸还是闷声不响，一律 -5。
+    //     现在这两种**不进队列，也不扣声望**。
+    //
+    // 换句话说：只有**真的会追责**的后果才扣声望。
+    fakeRecords.forEach(function (rec) {
+      if (rec.outcome === 'silent' || rec.outcome === 'nothing') return;
       var delay = 1 + Math.floor(Math.random() * 3);
       var feedback = {
         label:     npc.name + ' 发现商品有问题',
-        desc:      '购买的【' + item.name + '】被认定为假货（' + _outcomeLabel(outcome) + '）。',
+        desc:      '购买的【' + rec.item.name + '】被认定为假货（' + _outcomeLabel(rec.outcome) + '）。',
         repEffect: { overall: -5 }
       };
       // 入队：fbPending 就是队列本身（createFeedbackQueue 以它为底座），
@@ -3659,26 +3799,13 @@
       // 现在只有一份，写一次就是一次。
       state.fbQueue.add(feedback, delay);
 
-      // 当场发现的（face）立刻出结果，不进延迟队列
-      if (outcome === 'face') {
-        state.todayEvents.push(_makeEvent('counter_sale_rejected', npc.name + ' 当场翻脸',
-          '【' + item.name + '】被当场识破，' + npc.name + ' 拒绝收货并拂袖而去。'));
-      }
+      // 记下 / 传出 / 举报：当场不会有结果，但玩家能看见后续的苗头。
+      state.todayEvents.push(_makeEvent('counter_sale_flagged', npc.name + ' ' + _outcomeLabel(rec.outcome),
+        '【' + rec.item.name + '】被' + npc.name + _outcomeLabel(rec.outcome) + '。'));
     });
 
     // 清空柜台
-    cs.slots    = new Array(32).fill(null);
-    cs.phase    = 'idle';
-    cs.offer    = null;
-    cs.npcId    = null;
-    cs.attitude = 1.0;
-    // 需求进度与「他不肯收的件数」跟着柜台一起清空（缺陷 D13）。
-    // 留着的话，下一位商旅一上台，界面上先显示的是上一个人的需求进度。
-    cs.demands       = [];
-    cs.bulkMet       = false;
-    cs.excludedCount = 0;
-    cs.wantRatio     = 1.0;
-    state._counterItems = {};
+    _resetCounterState();
 
     Core.saveGame(state);
     render();

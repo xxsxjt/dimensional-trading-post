@@ -802,6 +802,10 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-event--intel { border-left-color: var(--wl-accent); }
 .wl-event--market, .wl-event--auction_open { border-left-color: var(--wl-amber); }
 .wl-event--counter_sale { border-left-color: #85edbc; }
+/* 缺陷 D55 / D56：当场翻脸与「被记下/传出/举报」是两种不同的记事，
+   配色必须分开 —— 翻脸是当场作废（红），被记下是事后追责（黄）。 */
+.wl-event--counter_sale_rejected { border-left-color: var(--wl-danger); }
+.wl-event--counter_sale_flagged { border-left-color: var(--wl-amber); }
 .wl-event--feedback, .wl-event--bid_fail, .wl-event--intel_fail { border-left-color: var(--wl-danger); }
 .wl-event__head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .wl-event__head b { font-size: 12px; font-weight: 650; color: #dbe6ea; }

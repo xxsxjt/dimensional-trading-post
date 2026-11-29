@@ -266,6 +266,7 @@ const TEST_SUITES = [
   ['appraisal-contract', 'tests/appraisal-contract.cjs'],
   ['valuation-contract', 'tests/valuation-contract.cjs'],
   ['valuation-fairness-contract', 'tests/valuation-fairness-contract.cjs'],
+  ['counter-consequence-contract', 'tests/counter-consequence-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -551,7 +552,11 @@ ok('A2-3 factionOfRole 会校验阵营名是否存在',
 
 const confirmBody = (() => {
   const i = shop.indexOf('function confirmCounterSale');
-  return i >= 0 ? stripComments(shop.slice(i, i + 1600)) : '';
+  /* 窗口要够大：缺陷 D55 / D56 那一轮在 confirmCounterSale 前面加了
+   * 「先算后果」的整段预判（fakeRecords），把成交的真正结算推到了
+   * 1600 字符之后 —— 窗口不够大会把分阵营声望的写入切掉，
+   * 断言就会报一个假红。 */
+  return i >= 0 ? stripComments(shop.slice(i, i + 9000)) : '';
 })();
 ok('A2-2 成交处不再用「键是否存在」当写入条件',
   !/reputation\.factions\[npc\.faction\]\s*!==\s*undefined/.test(confirmBody));
@@ -2698,6 +2703,127 @@ ok('D52-D54 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /valuation-fairness-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════════
+ * D55 / D56：柜台成交的后果与结算
+ *
+ * D55：「当场翻脸」曾经只是记事本上的一句话 ——
+ *       钱照拿、货照没、-5 声望还进了延迟队列。
+ *       根因是顺序反了：先付钱，后算后果。
+ * D56：延迟反馈是**无条件**入队的 ——
+ *       「没有声张」「不了了之」这种根本没有追责的后果也扣 5 点声望，
+ *       于是整套性格标签在后果上全是装饰。
+ * ═══════════════════════════════════════════════════════════════ */
+const shopSrc55 = stripComments(src('src/wasteland-shop.js'));
+const confirm55 = (() => {
+  const i = shopSrc55.indexOf('function confirmCounterSale');
+  return i >= 0 ? shopSrc55.slice(i, i + 9000) : '';
+})();
+
+/* ── D55：先算后果，再结算 ─────────────────────────────────── */
+ok('D55 后果必须在付钱**之前**算出来',
+  (() => {
+    const outcomeAt = confirm55.indexOf('resolveOutcome');
+    const goldAt = confirm55.indexOf('state.gold += earned');
+    return outcomeAt >= 0 && goldAt >= 0 && outcomeAt < goldAt;
+  })(),
+  '先付钱后算后果 = 「当场翻脸」已经没有任何东西可以作废了');
+ok('D55 当场翻脸必须让整笔交易作废',
+  /var\s+rejected\s*=\s*fakeRecords\.filter\(function\s*\(rec\)\s*\{\s*return\s+rec\.outcome\s*===\s*'face';/.test(confirm55),
+  '不作废 = 翻脸只剩一句记事文案');
+ok('D55 当场翻脸不许付钱',
+  (() => {
+    /* 只看「翻脸分支」这一段：if (rejected.length) { ... return; }
+     * 整段里不许出现 state.gold += 。 */
+    const i = confirm55.indexOf('if (rejected.length)');
+    if (i < 0) return false;
+    const branch = confirm55.slice(i, i + 2500);
+    const end = branch.indexOf('return;');
+    const body = end > 0 ? branch.slice(0, end) : branch;
+    return !/state\.gold\s*\+=/.test(body);
+  })(),
+  '翻了脸还照付钱 = 玩家白赚');
+ok('D55 当场翻脸必须当场扣声望',
+  /if\s*\(rejected\.length\)[\s\S]{0,2000}?NPC\.applyEffect\(state\.reputation,\s*\{\s*overall:\s*-5\s*\}\)/.test(confirm55),
+  '当场识破不用等几天');
+ok('D55 当场翻脸的货必须退回仓库',
+  /function\s+_returnCounterItemsToWarehouse/.test(shopSrc55) &&
+  /var\s+back\s*=\s*_returnCounterItemsToWarehouse\(\)/.test(confirm55),
+  '货不能凭空消失');
+ok('D55 退回的货放不下必须转待领区',
+  /function\s+_returnCounterItemsToWarehouse[\s\S]{0,1200}?returnedLoot/.test(shopSrc55),
+  '仓库满了也要有个去处');
+ok('D55 当场翻脸不许进延迟队列',
+  (() => {
+    /* 翻脸分支里不许出现 fbQueue.add —— 当场识破已经结算过了。 */
+    const i = confirm55.indexOf('if (rejected.length)');
+    if (i < 0) return false;
+    const branch = confirm55.slice(i, i + 2500);
+    const end = branch.indexOf('return;');
+    const body = end > 0 ? branch.slice(0, end) : branch;
+    return !/fbQueue\.add/.test(body);
+  })(),
+  '当场识破已经结算过了，再进队列就是扣两遍');
+ok('D55 翻脸后柜台必须清空',
+  /function\s+_resetCounterState/.test(shopSrc55) &&
+  /if\s*\(rejected\.length\)[\s\S]{0,2500}?_resetCounterState\(\)/.test(confirm55),
+  '不��台 = 下一位商旅面对的是上一笔的死局');
+ok('D55 记事里不许同时出现「成交」和「拒绝收货」',
+  /counter_sale_rejected/.test(confirm55) &&
+  /作废/.test(confirm55),
+  '两句话互相打架 = 玩家不知道钱到底到手没有');
+
+/* ── D56：只有会追责的后果才扣声望 ─────────────────────────── */
+ok('D56「没有声张」和「不了了之」不许进延迟队列',
+  /rec\.outcome\s*===\s*'silent'\s*\|\|\s*rec\.outcome\s*===\s*'nothing'/.test(confirm55),
+  '买家什么都没说，凭什么扣玩家 5 点声望');
+ok('D56 延迟反馈仍然必须入队（会追责的后果）',
+  /fbQueue\.add\(feedback,\s*delay\)/.test(confirm55),
+  '会追责的后果不能不结算');
+ok('D56 延迟反馈入队前必须有后果判断',
+  (() => {
+    const addAt = confirm55.indexOf('fbQueue.add(feedback');
+    if (addAt < 0) return false;
+    return /silent|nothing/.test(confirm55.slice(Math.max(0, addAt - 1500), addAt));
+  })(),
+  '无条件入队 = 整套性格标签在后果上全是装饰');
+ok('D56 后果记录不许再无条件入队',
+  !/fakeRecords\.forEach\(function\s*\(rec\)\s*\{\s*state\.fbQueue\.add/.test(confirm55),
+  '每种后果都扣同样的声望 = 后果系统等于没做');
+
+/* ── D55 / D56：变异套件必须真的在守门 ─────────────────────── */
+const conseqMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/counter-consequence-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const conseqMutOut = (conseqMut.stdout || '') + (conseqMut.stderr || '');
+const cMutTotal = (conseqMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const cMutCaught = Number(cMutTotal[1] || 0);
+const cMutAll = Number(cMutTotal[2] || 0);
+const cMutMissed = (conseqMutOut.match(/^MISSED/gm) || []).length;
+const cMutSkipped = (conseqMutOut.match(/^SKIP/gm) || []).length;
+ok('D55-D56 变异套件全部变异都被抓住',
+  conseqMut.status === 0 && cMutAll > 0 &&
+  cMutCaught === cMutAll && cMutMissed === 0 && cMutSkipped === 0,
+  '抓住 ' + cMutCaught + '/' + cMutAll + ' 漏网 ' + cMutMissed + ' 跳过 ' + cMutSkipped +
+  ' 退出码 ' + conseqMut.status);
+
+/* ── D55 / D56 测试文件必须存在并登记 ─────────────────────── */
+ok('D55-D56 柜台后果契约回归文件存在',
+  existsSync(resolve(root, 'tests/counter-consequence-contract.cjs')));
+ok('D55-D56 柜台后果变异测试文件存在',
+  existsSync(resolve(root, 'tests/counter-consequence-mutation.cjs')));
+ok('D55-D56 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:consequence'] && pkg.scripts['test:consequence:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D55-D56 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /counter-consequence-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
