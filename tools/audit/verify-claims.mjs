@@ -264,6 +264,7 @@ const TEST_SUITES = [
   ['authenticity-contract', 'tests/authenticity-contract.cjs'],
   ['auction-clue-contract', 'tests/auction-clue-contract.cjs'],
   ['appraisal-contract', 'tests/appraisal-contract.cjs'],
+  ['valuation-contract', 'tests/valuation-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -2492,6 +2493,107 @@ ok('D47-D49 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /appraisal-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── D50 / D51：估值口径必须处处一致 ─────────────────────
+ *
+ * D50：computePrice 的纯度分支漏掉 genuineMult ——
+ *       30 个 puritySystem 的 sku（water / alcohol / chemical）
+ *       仿品和真货一个价。
+ * D51：参考估价面板用裸 computePrice ——
+ *       仿品均价只有真货三成，等于免费鉴定（D41 的漏网之鱼）。
+ *
+ * 和前面几轮一样：不光查源码结构，还要**真的跑一遍变异套件**。 */
+const coreCode50 = src('src/wasteland-core.js');
+
+/* ── D50 ───────────────────────────────────────────────── */
+ok('D50 computePrice 的纯度分支必须也乘 genuineMult',
+  (() => {
+    const fn = coreCode50.slice(coreCode50.indexOf('function computePrice'));
+    const chunk = fn.slice(0, fn.indexOf('\n  }'));
+    /* genuineMult 必须在 if(item.puritySystem) **之前**算出来，
+     * 两条路径才可能共用同一个系数。 */
+    const g = chunk.indexOf('genuineMult');
+    const p = chunk.indexOf('if(item.puritySystem)');
+    return g > 0 && p > 0 && g < p;
+  })(),
+  '漏了 genuineMult = 所有带纯度的货仿品不打折（30 个 sku）');
+ok('D50 纯度分支的定价必须用上 genuineMult',
+  /base=item\.basePrice\*purityMult\*coeff\*brandMult\*genuineMult/.test(coreCode50),
+  '系数算出来了却没乘进去 = 白算');
+ok('D50 仿品折扣口径必须仍是 0.35',
+  /var genuineMult=item\.genuine\?1\.0:0\.35/.test(coreCode50),
+  '改这个数就是改整个经济的仿品定价');
+ok('D50 仿品折扣必须对两条分支一视同仁',
+  (() => {
+    const fn = coreCode50.slice(coreCode50.indexOf('function computePrice'));
+    const chunk = fn.slice(0, fn.indexOf('\n  }'));
+    const purity = chunk.slice(chunk.indexOf('if(item.puritySystem)'));
+    return /genuineMult/.test(purity);
+  })(),
+  '只有一条分支打折 = 又一次「同一条规则写漏了半边」');
+
+/* ── D51 ───────────────────────────────────────────────── */
+ok('D51 参考估价面板必须走真货口径',
+  (() => {
+    const fn = shopCode47.slice(shopCode47.indexOf('function _renderPricePanel'));
+    const chunk = fn.slice(0, fn.indexOf('\n  }'));
+    return /_genuineScalePrice/.test(chunk) &&
+           /genuine\s*===\s*false/.test(chunk);
+  })(),
+  '裸 computePrice = 仿品均价三成，玩家扫一眼就知道真假');
+ok('D51 参考估价面板不得直接对 item 定价',
+  (() => {
+    const fn = shopCode47.slice(shopCode47.indexOf('function _renderPricePanel'));
+    const chunk = fn.slice(0, fn.indexOf('\n  }'));
+    const direct = chunk.match(/Core\.computePrice\(state\.market,\s*item\s*\)/g) || [];
+    /* 允许真货分支用 computePrice，但必须有 genuine === false 的守卫。 */
+    return direct.length === 0 || /genuine\s*===\s*false/.test(chunk);
+  })(),
+  '绕过真货口径 = 面板泄底');
+ok('D51 详情面板与参考估价面板必须用同一个口径助手',
+  /function\s+_genuineScalePrice/.test(shopCode47) &&
+  (() => {
+    const fn = shopCode47.slice(shopCode47.indexOf('function _renderPricePanel'));
+    const chunk = fn.slice(0, fn.indexOf('\n  }'));
+    const helper = shopCode47.slice(shopCode47.indexOf('function _genuineScalePrice'));
+    const h = helper.slice(0, helper.indexOf('\n  }'));
+    return /_genuineScalePrice/.test(chunk) && /genuine:\s*true/.test(h);
+  })(),
+  '两处各算各的 = 早晚有一处走散');
+
+/* ── D50 / D51：变异套件必须真的在守门 ─────────────────── */
+const valuationMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/valuation-contract-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const valuationMutOut = (valuationMut.stdout || '') + (valuationMut.stderr || '');
+const vMutTotal = (valuationMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const vMutCaught = Number(vMutTotal[1] || 0);
+const vMutAll = Number(vMutTotal[2] || 0);
+const vMutMissed = (valuationMutOut.match(/^MISSED/gm) || []).length;
+const vMutSkipped = (valuationMutOut.match(/^SKIP/gm) || []).length;
+ok('D50-D51 变异套件全部变异都被抓住',
+  valuationMut.status === 0 && vMutAll > 0 &&
+  vMutCaught === vMutAll && vMutMissed === 0 && vMutSkipped === 0,
+  '抓住 ' + vMutCaught + '/' + vMutAll + ' 漏网 ' + vMutMissed + ' 跳过 ' + vMutSkipped +
+  ' 退出码 ' + valuationMut.status);
+
+/* ── D50 / D51 测试文件必须存在并登记 ───────────────────── */
+ok('D50-D51 估值契约回归文件存在',
+  existsSync(resolve(root, 'tests/valuation-contract.cjs')));
+ok('D50-D51 估值契约变异测试文件存在',
+  existsSync(resolve(root, 'tests/valuation-contract-mutation.cjs')));
+ok('D50-D51 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:valuation'] && pkg.scripts['test:valuation:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D50-D51 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /valuation-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

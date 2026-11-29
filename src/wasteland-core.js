@@ -566,11 +566,32 @@
   }
 
   /* computePrice
-   * puritySystem items: basePrice * purityMult * marketCoeff
+   * puritySystem items: basePrice * purityMult * marketCoeff * genuineMult
    * alcohol with agedDays: applies aging bonus *(1+agedDays*0.01) capped at *3
    * standard items: basePrice * qualityMult * marketCoeff * genuineMult
    * branded items (defect D19): multiply by the brand premium
-   */
+   *
+   * 缺陷 D50：两条分支**都必须**乘 genuineMult。
+   *
+   * 以前纯度分支（puritySystem）里没有这一项，于是
+   * **所有带纯度体系的货，仿品和真货一个价** ——
+   * 30 个 sku 全部中招：water / alcohol / chemical 三个大类的每一件。
+   * 非纯度分支却老老实实打了 0.35 折。
+   *
+   * 这不是「某条规则的例外」，这是**同一个规则写漏了半边**：
+   * 「仿品只值 0.35 倍」是全局一条约定，
+   * 而 30 个 sku 因为多了个 puritySystem 字段就被漏在约定之外。
+   *
+   * 后果不只是「估值不准」：
+   *   · 柜台估值、仓库估值、拍卖封顶都拿它当底数；
+   *   · 一件假水、一口假酒在系统眼里和真货等价 ——
+   *     玩家买到假水，亏的是他自己的判断；
+   *   · 更糟的是它把「纯度体系」和「真伪」两件事搅在了一起：
+   *     纯度是这条支线的**第二个**乘数，漏掉真伪乘数
+   *     等于说「带纯度的货不参与真伪定价」。
+   *
+   * 修法：把 genuineMult 提到两条分支共用的位置。
+   * 口径不变（仿品 0.35 倍），只是补齐到纯度分支。 */
   function computePrice(market,item){
     var coeff=market.coefficients[item.category]||1.0;
     /* 缺陷 D19：品牌溢价在这里生效。
@@ -578,10 +599,13 @@
      * 品牌货因此在**所有**估值口径下一致地更值钱：
      * 仓库估值、柜台议价底价、夜间失窃挑选、拍卖配货比较、界面参考价。 */
     var brandMult=brandMultiplier(item);
+    /* 缺陷 D50：真伪乘数对两条分支一视同仁。
+     * 放在分支之前，两条路径就不可能再走散。 */
+    var genuineMult=item.genuine?1.0:0.35;
     if(item.puritySystem){
       var purity=item.purity!=null?item.purity:3;
       var purityMult=PURITY_MULT[purity]||1.0;
-      var base=item.basePrice*purityMult*coeff*brandMult;
+      var base=item.basePrice*purityMult*coeff*brandMult*genuineMult;
       if(item.agedDays!=null&&item.agedDays>0){
         var ageMult=Math.min(3, 1+item.agedDays*0.01);
         base=base*ageMult;
@@ -589,7 +613,6 @@
       return Math.round(base);
     }
     var qualityMult=QUALITY_MULT[item.quality]||1.0;
-    var genuineMult=item.genuine?1.0:0.35;
     return Math.round(item.basePrice*qualityMult*coeff*genuineMult*brandMult);
   }
 

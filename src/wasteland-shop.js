@@ -1714,7 +1714,11 @@
      * 常量被消费了，改它就有效果 ——
      * 这正是 D48 说的「死常量」该有的反面。 */
     if (APPRAISE_COST > 0) {
-      if (state.gold < APPRAISE_COST) {
+      /* 判据用**能花的钱**（余额 - 拍卖冻结款）——
+       * 商店里所有花钱的地方都这么判（见 buyMachine / upgradeMachine）。
+       * 用裸的 state.gold 的话，拍卖出价冻结期间玩家看着余额很���，
+       * 点下去却把冻结款搭进去了 —— 那正是缺陷 D10 要消灭的事。 */
+      if (_spendableGold() < APPRAISE_COST) {
         state.todayEvents.push(_makeEvent('appraise_no_gold', '鉴定费不够',
           '鉴定一件货要 ¤' + APPRAISE_COST + '，当前余额只剩 ¤' + state.gold + '。'));
         render();
@@ -4913,7 +4917,27 @@
     var body = document.createElement('tbody');
     var qualityNames = Core.QUALITY_NAMES || {};
     items.forEach(function (entry) {
-      var item = entry.item, price = Core.computePrice(state.market, item);
+      /* 缺陷 D51：参考估价必须走**真货口径**。
+       *
+       * 以前这里直接 `Core.computePrice(state.market, item)`，
+       * 而 computePrice 对仿品只给 0.35 倍 —— 于是面板上
+       * 一件仿品的「均价」只有同款真货的三成，
+       * 玩家扫一眼表格就知道自己手上哪件是假的：
+       *
+       *   铁锭1kg   20  26  13      ← 真货
+       *   铁锭1kg    7   9   5      ← 仿品（同一张表里并排）
+       *
+       * 这正是缺陷 D41 说的「出价替玩家鉴定了真假」，
+       * 只是换了个地方冒出来 —— D41 修了货架标价、柜台出价、
+       * 详情面板均价，**漏了这个参考估价面板**。
+       *
+       * 现在按真货口径显示（和详情面板同一个 _genuineScalePrice）。
+       * 仿品的折扣不消失 —— 它挪到柜台出价的 fakePenalty 上，
+       * 而且只在**玩家自己鉴出来**时才生效。 */
+      var item = entry.item;
+      var price = item.genuine === false
+        ? _genuineScalePrice(item)
+        : Core.computePrice(state.market, item);
       var row = document.createElement('tr'), name = document.createElement('td');
       name.textContent = (item.icon || '📦') + ' ' + (item.name || '货物');
       var quality = document.createElement('small');
