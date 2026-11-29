@@ -775,6 +775,16 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-market-card--scarce { border-color: #915864; }
 .wl-market-card--scarce > small, .wl-market-card--up > small { color: var(--wl-danger); }
 .wl-market-card--down > small { color: var(--wl-good); }
+/* 缺陷 D57：情报板。买下的情报要一眼看清：品类、几天后、涨还是跌、持续几天。 */
+.wl-intel-board { display: flex; flex-direction: column; gap: 6px; }
+.wl-intel-row { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; padding: 9px 11px; border: 1px solid var(--wl-rule); border-left-width: 3px; border-radius: 4px; background: #132330; }
+.wl-intel-row > b { font-size: 12px; font-weight: 650; color: #dbe6ea; }
+.wl-intel-row > span { font-size: 12px; font-variant-numeric: tabular-nums; }
+.wl-intel-row > small { font-size: 10px; color: var(--wl-muted); text-align: right; }
+.wl-intel-row--up { border-left-color: var(--wl-danger); }
+.wl-intel-row--up > span { color: var(--wl-danger); }
+.wl-intel-row--down { border-left-color: var(--wl-good); }
+.wl-intel-row--down > span { color: var(--wl-good); }
 .wl-reference-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .wl-reference-table th { padding: 0 0 10px; color: var(--wl-muted); font-size: 11px; font-weight: 400; }
 .wl-reference-table td { padding: 10px 0; border-top: 1px solid var(--wl-rule); color: #c7d7e1; }

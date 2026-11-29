@@ -267,6 +267,7 @@ const TEST_SUITES = [
   ['valuation-contract', 'tests/valuation-contract.cjs'],
   ['valuation-fairness-contract', 'tests/valuation-fairness-contract.cjs'],
   ['counter-consequence-contract', 'tests/counter-consequence-contract.cjs'],
+  ['intel-contract', 'tests/intel-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -2827,7 +2828,131 @@ ok('D55-D56 契约必须进默认 test 链',
   })(),
   '不进默认链 = CI 跑不到');
 
+
+/* ═══════════════════════════════════════════════════════════════
+ * D57：情报贩子卖的是永不发生的假消息
+ *
+ * 情报贩子收玩家 ¤50–¤200，买下之后只得到一句硬编码的 flavor 文本，
+ * 而那八句话说的事情**一件都不会发生**：
+ *   「东区仓库三天内将有大批药品入市」→ 药品系数一动不动。
+ *
+ * 修法：情报改由**数据**声明（category/delta/duration/delay），
+ * 买下时排进 market.forecasts，到期由 advanceDay 转成真冲击。
+ * 文案与后果同源 —— 只有一个来源，不可能对不上。
+ * ═══════════════════════════════════════════════════════════════ */
+const shopSrc57 = stripComments(src('src/wasteland-shop.js'));
+const coreSrc57 = stripComments(src('src/wasteland-core.js'));
+
+ok('D57 情报必须由结构化数据声明（不许再有硬编码 flavor 文本表）',
+  /var\s+INTEL_DEFS\s*=\s*\[/.test(shopSrc57) &&
+  !/var\s+INTEL_TEXTS\s*=/.test(shopSrc57),
+  '硬编码文本 = 情报说什么和行情发生什么是两回事');
+ok('D57 情报正文必须照数据现算（文案与后果同源）',
+  /function\s+_intelText\(def\)/.test(shopSrc57) &&
+  /def\.delta/.test(shopSrc57) && /def\.duration/.test(shopSrc57) &&
+  /def\.delay/.test(shopSrc57),
+  '文案自由发挥 = 迟早对不上后果');
+ok('D57 买情报必须真的排期（不许只记一条记事）',
+  /function\s+buyIntel/.test(shopSrc57) &&
+  /Core\.scheduleForecast\(state/.test(shopSrc57),
+  '不排期 = 付费买一句永不兑现的话');
+ok('D57 情报贩子露面不许白送冲击（只有买下才排期）',
+  (() => {
+    /* generateDailyNPCs 那一段里不许出现 scheduleForecast。 */
+    const i = shopSrc57.indexOf('function generateDailyNPCs');
+    if (i < 0) return false;
+    const seg = shopSrc57.slice(i, i + 6000);
+    const end = seg.indexOf('function ', 10);
+    const body = end > 0 ? seg.slice(0, end) : seg;
+    return body.indexOf('scheduleForecast') === -1;
+  })(),
+  '露面就排期 = 行情被白送的冲击淹没');
+ok('D57 情报必须只能买一次（不许反复扣钱）',
+  /if\s*\(npc\.activated\)/.test(shopSrc57),
+  '可以重复买 = 同一���消息收好几次钱');
+ok('D57 报价必须由情报本身决定（不许纯随机）',
+  (() => {
+    /* 只看 _intelPrice 这个函数体 —— 注释里的 "Math.random()" 字样不算，
+     * 下一段函数里的随机数也不算。 */
+    const i = shopSrc57.indexOf('function _intelPrice(def)');
+    if (i < 0) return false;
+    const body = shopSrc57.slice(i, i + 600);
+    const end = body.indexOf('\n  }');
+    const fn = end > 0 ? body.slice(0, end) : body;
+    return fn.indexOf('Math.random(') === -1 && /def\./.test(fn);
+  })(),
+  '纯随机报价 = 付多少钱跟买到什么没关系');
+ok('D57 核心必须提供排期能力',
+  /function\s+scheduleForecast/.test(coreSrc57) &&
+  /market\.forecasts/.test(coreSrc57),
+  '没有排期 = 情报无处可去');
+ok('D57 排期必须能被校验（未知品类/零幅度必须被拒）',
+  /market\.coefficients\[cat\]===undefined/.test(coreSrc57) &&
+  /delta===0/.test(coreSrc57),
+  '不校验 = 能排出永远不兑现的排期');
+ok('D57 排期必须真的兑现成真正的行情冲击',
+  /fc\.delay--/.test(coreSrc57) &&
+  /_newShock\(fc\.category,\s*fc\.delta,\s*fc\.duration\)/.test(coreSrc57),
+  '不兑现 = 排期只是另一条记事');
+ok('D57 兑现后必须重算系数',
+  /market\.forecasts=remainingForecasts;[\s\S]{0,200}?_recompute\(cat\)/.test(coreSrc57),
+  '不重算 = 冲击进了队列但系数不动');
+ok('D57 文案的天数口径必须与兑现时刻一致（不许 delay+1）',
+  /var\s+when\s*=\s*def\.delay\s*>\s*0\s*\?\s*def\.delay\s*\+/.test(shopSrc57) &&
+  !/def\.delay\s*>\s*0\s*\?\s*\(def\.delay\s*\+\s*1\)/.test(shopSrc57),
+  '差一天 = 文案说的兑现日与实际兑现日不是同一天');
+ok('D57 情报这一档必须恰好消耗两次随机数（PRNG 槽位契约）',
+  (() => {
+    /* 挑情报（price 槽位）+ 挑来源说法（text 槽位）= 两次。 */
+    const picks = (shopSrc57.match(/Math\.random\(\)/g) || []).length;
+    const i = shopSrc57.indexOf('function _intelText');
+    const j = shopSrc57.indexOf('function _pickIntel');
+    if (i < 0 || j < 0) return false;
+    const textSeg = shopSrc57.slice(i, shopSrc57.indexOf('function', i + 10));
+    const pickSeg = shopSrc57.slice(j, shopSrc57.indexOf('function', j + 10));
+    const textRand = (textSeg.match(/Math\.random\(\)/g) || []).length;
+    const pickRand = (pickSeg.match(/Math\.random\(\)/g) || []).length;
+    /* 挑情报 1 次 + 挑来源 1 次 = 2 次。 */
+    return pickRand === 1 && textRand === 1 && picks >= 2;
+  })(),
+  '槽位挪了 = 整条种子随机流偏移，依赖固定种子的测试会飘');
+
+/* ── D57：变异套件必须真的在守门 ─────────────────────────── */
+const intelMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/intel-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const intelMutOut = (intelMut.stdout || '') + (intelMut.stderr || '');
+const iMutTotal = (intelMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const iMutCaught = Number(iMutTotal[1] || 0);
+const iMutAll = Number(iMutTotal[2] || 0);
+const iMutMissed = (intelMutOut.match(/^MISSED/gm) || []).length;
+const iMutSkipped = (intelMutOut.match(/^SKIP/gm) || []).length;
+ok('D57 变异套件全部变异都被抓住',
+  intelMut.status === 0 && iMutAll > 0 &&
+  iMutCaught === iMutAll && iMutMissed === 0 && iMutSkipped === 0,
+  '抓住 ' + iMutCaught + '/' + iMutAll + ' 漏网 ' + iMutMissed + ' 跳过 ' + iMutSkipped +
+  ' 退出码 ' + intelMut.status);
+
+/* ── D57 测试文件必须存在并登记 ─────────────────────────── */
+ok('D57 情报契约回归文件存在',
+  existsSync(resolve(root, 'tests/intel-contract.cjs')));
+ok('D57 情报变异测试文件存在',
+  existsSync(resolve(root, 'tests/intel-mutation.cjs')));
+ok('D57 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:intel'] && pkg.scripts['test:intel:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D57 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /intel-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
 /* 6c. 报告声明的「audit:verify 项数」必须等于本脚本自身的检查项数
+
  * 这一条自己数自己，所以拿「本条也计入后的总数」来比 ——
  * 用 checks.length + 1（+1 就是本条自己），否则永远差一。 */
 const claimedVerify = report.match(/audit:verify`?\s*\*\*(\d+)\s*项全绿/);

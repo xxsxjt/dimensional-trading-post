@@ -561,8 +561,59 @@
       // 每个品类的基线系数（没有冲击/断供时它自己的系数）。
       // 冲击的 delta 是叠加在它上面的，到期后精确还原回它。
       baselines: {},
-      pendingShocks: []
+      pendingShocks: [],
+      /* 缺陷 D57：**已排期、尚未兑现**的行情事件。
+       *
+       * 以前「情报」只是八条写死的文案 —— 玩家付了钱，
+       * 拿到的却是几句 flavor，而这些 flavor 说的事一件都不会发生。
+       *
+       * 现在情报是**结构化**的：买下情报就等于在行情里排了一条
+       * 真的会兑现的事件（就是这张表里的一条），文案由它的数据生成，
+       * 所以「情报说什么」与「行情发生什么」不可能对不上。
+       *
+       * 字段：
+       *   id       唯一标识
+       *   category 受影响的品类
+       *   delta    系数增量（正=涨，负=跌）
+       *   duration 持续天数（到期精确回到基线）
+       *   delay    还要几次结算才兑现（0 = 下一次结算就兑现）
+       *   revealed 玩家是否已经买下这条情报（没买过就不许在界面上看见） */
+      forecasts: []
     };
+  }
+
+  /* 排期一条行情事件（缺陷 D57）。
+   *
+   * 这条 forecast 会在 delay 次结算后转成一条真正的行情冲击，
+   * 系数真的动，到期精确回到基线 —— 和随机行情事件走同一条路。
+   *
+   * 语义要点：**delay 是「兑现前的结算次数」**。
+   *   delay=0 → 下一次结算就兑现（= 明天）
+   *   delay=2 → 两次结算后兑现（= 两天后）
+   * 这样情报文案里写的「N 天后」与实际兑现时刻**逐字对应**。
+   *
+   * 注意：只有**买下**情报才会排期。
+   * 情报贩子每天可能来一个，但玩家不掏钱就不会有任何行情被排上 ——
+   * 否则每天白送一条冲击，行情引擎会被情报淹掉，
+   * 「400 天不漂移」那条不变式当场就破了。 */
+  function scheduleForecast(state, spec){
+    var market = state && state.market;
+    if(!market) return null;
+    if(!Array.isArray(market.forecasts)) market.forecasts=[];
+    var cat = spec && spec.category;
+    if(!cat || !market.coefficients || market.coefficients[cat]===undefined) return null;
+    var delta = Number(spec.delta);
+    if(!isFinite(delta) || delta===0) return null;
+    var forecast = {
+      id:       spec.id || ('fc_' + _uid()),
+      category: cat,
+      delta:    delta,
+      duration: Math.max(1, Math.round(Number(spec.duration) || 1)),
+      delay:    Math.max(0, Math.round(Number(spec.delay) || 0)),
+      revealed: spec.revealed === true
+    };
+    market.forecasts.push(forecast);
+    return forecast;
   }
 
   /* computePrice
@@ -1316,6 +1367,53 @@
       market.pendingShocks=still;
       Object.keys(affected).forEach(function(cat){ _recompute(cat); });
 
+      /* 缺陷 D57：**情报排期**的行情事件到期兑现。
+       *
+       * 以前「情报贩子」卖的是八条写死的文案 ——
+       * 玩家付了 ¤50~200，拿到的却是几句 flavor，
+       * 而这些 flavor 说的事（执法队突击检查、药品入市…）一件都不会发生。
+       *
+       * 现在情报背后是 market.forecasts 里一条**真的会兑现**的行情事件：
+       *   delay 倒数到 0 → 转成一条普通冲击（和随机行情事件同一条路）
+       *   → 系数真的动 → 到期精确回到基线。
+       *
+       * 语义：**情报说的那件事，就是这笔钱造成的**。
+       * 只有买下情报才会排期（见 Core.scheduleForecast 的说明），
+       * 所以行情引擎不会被白送的冲击淹掉。
+       *
+       * 兑现时立刻重算系数：新冲击接手的那一刻，系数就该动，
+       * 否则玩家当天看到的行情板还停在旧值上。 */
+      if(Array.isArray(market.forecasts) && market.forecasts.length){
+        var remainingForecasts=[];
+        market.forecasts.forEach(function(fc){
+          if(!fc || !fc.category){ return; }
+          /* 倒计时：**先减再判**。
+           *   delay=0 → 本次结算就兑现（买情报的第二天，行情开始动）
+           *   delay=1 → 本次结算就兑现
+           *   delay=2 → 还要两次结算才兑现
+           *
+           * 所以「第 N 次结算兑现」= delay=N（delay=0 与 delay=1 同效，
+           * 都落在第一次结算上）。
+           *
+           * 天数口径与商店侧的文案**必须逐字对应**：
+           * 第 1 次结算发生在今天结束的时候，也就是「明天」；
+           * 所以 delay=N 就是「N 天后」，delay=0 也是「明天」。
+           * 见 wasteland-shop.js 的 _intelText。 */
+          fc.delay--;
+          if(fc.delay>0){ remainingForecasts.push(fc); return; }
+          /* 到期：转成一条真正的冲击。 */
+          var shock=_newShock(fc.category, fc.delta, fc.duration);
+          market.pendingShocks.push(shock);
+          affected[fc.category]=true;
+          result.events.push({type:'market',
+            text:'「'+categoryName(fc.category)+'」类物资'+(fc.delta>0?'行情看涨，':'行情看跌，')+
+                 '价格系数 ×'+fc.delta.toFixed(1)+'，持续 '+fc.duration+' 天。',
+            category:fc.category,coeff:fc.delta});
+        });
+        market.forecasts=remainingForecasts;
+        Object.keys(affected).forEach(function(cat){ _recompute(cat); });
+      }
+
       /* 断供（stockout）：同样要能回到基线。
        *
        * 原实现到期时做 max(0.8, coeff - 0.3)。但断供开始那天已经把系数
@@ -1496,6 +1594,9 @@
     rotate: rotate,
     findFreeSpot: findFreeSpot,
     createMarketState: createMarketState,
+    /* 缺陷 D57：排期一条「情报行情」。导出是为了让商店侧能排期，
+     * 同时让测试能直接核对「情报说的事情真的会兑现」。 */
+    scheduleForecast: scheduleForecast,
     computePrice: computePrice,
     advanceDay: advanceDay,
     createDispatch: createDispatch,

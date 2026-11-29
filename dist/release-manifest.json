@@ -23,11 +23,11 @@
       "gzipBytes": 713
     },
     "src/wasteland-shop.css": {
-      "path": "src/wasteland-shop.ca7994eda2e5.css",
-      "sourceSha256": "ca7994eda2e5bad359256b0158516d0b57d9f245469ac721bd1d03c2dddb944c",
-      "sha256": "ca7994eda2e5bad359256b0158516d0b57d9f245469ac721bd1d03c2dddb944c",
-      "bytes": 47013,
-      "gzipBytes": 9967
+      "path": "src/wasteland-shop.3818b6d89b24.css",
+      "sourceSha256": "3818b6d89b24913d2f1b16bdcef8c57909b067cc929d5dcedcd0b9f0cbf65ccc",
+      "sha256": "3818b6d89b24913d2f1b16bdcef8c57909b067cc929d5dcedcd0b9f0cbf65ccc",
+      "bytes": 47893,
+      "gzipBytes": 10122
     },
     "src/dimensional-trading-post.css": {
       "path": "src/dimensional-trading-post.2045eff1db54.css",
@@ -37,11 +37,11 @@
       "gzipBytes": 3470
     },
     "src/wasteland-core.js": {
-      "path": "src/wasteland-core.5fc877bbd535.js",
-      "sourceSha256": "5fc877bbd535f9b40e7c2867048acbd572f5925dcb89c6cf8aadf9f766e15d53",
-      "sha256": "5fc877bbd535f9b40e7c2867048acbd572f5925dcb89c6cf8aadf9f766e15d53",
-      "bytes": 111021,
-      "gzipBytes": 30987
+      "path": "src/wasteland-core.338fda06c158.js",
+      "sourceSha256": "338fda06c1589ce2f504c414eb56ad48f9100cf62f879ec2e8673cb97257160a",
+      "sha256": "338fda06c1589ce2f504c414eb56ad48f9100cf62f879ec2e8673cb97257160a",
+      "bytes": 116443,
+      "gzipBytes": 32991
     },
     "src/wasteland-npc.js": {
       "path": "src/wasteland-npc.6df0234dac52.js",
@@ -51,18 +51,18 @@
       "gzipBytes": 9327
     },
     "src/wasteland-ui.js": {
-      "path": "src/wasteland-ui.29c549ade08f.js",
-      "sourceSha256": "29c549ade08fe12bc452906d1436326b32ea1b911b7227e9ccfbfcb33ff3c91b",
-      "sha256": "29c549ade08fe12bc452906d1436326b32ea1b911b7227e9ccfbfcb33ff3c91b",
-      "bytes": 107519,
-      "gzipBytes": 33064
+      "path": "src/wasteland-ui.8bcd450f5ac0.js",
+      "sourceSha256": "8bcd450f5ac08b5e3cf3f44815014fd9671a3152233026d04036013b8e1246f8",
+      "sha256": "8bcd450f5ac08b5e3cf3f44815014fd9671a3152233026d04036013b8e1246f8",
+      "bytes": 109540,
+      "gzipBytes": 33742
     },
     "src/wasteland-shop.js": {
-      "path": "src/wasteland-shop.468e0b8590f8.js",
-      "sourceSha256": "6ae0b399eb80efe9d1ac4c8197aab6b99ce68ba299a92027f4da1cac8aedb3f4",
-      "sha256": "468e0b8590f81e915f32d3dcd8ac815de8b3edb2cdfe0140d04e05e9bbc2f20a",
-      "bytes": 297207,
-      "gzipBytes": 98228
+      "path": "src/wasteland-shop.81daa6284606.js",
+      "sourceSha256": "d770a98642ce7042c27ce6d220d18acdab1a4ceb118ea14aef9111b772d4fc1d",
+      "sha256": "81daa6284606e525d3ca2e109d866d1e212526066dbaecc86ff967f523221a18",
+      "bytes": 310093,
+      "gzipBytes": 102816
     },
     "assets/items/acetone.png": {
       "path": "assets/items/acetone.c3a4a4c6228e.png",
@@ -1872,10 +1872,10 @@
     },
     "wasteland.html": {
       "path": "wasteland.html",
-      "sourceSha256": "9271da8aaa369da63689d23bd737a14663ed172f29641212c9ad25af5ffcc44a",
-      "sha256": "4f40814cf4220b3957a5c8dcca5495079aac93675071ad5a3f822397d4e37715",
-      "bytes": 11131,
-      "gzipBytes": 4212
+      "sourceSha256": "7d1b57eb0d9f4064aa1827fe98431232b50ba1b37cba386e14fc469cc9f4ce9b",
+      "sha256": "cda6202e94dc985222a914bb11ccc8cfdd55f2b4738705b9a60db5a7671d7a0e",
+      "bytes": 11497,
+      "gzipBytes": 4351
     }
   },
   "aliases": {},
@@ -2299,6 +2299,36 @@
       "path": "src/wasteland-shop.dcfd33599ac7.js",
       "sha256": "dcfd33599ac7216689cb0f152c052ddcca8410326aa015c037023970ae60739a",
       "bytes": 290655
+    },
+    "src/wasteland-shop.ca7994eda2e5.css": {
+      "path": "src/wasteland-shop.ca7994eda2e5.css",
+      "sha256": "ca7994eda2e5bad359256b0158516d0b57d9f245469ac721bd1d03c2dddb944c",
+      "bytes": 47013
+    },
+    "src/wasteland-core.5fc877bbd535.js": {
+      "path": "src/wasteland-core.5fc877bbd535.js",
+      "sha256": "5fc877bbd535f9b40e7c2867048acbd572f5925dcb89c6cf8aadf9f766e15d53",
+      "bytes": 111021
+    },
+    "src/wasteland-ui.29c549ade08f.js": {
+      "path": "src/wasteland-ui.29c549ade08f.js",
+      "sha256": "29c549ade08fe12bc452906d1436326b32ea1b911b7227e9ccfbfcb33ff3c91b",
+      "bytes": 107519
+    },
+    "src/wasteland-shop.468e0b8590f8.js": {
+      "path": "src/wasteland-shop.468e0b8590f8.js",
+      "sha256": "468e0b8590f81e915f32d3dcd8ac815de8b3edb2cdfe0140d04e05e9bbc2f20a",
+      "bytes": 297207
+    },
+    "src/wasteland-ui.47b53bb47348.js": {
+      "path": "src/wasteland-ui.47b53bb47348.js",
+      "sha256": "47b53bb47348a6c91d1e491a65bd8bf212e7fedde184314c0091b7afb95c8df7",
+      "bytes": 109264
+    },
+    "src/wasteland-shop.9ca12f7e08ec.js": {
+      "path": "src/wasteland-shop.9ca12f7e08ec.js",
+      "sha256": "9ca12f7e08ecebde103f2215949eced5551a4b7a5521b041427c0709e680fc23",
+      "bytes": 310045
     }
   },
   "previousFiles": {
@@ -2721,6 +2751,36 @@
       "path": "src/wasteland-shop.dcfd33599ac7.js",
       "sha256": "dcfd33599ac7216689cb0f152c052ddcca8410326aa015c037023970ae60739a",
       "bytes": 290655
+    },
+    "src/wasteland-shop.ca7994eda2e5.css": {
+      "path": "src/wasteland-shop.ca7994eda2e5.css",
+      "sha256": "ca7994eda2e5bad359256b0158516d0b57d9f245469ac721bd1d03c2dddb944c",
+      "bytes": 47013
+    },
+    "src/wasteland-core.5fc877bbd535.js": {
+      "path": "src/wasteland-core.5fc877bbd535.js",
+      "sha256": "5fc877bbd535f9b40e7c2867048acbd572f5925dcb89c6cf8aadf9f766e15d53",
+      "bytes": 111021
+    },
+    "src/wasteland-ui.29c549ade08f.js": {
+      "path": "src/wasteland-ui.29c549ade08f.js",
+      "sha256": "29c549ade08fe12bc452906d1436326b32ea1b911b7227e9ccfbfcb33ff3c91b",
+      "bytes": 107519
+    },
+    "src/wasteland-shop.468e0b8590f8.js": {
+      "path": "src/wasteland-shop.468e0b8590f8.js",
+      "sha256": "468e0b8590f81e915f32d3dcd8ac815de8b3edb2cdfe0140d04e05e9bbc2f20a",
+      "bytes": 297207
+    },
+    "src/wasteland-ui.47b53bb47348.js": {
+      "path": "src/wasteland-ui.47b53bb47348.js",
+      "sha256": "47b53bb47348a6c91d1e491a65bd8bf212e7fedde184314c0091b7afb95c8df7",
+      "bytes": 109264
+    },
+    "src/wasteland-shop.9ca12f7e08ec.js": {
+      "path": "src/wasteland-shop.9ca12f7e08ec.js",
+      "sha256": "9ca12f7e08ecebde103f2215949eced5551a4b7a5521b041427c0709e680fc23",
+      "bytes": 310045
     }
   }
 }

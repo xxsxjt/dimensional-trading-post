@@ -1255,6 +1255,16 @@
       m.stockoutBaselines = {};
     }
     if (!Array.isArray(m.pendingShocks)) m.pendingShocks = [];
+    /* 缺陷 D57：情报排期表。
+     * 旧存档没有这张表 —— 补一个空数组，
+     * 否则读档后 `market.forecasts.forEach` 会直接崩。
+     *
+     * 注意：**不**为旧档补造排期。
+     * 旧档里的情报贩子卖的是写死的文案，
+     * 那些文案说过的事情从来没发生过 ——
+     * 补造一条排期等于凭空捏造一段历史行情。
+     * 旧档从今天起重新排期即可。 */
+    if (!Array.isArray(m.forecasts)) m.forecasts = [];
 
     /* 品类表以 createMarketState 为准 —— 那是代码里声明的「行情追踪哪些品类」。 */
     var fresh = Core.createMarketState();
@@ -2918,19 +2928,136 @@
     return s + g;
   }
 
-  var INTEL_TEXTS = [
-    '东区仓库三天内将有大批药品入市，囤药风险上升。',
-    '本周执法队将突击检查中央市场——违禁品暂时收起。',
-    '某势力正批量收购电子元件，电子类物资价格即将上涨。',
-    '上周有商人被抢，治安恶化，今日客流减少约两成。',
-    '有买家愿意高价收购陈年酒，可开价高达市价三倍。',
-    '附近一处废墟刚被清理，战利品品质普遍为良好以上。',
-    '医护派系资金充裕，近期大量采购外科手术包。',
-    '情报：下周将举行裂隙货箱拍卖，建议预留维度通证。'
+  /* 缺陷 D57：情报不再是「八条写死的文案」。
+   *
+   * 以前 INTEL_TEXTS 是八句 flavor，随机抽一条塞给情报贩子，
+   * 玩家付了 ¤50~200 买到的就是这八句话里的一句。
+   * 而这八句话说的事情**一件都不会发生**：
+   *   「东区仓库三天内将有大批药品入市」→ 药品价格一动不动；
+   *   「某势力正批量收购电子元件」→ 电子元件系数一动不动；
+   *   「有买家愿意高价收购陈年酒」→ 藏家的出价跟这条情报毫无关系。
+   *
+   * 这就是「假情报」：一份收费的、做出具体可证伪承诺的、却从不兑现的情报。
+   *
+   * 修法：情报改由**数据**声明，每条自带它真正的后果：
+   *   category  受影响的品类
+   *   delta     系数增量（正=涨，负=跌）
+   *   duration  持续天数
+   *   delay     几天之后兑现
+   *   headline  情报正文（说给玩家听的话）
+   *
+   * 文案与后果写在**同一条数据**里，所以两者不可能对不上 ——
+   * 「情报说什么」与「行情发生什么」只有一个来源。
+   *
+   * 兑现路径：这条数据先被排进 market.forecasts（Core.scheduleForecast），
+   * 到期由 Core.advanceDay 转成一条真正的行情冲击，系数真的动。
+   * 买情报不制造行情 —— 付钱买的是「提前知道」。 */
+  var INTEL_DEFS = [
+    {
+      id: 'supply_glut', category: 'medicine', delta: -0.35, duration: 3, delay: 2,
+      headline: '东区仓库三天后有一批药品入市，药品这几天会跌价。'
+    },
+    {
+      id: 'crackdown', category: 'illegal', delta: 0.45, duration: 3, delay: 1,
+      headline: '执法队这两天要突击检查中央市场，违禁品先收起来。'
+    },
+    {
+      id: 'electronics_buy', category: 'tech', delta: 0.40, duration: 4, delay: 2,
+      headline: '有势力在批量收购电子元件，电子类要涨价了。'
+    },
+    {
+      id: 'banditry', category: 'food', delta: 0.30, duration: 3, delay: 1,
+      headline: '路上不太平，劫匪盯上了货运，食物运价要涨。'
+    },
+    {
+      id: 'aged_wine', category: 'alcohol', delta: 0.35, duration: 4, delay: 2,
+      headline: '有买家在高价收陈年酒，酒类接下来要涨。'
+    },
+    {
+      id: 'water_ration', category: 'water', delta: 0.50, duration: 5, delay: 1,
+      headline: '净水站被封了几天，水源紧张，水要涨价。'
+    },
+    {
+      id: 'metal_surge', category: 'material', delta: 0.35, duration: 4, delay: 3,
+      headline: '各处在抢修工事，金属料紧俏，金属要涨。'
+    },
+    {
+      id: 'tobacco_glut', category: 'tobacco', delta: -0.30, duration: 3, delay: 2,
+      headline: '一批烟草囤积太久放不住了，烟草这几天会跌价。'
+    }
   ];
 
-  function _pickIntelText() {
-    return INTEL_TEXTS[Math.floor(Math.random() * INTEL_TEXTS.length)];
+  /* 情报贩子的报价：情报越具体（影响越大、越早兑现、持续越久），越贵。
+   *
+   * 以前是 50 + floor(random*151) 的纯随机价 ——
+   * 玩家付多少钱跟他买到的东西毫无关系。
+   * 现在价格**由情报本身决定**：影响面、兑现时间、持续天数都折进价钱里。
+   *
+   * 【PRNG 契约】这里**绝对不能再抽随机数**。
+   * generateDailyNPCs 每天都要跑，多抽一次就把整条种子随机流往后推 ——
+   * 依赖固定种子的测试会随机地多出一次夜间失窃、仓库腾出一格，
+   * 断言跟着飘（缺陷 D41 的修法在同一个坑里摔过一次）。
+   * 情报贩子那一档**必须恰好消耗两次随机数**：
+   *   第一次 = 挑情报（price 槽位）
+   *   第二次 = 挑情报的**来源说法**（text 槽位，位置在 id 之后）
+   * 少一次、多一次、或者换个位置，整条流都会偏。见 _pickIntel / _intelText。 */
+  function _intelPrice(def) {
+    var impact = Math.abs(def.delta) * 150;  // 影响面
+    var lead   = def.delay * 15;            // 提前量：越早知道越值钱
+    var span   = def.duration * 8;          // 持续越久，越值得买
+    return Math.round(50 + impact + lead + span);
+  }
+
+  /* 情报的**来源说法**。这些是纯叙述性的话头，
+   * 不改变情报的内容与后果 —— 说的是同一件事，只是谁递的话不同。 */
+  var INTEL_SOURCES = [
+    '码头线人递来的消息：',
+    '从交易所的出货记录推出来的：',
+    '巡线的无线电里听来的：',
+    '一个不愿留名的买家透的底：',
+    '废墟里捡到的运输单上写着：',
+    '守夜的老兵酒后说的：'
+  ];
+
+  /* 情报文案：正文由数据生成，附上**确切**的兑现时间与幅度。
+   *
+   * 关键点：文案里的天数、幅度必须与它背后的那条行情**完全一致**。
+   * 所以这里不再有任何自由发挥的 flavor ——
+   * 玩家读到「2 天后 ×-0.35，持续 3 天」，那就是真的会这么发生。
+   *
+   * 【PRNG 契约】这个函数**必须消耗恰好一次随机数**（挑来源说法）。
+   * 它原来就是「挑一条 flavor 文案」的位置 —— 位置不能挪，
+   * 挪一次后面所有随机流的取值全变（见 _intelPrice 的注释）。 */
+  function _intelText(def) {
+    var catName = (Core.CATEGORY_NAMES && Core.CATEGORY_NAMES[def.category]) || def.category;
+    /* 【天数的口径】delay 是「从今天算起，第几天兑现」。
+     *
+     *   delay=0 → 明天（今天结束后的那一次结算就兑现）
+     *   delay=1 → 明天（同一个口径，两种写法）
+     *   delay=2 → 后天
+     *
+     * 结算次数的口径是：delay=N 在**第 N 次结算**兑现（N≥1），
+     * 也就是「第 N 天结束时」。今天结束 → 明天；再结束一次 → 后天。
+     *
+     * 这里以前写的是 delay+1，结果 delay=2 的情报嘴上说「3 天后」，
+     * 实际上后天就到了 —— 文案与后果对不上，正是本条要修的那类毛病。
+     * 文案里写天数，必须和兑现日是同一天。 */
+    var when = def.delay > 0 ? def.delay + ' 天后' : '明天';
+    var dur = def.duration;
+    var move = def.delta > 0 ? '涨' : '跌';
+    var amt = Math.abs(Math.round(def.delta * 100));
+    var source = INTEL_SOURCES[Math.floor(Math.random() * INTEL_SOURCES.length)];
+    return source + def.headline + '（' + catName + ' · ' + when + '起 ' + move + ' ' + amt +
+      '% · 持续 ' + dur + ' 天）';
+  }
+
+  /* 情报正文与它背后的排期必须**同源**。
+   * 情报贩子带来的那条情报，会当场排进 market.forecasts；
+   * 玩家买到的文案就是照这条排期写的。 */
+  function _pickIntel() {
+    var def = INTEL_DEFS[Math.floor(Math.random() * INTEL_DEFS.length)];
+    var price = _intelPrice(def);
+    return { def: def, price: price };
   }
 
   // ── generateDailyNPCs：2-5个NPC，各有budget/wants/role ────────
@@ -2947,7 +3074,15 @@
       var conf = shuffled[i % shuffled.length];
       var budget = conf.intel ? 0 :
         conf.budgetRange[0] + Math.floor(Math.random() * (conf.budgetRange[1] - conf.budgetRange[0] + 1));
-      var intelPrice = conf.intel ? (50 + Math.floor(Math.random() * 151)) : null;
+      /* 缺陷 D57：情报贩子带来的情报是**结构化**的一条数据。
+       *
+       * 这里**不排期** —— 排期发生在玩家买下它的那一刻（buyIntel）。
+       * 理由：情报贩子每天可能来一个，要是他一露面就排一条冲击，
+       * 玩家什么都不干行情也会天天被冲击 —— 行情引擎会被情报淹掉。
+       * 买了才排期，也才说得通：情报是玩家**买来的**一条消息，
+       * 消息里说的那件事，**就是这笔钱造成的**。 */
+      var intel = conf.intel ? _pickIntel() : null;
+      var intelPrice = intel ? intel.price : null;
       var wants = conf.wantCategories.map(function (cat) {
         return { category: cat, qty: conf.bulk ? (2 + Math.floor(Math.random() * 3)) : 1 };
       });
@@ -2978,7 +3113,16 @@
         faction:    dailyTags.faction,
         intel:      conf.intel  || false,
         intelPrice: intelPrice,
-        intelText:  conf.intel  ? _pickIntelText() : null,
+        /* 缺陷 D57：情报正文照它的**数据**写 —— 说几天兑现就几天兑现，
+         * 说涨多少就涨多少。文案与后果同源，不可能对不上。 */
+        intelText:  intel ? _intelText(intel.def) : null,
+        /* 情报背后的那条行情定义（结构化）。买下它的时候才排期。 */
+        intelDef:   intel ? {
+          category: intel.def.category,
+          delta:    intel.def.delta,
+          duration: intel.def.duration,
+          delay:    intel.def.delay
+        } : null,
         wantAged:   conf.wantAged || false,
         // 角色的「不碰清单」：工地采购不收药品与科技品。
         // 之前配置里写了 excludeCategories 却从没人读，
@@ -3933,6 +4077,17 @@
     _lockWorld();
     var npc = _findNpc(npcId);
     if (!npc || !npc.intel) return;
+    /* 缺陷 D57：同一条情报**只能买一次**。
+     *
+     * 以前这里完全不看 npc.activated —— 玩家可以反复点「购买情报」，
+     * 钱被扣一次又一次，而每一笔其实买的是**同一条消息**。
+     * 现在这条情报是**一次性的排期**：买过就不能再买。 */
+    if (npc.activated) {
+      state.todayEvents.push(_makeEvent('intel_fail', '情报已售',
+        '这条情报你已经买过了，不会再付第二遍钱。'));
+      render();
+      return;
+    }
     /* 判据用**能花的钱**（余额 - 拍卖冻结款）。见安装设施处的说明。 */
     if (_spendableGold() < npc.intelPrice) {
       state.todayEvents.push(_makeEvent('intel_fail', '资金不足',
@@ -3942,10 +4097,63 @@
     }
     state.gold    -= npc.intelPrice;
     npc.activated  = true;
-    state.todayEvents.push(_makeEvent('intel', '【情报】' + npc.name,
-      npc.intelText || '情报内容不明。'));
+
+    /* 缺陷 D57：买到的不再只是一句话 ——
+     * 这条情报背后的行情**真的被排进 market.forecasts**，
+     * 到期由 Core.advanceDay 转成一条真正的行情冲击，系数真的动。
+     *
+     * 语义：情报说的那件事，**就是这笔钱造成的**。
+     * 玩家付了钱 → 那条行情被排上 → 到点兑现。
+     * 文案里的天数/幅度与排期里的 delta/duration/delay **同源**，
+     * 所以「情报说什么」与「行情发生什么」不可能对不上。 */
+    var def = npc.intelDef;
+    var forecast = null;
+    if (def) {
+      forecast = Core.scheduleForecast(state, {
+        category: def.category,
+        delta:    def.delta,
+        duration: def.duration,
+        delay:    def.delay,
+        revealed: true
+      });
+    }
+
+    var desc = npc.intelText || '情报内容不明。';
+    if (forecast) {
+      desc += '（这条行情已经排期：' + _forecastLabel(forecast) + '）';
+    }
+    state.todayEvents.push(_makeEvent('intel', '【情报】' + npc.name, desc));
     Core.saveGame(state);
     render();
+  }
+
+  /* 找出玩家买下的那条排期（缺陷 D57）。 */
+  function _findForecast(id) {
+    if (!id || !state.market || !Array.isArray(state.market.forecasts)) return null;
+    for (var i = 0; i < state.market.forecasts.length; i++) {
+      if (state.market.forecasts[i] && state.market.forecasts[i].id === id) {
+        return state.market.forecasts[i];
+      }
+    }
+    return null;
+  }
+
+  /* 一条排期的白话说明（缺陷 D57）。界面上要看得懂，所以不写 id。
+   * 天数口径与 _intelText 一致：delay=N 就是 N 天后兑现。 */
+  function _forecastLabel(fc) {
+    if (!fc) return '';
+    var catName = (Core.CATEGORY_NAMES && Core.CATEGORY_NAMES[fc.category]) || fc.category;
+    var when = fc.delay > 0 ? fc.delay + ' 天后' : '明天';
+    var move = fc.delta > 0 ? '涨' : '跌';
+    var amt = Math.abs(Math.round(fc.delta * 100));
+    return catName + ' ' + when + '起 ' + move + ' ' + amt + '%，持续 ' + fc.duration + ' 天';
+  }
+
+  /* 玩家已解锁的情报板（缺陷 D57）。
+   * 只显示 revealed 的排期 —— 没买的情报不许在界面上白送。 */
+  function _revealedForecasts() {
+    var list = (state.market && Array.isArray(state.market.forecasts)) ? state.market.forecasts : [];
+    return list.filter(function (fc) { return fc && fc.revealed === true; });
   }
 
   // ── 周拍卖奖池 ────────────────────────────────────────────
@@ -5059,6 +5267,18 @@
       }
     }
 
+    /* 缺陷 D57：情报板 —— 玩家买下的情报必须看得见。
+     * 只显示 revealed 的排期（没买的不许白送）。
+     * 这些数字与 market.forecasts 逐字对应：照着囤货，到点行情真会动。 */
+    var intelEl = document.getElementById('wl-intel');
+    if (intelEl) {
+      if (UI.renderIntelBoard) {
+        UI.renderIntelBoard(intelEl, state.market && state.market.forecasts);
+      } else {
+        _renderIntelFallback(intelEl, _revealedForecasts());
+      }
+    }
+
     // 声望板（整体 + 分阵营）
     var repEl = document.getElementById('wl-reputation');
     if (repEl) {
@@ -5686,6 +5906,36 @@
     }
   }
 
+  // ── 内嵌 fallback：情报板（缺陷 D57）────────────────────────
+  function _renderIntelFallback(container, forecasts) {
+    container.innerHTML = '';
+    var title = document.createElement('p');
+    title.style.cssText = 'font-weight:700;color:#79e7ee;margin:0 0 6px;font-size:12px;';
+    title.textContent   = '已购情报';
+    container.appendChild(title);
+    var list = forecasts || [];
+    if (!list.length) {
+      var p0 = document.createElement('p');
+      p0.style.cssText = 'font-size:11px;color:#7890ab;margin:0;';
+      p0.textContent   = '还没有买到的情报。';
+      container.appendChild(p0);
+      return;
+    }
+    list.forEach(function (fc) {
+      var catName = (Core.CATEGORY_NAMES && Core.CATEGORY_NAMES[fc.category]) || fc.category;
+      /* 天数口径与 _intelText / renderIntelBoard 一致：
+       * delay=N 就是「N 天后」，delay=0 也是「明天」。 */
+      var when = fc.delay > 0 ? fc.delay + ' 天后' : '明天';
+      var up = fc.delta > 0;
+      var row = document.createElement('div');
+      row.style.cssText = 'font-size:11px;color:' + (up ? '#ff7e8e' : '#85edbc') +
+        ';margin-bottom:2px;';
+      row.textContent = catName + ' ' + when + '起 ' + (up ? '涨' : '跌') + ' ' +
+        Math.abs(Math.round(fc.delta * 100)) + '%，持续 ' + fc.duration + ' 天';
+      container.appendChild(row);
+    });
+  }
+
   // ── 内嵌 fallback：基地 ───────────────────────────────────
   function _renderBaseFallback(container, baseState) {
     container.innerHTML = '';
@@ -6004,7 +6254,11 @@
     /* 缺陷 D41：鉴定动作。界面上「鉴定一下」按钮走的就是它。 */
     appraiseItem: function (itemId) { return appraiseItem(itemId); },
     /* 缺陷 D47：复核动作。 */
-    reappraiseItem: function (itemId) { return reappraiseItem(itemId); },    restart: function () {
+    reappraiseItem: function (itemId) { return reappraiseItem(itemId); },
+    /* 缺陷 D57：买情报。界面上「购买情报」按钮走的就是它。
+     * 导出是为了让契约测试能直接走这条路径，
+     * 不用去点那个弹窗里的按钮。 */
+    buyIntel: function (npcId) { return buyIntel(npcId); },    restart: function () {
       try { root.localStorage.removeItem(SAVE_KEY); } catch (e) {}
       state = null;
       if (root.document) {

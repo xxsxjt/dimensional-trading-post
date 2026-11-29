@@ -769,6 +769,42 @@
     });
   }
 
+  /* ── 情报板（缺陷 D57）──────────────────────────────────────
+   *
+   * 玩家买下的情报必须**看得见**，否则「提前知道」这件事在界面上不存在。
+   *
+   * 只显示 revealed 的排期 —— 没买的情报不许白送。
+   * 每条写清：品类、几天后、涨还是跌、幅度、持续几天。
+   * 这些数字与 market.forecasts 里那条**逐字对应** ——
+   * 玩家照着它囤货，到点行情真的会动。 */
+  function renderIntelBoard(container, forecasts, opts) {
+    var o = opts || {};
+    var list = (forecasts || []).filter(function (fc) { return fc && fc.revealed === true; });
+    container.innerHTML = '';
+    container.style.cssText = '';
+    container.className = 'wl-intel-board';
+    if (!list.length) {
+      container.appendChild(el('p', {class:'wl-empty'}, o.emptyText || '还没有买到的情报。'));
+      return;
+    }
+    list.forEach(function (fc) {
+      var catName = (coreName('CATEGORY_NAMES', fc.category)) || fc.category;
+      /* 天数口径与商店侧的文案、核心的兑现时刻**逐字对应**：
+       * delay=N 就是「N 天后」，delay=0 也是「明天」。
+       * 以前这里写 delay+1，于是板上写的兑现日比实际晚一天 ——
+       * 玩家照着板囤货，货到的时候行情还没动。
+       * 见 wasteland-shop.js 的 _intelText。 */
+      var when = fc.delay > 0 ? fc.delay + ' 天后' : '明天';
+      var up = fc.delta > 0;
+      var row = el('div', {class:'wl-intel-row wl-intel-row--' + (up ? 'up' : 'down')});
+      row.appendChild(el('b', {}, catName));
+      row.appendChild(el('span', {}, when + '起 ' + (up ? '涨' : '跌') + ' ' +
+        Math.abs(Math.round(fc.delta * 100)) + '%'));
+      row.appendChild(el('small', {}, '持续 ' + fc.duration + ' 天'));
+      container.appendChild(row);
+    });
+  }
+
   function renderItemDetail(container, item, tools, playerSkill, marketPrice, onRotate, onAppraise, onReappraise, appraisalOpts) {
     var aOpts = appraisalOpts || {};
     var retryCost = aOpts.retryCost == null ? 8 : aOpts.retryCost;
@@ -1976,6 +2012,7 @@
     renderCounter: renderCounter,
     renderNpcQueue: renderNpcQueue,
     renderMarketBoard: renderMarketBoard,
+    renderIntelBoard: renderIntelBoard,
     renderEventLog: renderEventLog,
     renderReputation: renderReputation,
     renderContacts: renderContacts,
