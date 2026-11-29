@@ -271,6 +271,7 @@ const TEST_SUITES = [
   ['npc-tag-contract', 'tests/npc-tag-contract.cjs'],
   ['counter-rule-lifecycle', 'tests/counter-rule-lifecycle.cjs'],
   ['receivable-contract', 'tests/receivable-contract.cjs'],
+  ['faction-decay-contract', 'tests/faction-decay-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -3405,6 +3406,127 @@ ok('D60 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /receivable-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * D61：分阵营声望是一根只涨不跌的棘轮
+ *
+ * D60 的违约判据是 `risk > 0 && factionRep < 0`。
+ * 而 factionRep 在自然玩法里**永远不可能为负** ——
+ * 全仓唯一写它的地方是成交处的 +2，所有负面后果只扣 overall。
+ * 于是 D60 的违约分支是死代码：欠条板上写着「逾期赔 N 声望」，
+ * 实际上一分都不会赔。
+ *
+ * 这一节逐条核对「棘轮被拆掉」：
+ *   · 后果表存在、每种追责后果都有负的分阵营扣减
+ *   · 不追责的后果不扣
+ *   · 扣的是**对方那个阵营**，不是随便一个
+ *   · 阵营名必须真实存在（写不存在的键 = 这笔账被静默丢掉）
+ *   · 欠条板上看得见判据
+ * ═══════════════════════════════════════════════════════════ */
+const npcSrc61 = src('src/wasteland-npc.js');
+ok('D61 NPC 层必须导出 factionConsequence 与 FACTION_CONSEQUENCE',
+  /factionConsequence\s*:\s*factionConsequence/.test(npcSrc61) &&
+  /FACTION_CONSEQUENCE\s*:\s*FACTION_CONSEQUENCE/.test(npcSrc61),
+  '不导出 = 静态审计没法核对「每种追责后果都有分阵营后果」');
+ok('D61 后果表必须覆盖全部四种会追责的后果',
+  (() => {
+    const i = npcSrc61.indexOf('var FACTION_CONSEQUENCE');
+    if (i < 0) return false;
+    const tbl = npcSrc61.slice(i, i + 600);
+    return ['face', 'note', 'spread', 'report'].every(o =>
+      new RegExp('\\b' + o + '\\s*:').test(tbl));
+  })(),
+  '少一种后果 = 棘轮上多一个洞');
+ok('D61 每种追责后果的分阵营扣减必须是负数',
+  (() => {
+    const i = npcSrc61.indexOf('var FACTION_CONSEQUENCE');
+    if (i < 0) return false;
+    const tbl = npcSrc61.slice(i, i + 600);
+    const re = /(face|note|spread|report)\s*:\s*\{\s*self:\s*(-?\d+)/g;
+    let m, n = 0;
+    while ((m = re.exec(tbl))) {
+      if (Number(m[2]) >= 0) return false;
+      n++;
+    }
+    return n >= 4;
+  })(),
+  'delta 非负 = 「只涨不跌」的棘轮没被拆掉');
+ok('D61 不追责的后果不许有分阵营扣减',
+  (() => {
+    const i = npcSrc61.indexOf('var FACTION_CONSEQUENCE');
+    if (i < 0) return false;
+    const tbl = npcSrc61.slice(i, i + 600);
+    return !/\b(silent|nothing|forgive)\s*:/.test(tbl);
+  })(),
+  '没人追责也扣分阵营 = 罚无责');
+ok('D61 后果读法必须是纯查表（不许抽随机数）',
+  (() => {
+    const i = npcSrc61.indexOf('function factionConsequence');
+    if (i < 0) return false;
+    let depth = 0, end = i;
+    for (let k = i; k < npcSrc61.length; k++) {
+      if (npcSrc61[k] === '{') depth++;
+      else if (npcSrc61[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+    }
+    return npcSrc61.slice(i, end).indexOf('Math.random') === -1;
+  })(),
+  '抽随机 = 玩家无法预判要赔多少，且会把 PRNG 流往后推');
+ok('D61 阵营名必须做存在性检查（写不存在的键 = 这笔账被静默丢掉）',
+  /if\s*\(\s*!faction\s*\|\|\s*FACTIONS\.indexOf\(faction\)\s*===\s*-1\s*\)\s*return\s+null/.test(npcSrc61),
+  '不检查 = 注释说扣了代码没扣');
+ok('D61 当场翻脸必须扣分阵营声望',
+  /NPC\.factionConsequence\('face'/.test(shopSrc58),
+  '当场翻脸不扣分阵营 = 棘轮还在');
+ok('D61 延迟追责必须扣分阵营声望',
+  /feedback\.repEffect\.factions\s*=\s*fbEffect\.factions/.test(shopSrc58),
+  '延迟追责不扣分阵营 = 棘轮还在');
+ok('D61 欠条记的阵营必须与后果扣的阵营同源（不许各写一份归一）',
+  /var\s+faction\s*=\s*_npcFaction\(npc\)/.test(shopSrc58) &&
+  /function\s+_npcFaction/.test(shopSrc58),
+  '两处各写一份归一 = 早晚对不上，欠条记 A 后果扣 B');
+ok('D61 欠条板必须显示该阵营的声望（判据要跟对象写在同一处）',
+  /rec\.faction/.test(uiSrc60) && /reputation/.test(uiSrc60) &&
+  /会烂账/.test(uiSrc60),
+  '判据摆在别的面板上 = 不算判据');
+ok('D61 商店必须把声望交给欠条板',
+  /reputation\s*:\s*state\.reputation/.test(shopSrc58),
+  '板子拿不到判据 = 判据不存在');
+ok('D61 欠条板上的阵营声望必须有样式',
+  /\.wl-receivable-rep/.test(src('src/wasteland-shop.css')),
+  '没样式的判据等于没画');
+
+/* ── D61：变异套件必须真的在守门 ─────────────────────────── */
+const decayMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/faction-decay-contract-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const decayMutOut = (decayMut.stdout || '') + (decayMut.stderr || '');
+const decayMutTotal = (decayMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const decayMutCaught = Number(decayMutTotal[1] || 0);
+const decayMutAll = Number(decayMutTotal[2] || 0);
+const decayMutMissed = (decayMutOut.match(/^MISSED/gm) || []).length;
+const decayMutSkipped = (decayMutOut.match(/^SKIP/gm) || []).length;
+ok('D61 变异套件全部变异都被抓住',
+  decayMut.status === 0 && decayMutAll > 0 &&
+  decayMutCaught === decayMutAll && decayMutMissed === 0 && decayMutSkipped === 0,
+  '抓住 ' + decayMutCaught + '/' + decayMutAll + '，漏 ' + decayMutMissed + '，跳过 ' + decayMutSkipped);
+
+/* ── D61：测试文件必须存在并登记 ─────────────────────────── */
+ok('D61 阵营衰减回归文件存在',
+  existsSync(resolve(root, 'tests/faction-decay-contract.cjs')));
+ok('D61 阵营衰减变异测试文件存在',
+  existsSync(resolve(root, 'tests/faction-decay-contract-mutation.cjs')));
+ok('D61 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:faction:decay'] && pkg.scripts['test:faction:decay:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D61 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /faction-decay-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

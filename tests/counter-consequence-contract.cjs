@@ -422,10 +422,30 @@ test('D56: a buyer who holds a grudge does queue a feedback', function () {
     'the sale itself must still credit the normal +2');
 });
 
+/* 【窗口为什么是 12000】
+ * 这两条是**源码文本**检查，窗口必须够长才能覆盖到真正的判定点。
+ * 以前写的是 9000 —— 那时候 fbQueue.add 落在窗口内的第 8900 字附近，
+ * 离边界只差几十个字。D61 在这段前面加了长注释（说明为什么分阵营
+ * 也要扣），fbQueue.add 就被挤出窗口了，两条测试一起飘红。
+ *
+ * 但**不该为了迁就窗口去删注释** —— 注释记的是「为什么」，
+ * 删了它下一个改代码的人又会踩同一个坑。
+ * 正确做法是：窗口按**函数实际长度**取，而不是拍一个魔法数字。
+ * 这里取「从 confirmCounterSale 到下一个顶层函数」为止，
+ * 窗口跟着函数一起长，永远不会因为加注释而失效。 */
+function confirmCounterSaleBody(src) {
+  const i = src.indexOf('function confirmCounterSale');
+  assert.ok(i > 0, '找不到 confirmCounterSale');
+  /* 下一个顶层 function 声明（两个空格缩进）就是函数边界。 */
+  const rest = src.slice(i + 1);
+  const m = rest.match(/\n  function [A-Za-z_$]/);
+  const end = m ? i + 1 + m.index : src.length;
+  return src.slice(i, end);
+}
+
 test('D56: only actionable outcomes are queued', function () {
   const src = fs.readFileSync(path.join(root, 'src', 'wasteland-shop.js'), 'utf8');
-  const i = src.indexOf('function confirmCounterSale');
-  const body = src.slice(i, i + 9000);
+  const body = confirmCounterSaleBody(src);
   assert.ok(/rec\.outcome\s*===\s*'silent'\s*\|\|\s*rec\.outcome\s*===\s*'nothing'/.test(body),
     'the queueing branch must skip the two consequence-free outcomes explicitly');
   assert.ok(/fbQueue\.add\(feedback,\s*delay\)/.test(body),
@@ -434,14 +454,37 @@ test('D56: only actionable outcomes are queued', function () {
 
 test('D56: the source no longer queues a feedback unconditionally', function () {
   const src = fs.readFileSync(path.join(root, 'src', 'wasteland-shop.js'), 'utf8');
-  const i = src.indexOf('function confirmCounterSale');
-  const body = src.slice(i, i + 9000);
-  /* 找 fbQueue.add 那一段，它前面必须有一个 outcome 的判断。 */
+  const body = confirmCounterSaleBody(src);
+  /* 队列入口必须被**后果判定**把门。
+   *
+   * 【为什么不用「往前看 N 字」的窗口】
+   * 以前是 `body.slice(addAt - 1200, addAt)`。那是个魔法数字：
+   * 判定与入队之间隔了多少字，取决于中间有多少注释 ——
+   * D61 在中间加了一段说明「为什么分阵营也要扣」的注释，
+   * 间隔就涨到 1376，判定被挤出窗口，测试飘红。
+   *
+   * 但「入队之前 1200 字里有没有判定」本来就不是个稳的判据：
+   * 改个注释长度就飘，说明它测的是**排版**不是**逻辑**。
+   *
+   * 正确判据：**门必须在入队之前**，而且是**提前 return** 形式 ——
+   * 「不追责就直接跳过」这件事必须是显式的早退，
+   * 不能是「先入队再判断」。
+   * 所以这里直接找那个 early-return 判定，并断言它在 addAt 之前。 */
   const addAt = body.indexOf('fbQueue.add(feedback');
   assert.ok(addAt > 0, 'the delayed feedback must still be queued');
-  const before = body.slice(Math.max(0, addAt - 1200), addAt);
-  assert.ok(/silent|nothing/.test(before),
-    'the queueing must be gated on the consequence, not unconditional');
+
+  /* 找「不追责就跳过」的那道门：
+   *   if (rec.outcome === 'silent' || rec.outcome === 'nothing' ||
+   *       rec.outcome === 'forgive') return;
+   * 它必须**在入队之前** —— 否则就是「先入队再判断」，
+   * 那样不追责的后果照样会进队列、照样会被扣声望。 */
+  const gateRe = /rec\.outcome\s*===\s*'silent'[\s\S]{0,200}?return;/;
+  const gateMatch = gateRe.exec(body);
+  assert.ok(gateMatch,
+    'the queueing branch must skip the consequence-free outcomes explicitly');
+  assert.ok(gateMatch.index < addAt,
+    'the gate must come BEFORE the queueing — otherwise the feedback is queued ' +
+    'and only then filtered, which is the unconditional-queue bug all over again');
 });
 
 /* ═══════════════════════════════════════════════════════════

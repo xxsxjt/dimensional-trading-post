@@ -802,6 +802,11 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-receivable-row--poor { border-left-color: #ff9f5a; }
 .wl-receivable-row--bad { border-left-color: var(--wl-danger); }
 .wl-receivable-row--bad > small { color: #ff9fb0; }
+/* 缺陷 D61：这一行所属阵营的声望 —— D60 违约判据（「你在对方阵营里的名声」）。
+ * 正数 = 稳；负数 = 这笔尾款会烂账。 */
+.wl-receivable-rep { font-weight: 600; }
+.wl-receivable-rep--ok { color: var(--wl-good); }
+.wl-receivable-rep--bad { color: var(--wl-danger); }
 .wl-reference-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .wl-reference-table th { padding: 0 0 10px; color: var(--wl-muted); font-size: 11px; font-weight: 400; }
 .wl-reference-table td { padding: 10px 0; border-top: 1px solid var(--wl-rule); color: #c7d7e1; }

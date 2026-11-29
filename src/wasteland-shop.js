@@ -3666,6 +3666,32 @@
     return bonus;
   }
 
+  /* 缺陷 D61：取一个商旅**真实存在**的阵营键。
+   *
+   * 为什么要单独抽一个函数：
+   *   阵营名要写进 reputation.factions，写一个不存在的键等于
+   *   这笔账被静默丢掉 —— 那比不扣还糟：注释说扣了，代码没扣。
+   *
+   * 三级兜底：
+   *   1. 商旅自带的 faction（buildDailyTags 产出的就是规范名）；
+   *   2. 老档商旅没带 faction → 用 role 归一（factionOfRole）；
+   *   3. 还没归一出来 → 拿 factionOfRole 再兜一次，
+   *      它保证返回的一定是 FACTIONS 里的键（默认「中立」）。
+   */
+  function _npcFaction(npc) {
+    if (!npc) return null;
+    var faction = npc.faction;
+    var has = faction && state.reputation && state.reputation.factions &&
+      state.reputation.factions[faction] !== undefined;
+    if (!has && NPC.factionOfRole && npc.role) {
+      faction = NPC.factionOfRole(npc.role);
+    }
+    if (!faction || !NPC.FACTIONS || NPC.FACTIONS.indexOf(faction) === -1) {
+      faction = NPC.factionOfRole ? NPC.factionOfRole(npc.role) : null;
+    }
+    return faction || null;
+  }
+
   /* 缺陷 D60：分期付款的**风险**从哪来？
    *
    * 「分期付款」这个标签以前只带来一个好处：
@@ -4193,7 +4219,24 @@
 
       // 声望立刻扣：当场识破不需要等几天。
       // 这一笔**不进延迟队列** —— 队列是给「回头才传开的风声」用的。
-      if (state.reputation) NPC.applyEffect(state.reputation, { overall: -5 });
+      //
+      /* 缺陷 D61：这一笔必须**同时扣分阵营声望**。
+       *
+       * 以前这里只扣 overall（-5），分阵营一分不动 ——
+       * 于是 reputation.factions 变成一根只涨不跌的棘轮，
+       * D60 的「阵营声望为负 → 欠条烂账」分支永远走不到。
+       *
+       * 现在按后果查表扣**对方所属阵营**（face → -6）：
+       * 卖假货给一个拾荒者，丢的是拾荒者群体的脸，不是执法派的。 */
+      if (state.reputation) {
+        NPC.applyEffect(state.reputation, { overall: -5 });
+        var faceFaction = _npcFaction(npc);
+        var faceEffect = NPC.factionConsequence
+          ? NPC.factionConsequence('face', faceFaction) : null;
+        if (faceEffect && faceEffect.factions) {
+          NPC.applyEffect(state.reputation, faceEffect);
+        }
+      }
 
       npc.activated = true;
 
@@ -4250,13 +4293,14 @@
        * 风险越高，当场付清的比例越低、尾款越大。 */
       var risk = _receivableRisk(npc);
       /* 记下他的**阵营** —— 到期判定要查玩家在这个阵营的声望，
-       * 而声望是玩家看得见的东西（右侧声望板）。 */
-      var faction = npc.faction;
-      if ((!faction || !state.reputation || !state.reputation.factions ||
-           state.reputation.factions[faction] === undefined)
-          && NPC.factionOfRole && npc.role) {
-        faction = NPC.factionOfRole(npc.role);
-      }
+       * 而声望是玩家看得见的东西（右侧声望板）。
+       *
+       * 缺陷 D61：改用 _npcFaction 归一 —— 欠条记的阵营必须与
+       * 「假货后果扣哪个阵营」是**同一个键**。
+       * 两处各写一份归一逻辑，早晚会对不上：
+       * 欠条记了「执法派」、后果扣了「中立」，
+       * 那玩家在执法派名声坏了也照样收得回尾款。 */
+      var faction = _npcFaction(npc);
       state.receivables.push({
         id:      'rec_' + Date.now() + '_' + (state.receivables.length),
         npcId:   npc.id,
@@ -4360,11 +4404,31 @@
       if (rec.outcome === 'silent' || rec.outcome === 'nothing' ||
           rec.outcome === 'forgive') return;
       var delay = 1 + Math.floor(Math.random() * 3);
+      /* 缺陷 D61：延迟追责也要扣**分阵营**声望。
+       *
+       * repEffect 是这条反馈到期时要应用的声望影响。
+       * 以前它只有 `{overall: -5}` —— 分阵营一分不动，
+       * 于是 reputation.factions 成了只涨不跌的棘轮，
+       * D60 的「阵营声望为负 → 欠条烂账」永远走不到。
+       *
+       * 现在把「对方所属阵营」的那一笔也塞进 repEffect，
+       * 于是**到期结算时**（fbQueue.tick 之后 applyEffect）
+       * 两个阵营一起扣。
+       *
+       * 注意 repEffect 会被序列化进存档（fbPending 就是队列的底座），
+       * 所以这里的 factions 必须是**普通对象**、键名确定 ——
+       * 不能塞函数、不能塞 undefined。 */
       var feedback = {
         label:     npc.name + ' 发现商品有问题',
         desc:      '购买的【' + rec.item.name + '】被认定为假货（' + _outcomeLabel(rec.outcome) + '）。',
         repEffect: { overall: -5 }
       };
+      var fbFaction = _npcFaction(npc);
+      var fbEffect = NPC.factionConsequence
+        ? NPC.factionConsequence(rec.outcome, fbFaction) : null;
+      if (fbEffect && fbEffect.factions) {
+        feedback.repEffect.factions = fbEffect.factions;
+      }
       // 入队：fbPending 就是队列本身（createFeedbackQueue 以它为底座），
       // 所以这里写进去的东西会跟着存档走。
       //
@@ -5762,9 +5826,16 @@
     if (recvEl) {
       var receivables = Array.isArray(state.receivables) ? state.receivables : [];
       if (UI.renderReceivables) {
-        UI.renderReceivables(recvEl, receivables, {today: state.day});
+        UI.renderReceivables(recvEl, receivables, {
+          today: state.day,
+          /* 缺陷 D61：把声望板一起交给欠条板 ——
+           * 违约判据是「你在对方阵营里的名声」，
+           * 判据不跟判据的对象写在同一处，就不算判据。 */
+          reputation: state.reputation
+        });
       } else {
-        _renderReceivablesFallback(recvEl, receivables);
+        _renderReceivablesFallback(recvEl, receivables,
+          {today: state.day, reputation: state.reputation});
       }
     }
 
@@ -6426,7 +6497,8 @@
   }
 
   // ── 内嵌 fallback：欠条板（缺陷 D60）──────────────────────
-  function _renderReceivablesFallback(container, receivables) {
+  function _renderReceivablesFallback(container, receivables, opts) {
+    var o = opts || {};
     container.innerHTML = '';
     var title = document.createElement('p');
     title.style.cssText = 'font-weight:700;color:#79e7ee;margin:0 0 6px;font-size:12px;';
@@ -6440,6 +6512,9 @@
       container.appendChild(p0);
       return;
     }
+    /* 缺陷 D61：fallback 也要显示该阵营声望 ——
+     * 内嵌 fallback 是 UI 模块缺失时走的路，两条路显示的东西必须一样。 */
+    var factions = (o.reputation && o.reputation.factions) || {};
     list.forEach(function (rec) {
       if (!rec) return;
       var risk = rec.risk || 0;
@@ -6449,6 +6524,17 @@
       row.style.cssText = 'font-size:11px;color:#c7d7e1;margin-bottom:2px;';
       row.textContent = (rec.npcName || '商旅') + ' ¤' + rec.amount +
         ' · ' + level + (risk > 0 ? '，逾期赔 ' + risk + ' 声望' : '');
+      if (rec.faction) {
+        var fv = Number(factions[rec.faction]);
+        if (isFinite(fv)) {
+          var repLine = document.createElement('div');
+          repLine.style.cssText = 'font-size:11px;color:' +
+            (fv < 0 ? '#ff7e8e' : '#85edbc') + ';margin-bottom:2px;';
+          repLine.textContent = rec.faction + '声望 ' + (fv > 0 ? '+' + fv : String(fv)) +
+            (fv < 0 ? '（会烂账）' : '');
+          container.appendChild(repLine);
+        }
+      }
       container.appendChild(row);
     });
   }

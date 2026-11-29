@@ -901,6 +901,19 @@
       return;
     }
     var today = typeof o.today === 'number' ? o.today : null;
+    /* 缺陷 D61：玩家在**这个阵营**里的声望。
+     *
+     * D60 的违约判定是 `risk > 0 && factionRep < 0` ——
+     * 「你在对方阵营里的名声已经烂了」。
+     * 这个数是判据，却原本只在**另一个面板**（声望板）里显示。
+     * 于是玩家在欠条板前看到「风险很高，逾期赔 6 声望」，
+     * 却看不到自己在这个阵营的名声到底是正是负 ——
+     * 判据摆在别的面板上，就不算判据。
+     *
+     * 现在把它写在这一行上：**正数 = 稳，负数 = 会烂账**。
+     * 这样「要不要赊这笔账」在同一个视野里就能算完。
+     */
+    var factions = (o.reputation && o.reputation.factions) || {};
     list.forEach(function (rec) {
       if (!rec) return;
       var risk = rec.risk || 0;
@@ -920,6 +933,17 @@
       row.appendChild(el('small', {}, levelText +
         (risk > 0 ? '，逾期赔 ' + risk + ' 声望' : '') +
         (left ? ' · ' + left : '')));
+
+      /* 缺陷 D61：这一行所属阵营的声望 —— 违约判据就在这儿。 */
+      if (rec.faction) {
+        var fv = Number(factions[rec.faction]);
+        if (isFinite(fv)) {
+          row.appendChild(el('small', {class:
+            'wl-receivable-rep ' + (fv < 0 ? 'wl-receivable-rep--bad' : 'wl-receivable-rep--ok')},
+            rec.faction + '声望 ' + (fv > 0 ? '+' + fv : String(fv)) +
+            (fv < 0 ? '（会烂账）' : '')));
+        }
+      }
       container.appendChild(row);
     });
   }

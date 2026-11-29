@@ -37,10 +37,27 @@ const MUTATIONS = [
     if (rejected.length) {`
   },
   {
-    /* D55：翻脸了照样付钱 —— 「当场识破」只剩一句记事。 */
+    /* D55：翻脸了照样付钱 —— 「当场识破」只剩一句记事。
+     *
+     * 【锚点为什么改过】
+     * 原来锚的是 `if (state.reputation) NPC.applyEffect(state.reputation, { overall: -5 });`
+     * 这一行。D61 在它前面插了一段说明「为什么分阵营也要扣」的注释、
+     * 后面加了分阵营那一笔，于是这一行不再是原来那个形状 ——
+     * 锚点找不到，变异被 SKIP。
+     *
+     * 守门套件一旦 SKIP 就等于**静默失效**。
+     * 所以锚点必须跟着代码一起改：圈住**完整的判断块**，而不是其中一行。 */
     name: 'M2 当场翻脸照样付钱',
     file: SHOP,
-    from: `      if (state.reputation) NPC.applyEffect(state.reputation, { overall: -5 });`,
+    from: `      if (state.reputation) {
+        NPC.applyEffect(state.reputation, { overall: -5 });
+        var faceFaction = _npcFaction(npc);
+        var faceEffect = NPC.factionConsequence
+          ? NPC.factionConsequence('face', faceFaction) : null;
+        if (faceEffect && faceEffect.factions) {
+          NPC.applyEffect(state.reputation, faceEffect);
+        }
+      }`,
     to: `      /* mutated: no immediate penalty */`
   },
   {
@@ -97,7 +114,15 @@ const MUTATIONS = [
      * 拿它当变异是为了确认测试会红（因为翻脸的扣分变成 -0 而不是 -5）。 */
     name: 'M9 翻脸不扣声望也不进队列',
     file: SHOP,
-    from: `      if (state.reputation) NPC.applyEffect(state.reputation, { overall: -5 });`,
+    from: `      if (state.reputation) {
+        NPC.applyEffect(state.reputation, { overall: -5 });
+        var faceFaction = _npcFaction(npc);
+        var faceEffect = NPC.factionConsequence
+          ? NPC.factionConsequence('face', faceFaction) : null;
+        if (faceEffect && faceEffect.factions) {
+          NPC.applyEffect(state.reputation, faceEffect);
+        }
+      }`,
     to: `      /* mutated: no penalty at all */`
   }
 ];

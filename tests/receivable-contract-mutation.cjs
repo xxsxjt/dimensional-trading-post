@@ -99,13 +99,31 @@ const MUTATIONS = [
     to: ``
   },
   {
-    /* D60：商店不渲染欠条板 —— 板子存在但没人填。 */
+    /* D60：商店不渲染欠条板 —— 板子存在但没人填。
+     *
+     * 【锚点为什么改过】
+     * 原来的锚点只圈了 `if (UI.renderReceivables) {` 那一行，
+     * 后面那个 `UI.renderReceivables(recvEl, receivables, {today: state.day});`
+     * 会在**下一行**继续匹配 —— 于是 D61 往这个调用里加了一行
+     * `reputation: state.reputation` 之后，
+     * 锚点就再也对不上了，变异被 SKIP。
+     * 守门套件一旦开始 SKIP，就等于**静默失效** ——
+     * 所以锚点必须圈住**完整的一段**，改一处就跟着变。 */
     name: 'M10 商店不渲染欠条板',
     file: SHOP,
     from: `      if (UI.renderReceivables) {
-        UI.renderReceivables(recvEl, receivables, {today: state.day});`,
+        UI.renderReceivables(recvEl, receivables, {
+          today: state.day,
+          /* 缺陷 D61：把声望板一起交给欠条板 ——
+           * 违约判据是「你在对方阵营里的名声」，
+           * 判据不跟判据的对象写在同一处，就不算判据。 */
+          reputation: state.reputation
+        });`,
     to: `      if (false) {
-        UI.renderReceivables(recvEl, receivables, {today: state.day});`
+        UI.renderReceivables(recvEl, receivables, {
+          today: state.day,
+          reputation: state.reputation
+        });`
   },
   {
     /* D60：欠条板不显示风险等级 —— 玩家判不了稳不稳。 */

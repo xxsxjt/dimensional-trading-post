@@ -668,6 +668,88 @@
     }
   }
 
+  /* ── 5b. 缺陷 D61：假货后果要落到**分阵营**声望上 ──────────────────
+   *
+   * 以前 `reputation.factions` 是一根**只涨不跌**的棘轮：
+   * 全仓唯一写它的地方是「成交」处的 `+2`，
+   * 而所有负面后果（当场翻脸 -5、延迟追责 -5、欠租 -10）
+   * 只扣 `overall`，一分都不扣分阵营。
+   *
+   * 后果是什么？分阵营声望变成了**只能好看、不能难看**的装饰：
+   * 它永远 ≥ 0，永远显示成一个正数或者 0。
+   *
+   * 而 D60 的欠条违约判定恰好写的是
+   *     `willDefault = risk > 0 && factionRep < 0`
+   * —— 「你在对方阵营里的名声已经烂了」。
+   * `factionRep < 0` 在自然玩法里**永远不成立**，
+   * 于是整个违约分支是**死代码**：
+   * 分期付款的「逾期赔 N 点声望」写得清清楚楚，
+   * 实际上一分都不会赔。
+   *
+   * 这是一个**循环依赖**：违约要靠声望为负，声望为负要靠违约才能产生。
+   *
+   * 修法：把假货的负面后果接到**对方的阵营**上。
+   * 语义上本来就该这样 —— 卖假货给一个拾荒者，
+   * 丢的是**拾荒者群体**的脸，不是执法派的。
+   *
+   * 后果分级（对应 resolveOutcome 的六种后果）：
+   *   face   （当场翻脸）→ 对方阵营 -6：他当场就翻脸了
+   *   report （举报执法队）→ 对方阵营 -8 + 执法派 -8：
+   *                       事情捅到官方，官方也看你不顺眼
+   *   spread （放出风声）→ 对方阵营 -5：消息在圈子里传开了
+   *   note   （记在心里）→ 对方阵营 -3：他记着你，但没说出去
+   *   silent / nothing / forgive → **不扣**：没人追责，凭什么扣
+   *
+   * 【PRNG 契约】这张表是**纯查表**，不抽随机数。
+   *
+   * 为什么要单独放一张表，而不是在 shop.js 里 if-else：
+   *   · 后果语义属于「买家怎么反应」，归 NPC 层；
+   *   · shop.js 只负责把结果写进声望，避免两处各写一份规则；
+   *   · 静态审计能直接对着这张表核对「每种会追责的后果都有分阵营后果」。
+   */
+  var FACTION_CONSEQUENCE = {
+    face:   {self: -6, other: 0},
+    report: {self: -8, other: -8},
+    spread: {self: -5, other: 0},
+    note:   {self: -3, other: 0}
+  };
+  /* 「举报了执法队」专门针对的阵营。 */
+  var LAW_ENFORCEMENT_FACTION = '执法派';
+
+  /* 缺陷 D61：算出一次假货后果对应的**分阵营**声望影响。
+   *
+   * 返回 {factions: {阵营: delta}} 或 null（不该扣）。
+   *   factions.self  = 对方（买家）所属阵营
+   *   factions.other = 第三方阵营（目前只有「举报」会牵连执法派）
+   *
+   * 三个必须守住的性质：
+   *   1. **只有会追责的后果才扣**（silent / nothing / forgive 返回 null）；
+   *   2. **每个 delta 都必须是负数** —— 这是「棘轮」被拆掉的关键：
+   *      只要有一处能扣，这条曲线就不是单调的；
+   *   3. **阵营名必须真实存在** —— 写不存在的键等于这笔账被静默丢掉，
+   *      那比不扣还糟：注释说扣了，代码没扣。
+   */
+  function factionConsequence(outcome, faction) {
+    var rule = FACTION_CONSEQUENCE[outcome];
+    if (!rule) return null;                       // 不追责 = 不扣
+    if (!faction || FACTIONS.indexOf(faction) === -1) return null;
+
+    var effect = {};
+    if (rule.self) {
+      effect[faction] = (effect[faction] || 0) + rule.self;
+    }
+    /* 举报会牵连执法派 —— 但同一个阵营不能被扣两次。 */
+    if (rule.other && rule.other !== faction &&
+        FACTIONS.indexOf(LAW_ENFORCEMENT_FACTION) !== -1) {
+      effect[LAW_ENFORCEMENT_FACTION] =
+        (effect[LAW_ENFORCEMENT_FACTION] || 0) + rule.other;
+    }
+    /* 一个键都没有 = 这笔后果不影响任何阵营。 */
+    var keys = Object.keys(effect);
+    if (!keys.length) return null;
+    return {factions: effect};
+  }
+
   // ── 6. createFeedbackQueue() ─────────────────────────────────────────────
   // 延迟反馈队列：add(entry, delay) / tick() → fired[]
   //
@@ -747,6 +829,12 @@
     FACTIONS:FACTIONS,
     FACTION_ROLES:FACTION_ROLES,
     factionOfRole:factionOfRole,
+    /* 缺陷 D61：假货后果 → 分阵营声望影响的查表与计算。
+     * 必须导出：静态审计要核对「每种会追责的后果都有分阵营后果」，
+     * 而这条不变量没法只看 shop.js 推出来 —— 规则就长在 NPC 层。 */
+    FACTION_CONSEQUENCE:FACTION_CONSEQUENCE,
+    factionConsequence:factionConsequence,
+    LAW_ENFORCEMENT_FACTION:LAW_ENFORCEMENT_FACTION,
     createFeedbackQueue:createFeedbackQueue,
     VERSION:'1'
   };
