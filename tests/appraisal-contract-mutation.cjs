@@ -90,10 +90,15 @@ const MUTATIONS = [
     /* D47：binding 闸门失效 —— 瞎猜也拿去压价。 */
     name: 'M7 估值不再问结论算不算数（瞎猜也压价 65%）',
     file: SHOP,
-    from: `      var verdict = (item.appraised && item.appraisal && _appraisalBinding(item))
-        ? item.appraisal.verdict : null;`,
-    to: `      var verdict = (item.appraised && item.appraisal)
-        ? item.appraisal.verdict : null;`
+    from: `  function _playerVerdict(item) {
+    if (!item || !item.appraised || !item.appraisal) return null;
+    if (!_appraisalBinding(item)) return null;
+    return item.appraisal.verdict || null;
+  }`,
+    to: `  function _playerVerdict(item) {
+    if (!item || !item.appraised || !item.appraisal) return null;
+    return item.appraisal.verdict || null;
+  }`
   },
   {
     /* D48：APPRAISE_COST 又变回只声明不用的死常量。 */

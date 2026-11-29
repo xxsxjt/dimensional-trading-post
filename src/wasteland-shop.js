@@ -401,20 +401,32 @@
    *   余额 -¤500，但仓里有 600 的货 → 他随时能卖掉还清，这是周转问题；
    *   余额 -¤500，仓里只有 1 只水杯（市价 ¤3）→ 这才是真的没救了。
    *
-   * 以前没有这个口径，于是「欠债」和「破产」被混成一件事。 */
+   * 以前没有这个口径，于是「欠债」和「破产」被混成一件事。
+   *
+   * 缺陷 D54：这个口径以前用 Core.computePrice，两头都算错：
+   *   · 未鉴定的仿品 → 报 0.35 × 真货价。
+   *     但它能摆上台（柜台按「未证实的真货」估值），能卖到全额。
+   *   · 已鉴出是仿品（算数）的货 → 报 0.35 × 真货价。
+   *     但它**根本摆不上柜台**（handleCounterDrop 会拦），一分钱变不出来。
+   *
+   * 而这个数字决定玩家生死：coverable = liquid >= owed，
+   * 判错就是判错「他还撑得住」还是「他没救了」。
+   * 现在按「真能变现」算（见 _realizableValue）：
+   *   算数且鉴出是假 → 0（卖不掉）
+   *   其余 → 真货口径价（真货 / 未鉴定的仿品 / 不算数的猜测） */
   function _liquidValue() {
     var total = 0;
     var grid = state.grid && state.grid.items ? state.grid.items : {};
     Object.keys(grid).forEach(function (id) {
       var entry = grid[id];
       if (!entry || !entry.item) return;
-      total += Core.computePrice(state.market, entry.item);
+      total += _realizableValue(entry.item);
     });
     /* 柜台上的货也算 —— 它们同样是能卖的资产，
      * 只是还摆在台面上没收钱。 */
     var held = state._counterItems || {};
     Object.keys(held).forEach(function (id) {
-      if (held[id]) total += Core.computePrice(state.market, held[id]);
+      if (held[id]) total += _realizableValue(held[id]);
     });
     return total;
   }
@@ -3013,6 +3025,127 @@
     return Core.computePrice(state.market, twin);
   }
 
+  /* 缺陷 D52：一件货在柜台上的**折价系数**。
+   *
+   * 以前这个系数是 evaluateCounterOffer 里的一个**全局变量**
+   * fakePenalty：
+   *
+   *   var fakePenalty = 1.0;
+   *   wantedItems.forEach(function (item) {
+   *     ...
+   *     if (item.genuine === false && verdict === 'fake') {
+   *       fakePenalty = Math.min(fakePenalty, 0.35);
+   *     } else if (verdict === 'uncertain') {
+   *       fakePenalty = Math.min(fakePenalty, 0.75);
+   *     }
+   *   });
+   *   cs.offer = round(totalValue * multiplier);   // multiplier 里含 fakePenalty
+   *
+   * 而 totalValue 是**所有件的总和**。于是 fakePenalty 实际上是
+   * 「整笔交易一个系数」：
+   *
+   *   3 件真货 + 1 件仿品 → totalValue = 4 件的真货价
+   *                        → 整笔乘 0.35 → 3 件真货也只拿到三成
+   *
+   * 实测：铁锭1kg 单价 ¤20。
+   *   3 件真货            出价 ¤81   （60 × 1.0）
+   *   3 真 + 1 件仿品     出价 ¤38   （80 × 0.35）← 真货被连坐
+   *   3 真 + 2 件仿品     出价 ¤43   （100 × 0.35）← 真货全被打折
+   *
+   * 这是**双重惩罚**：
+   *   · 玩家卖 3 件真货，被迫搭上 1 件仿品，真货白掉 65%；
+   *   · 而且他拿到的是「整笔 0.35」，连那件仿品自己都不值 0.35 真货价。
+   *
+   * 更要命的是它让**「先查再卖」变成陷阱**：
+   *   玩家鉴出一件仿品 → 整笔交易被压到 0.35 → 他宁愿**不查**，
+   *   因为不查的话 fakePenalty 根本不生效（按未证实的真货估值）。
+   *   于是鉴定这个核心动作被设计成了**不该做的事** ——
+   *   和 D41 建立的「查清楚才知道真相、然后按真相定价」正好相反。
+   *
+   * 修法：折价必须**按件**算。
+   *   每件货有自己的系数（真货 1.0 / 仿品 0.35 / 看不准 0.75），
+   *   乘进**这一件**的估值里，再累加。
+   *   一件仿品只压自己那件，真货一分不少。
+   *
+   * 语义也顺过来：
+   *   · 「鉴出是假」→ 这件只值三成（对方只肯给仿品价）；
+   *   · 「看不准」  → 这件打个折（对方也不确定，只肯给七成五）；
+   *   · 没鉴过      → 按未证实的真货算，一分不少。
+   *
+   * 注意这里用 `verdict === 'fake'` 判断，而不是 `item.genuine === false`：
+   * 仿品只有在**玩家自己查出**的时候才该被打折。
+   * 没查出来的仿品按真货价估值（那是「未证实的真货」的风险，
+   * 风险由买家的识破概率承担，见 fakeFeedback 那一段）。 */
+  var FAKE_PENALTY_FAKE = 0.35;   // 鉴出是假：对方只肯给仿品价
+  var FAKE_PENALTY_UNSURE = 0.75; // 看不准：对方也不确定，只肯给七成五
+
+  /* 玩家**自己知道的**真伪结论。算数才算数（binding）。 */
+  function _playerVerdict(item) {
+    if (!item || !item.appraised || !item.appraisal) return null;
+    if (!_appraisalBinding(item)) return null;
+    return item.appraisal.verdict || null;
+  }
+
+  /* 一件货在柜台上的折价系数（缺陷 D52）。 */
+  function _counterItemPenalty(item) {
+    var verdict = _playerVerdict(item);
+    if (verdict === 'fake') return FAKE_PENALTY_FAKE;
+    if (verdict === 'uncertain') return FAKE_PENALTY_UNSURE;
+    return 1.0;
+  }
+
+  /* 缺陷 D53：他不肯收的货（excludeCategories）也必须按真货口径入账。
+   *
+   * 以前这一段写的是：
+   *   totalValue += Core.computePrice(state.market, item) * 0.2;
+   *
+   * 而 computePrice 对仿品只给 0.35 倍。于是「他不收的货」这条分支
+   * 成了整个游戏里**唯一还在泄底**的地方：
+   *   真货 ¤5   仿品 ¤2
+   * 玩家没查过任何东西，光看对方的开价就知道这件是仿品。
+   *
+   * D41 已经把货架标价、柜台出价、详情面板均价、参考估价表
+   * 全部改成真货口径，唯独漏了这一条 —— 于是 D41 的封堵是漏的。
+   *
+   * 修法：先按真货口径估值，再乘「他只肯给两成」那个折价。
+   * 这样两成是**他不肯收**的代价，不是**这是仿品**的代价，
+   * 两件事各归各，玩家也从数字里读不出真伪。 */
+  function _excludedItemPrice(item) {
+    return _genuineScalePrice(item) * 0.2;
+  }
+
+  /* 缺陷 D54：一件货**实际能变现**多少钱。
+   *
+   * 这个口径回答的是：「玩家把这件货卖掉，真能拿到手多少钱？」
+   * 以前 _liquidValue 直接用 Core.computePrice，结果两头都错：
+   *
+   *   · 未鉴定的仿品 → 报 0.35 × 真货价。
+   *     但它能摆上台（柜台按「未证实的真货」估值），能卖到全额 ——
+   *     报少了 65%，玩家的资产被低估。
+   *   · 已鉴出是仿品（算数）的货 → 报 0.35 × 真货价。
+   *     但它**根本摆不上柜台**（handleCounterDrop 会拦），
+   *     一分钱都变不出来 —— 报多了 35%。
+   *
+   * 而这个数字决定两件事：
+   *   1. 欠债判定：coverable = liquid >= owed。
+   *      判错就是判错玩家生死 —— 明明还有一堆货能卖，却因为
+   *      「这些货按 0.35 算」而被判定还不上债，进了收场倒计时。
+   *   2. 收场文案：「仓库里还剩 N 件货，合计只值 ¤W」——
+   *      报的是玩家**根本变不出来**的钱。
+   *
+   * 修法：按「真能变现」算：
+   *   · 算数且鉴出是仿品 → 0（摆不上柜台，卖不掉）
+   *   · 其余一切（真货 / 未鉴定的仿品 / 不算数的猜测）→ 真货口径价
+   *
+   * 这跟柜台的估值口径**同源**（都用 _playerVerdict + _genuineScalePrice），
+   * 所以「界面上说仓库值多少」和「真卖出去能拿多少」不会打架。 */
+  function _realizableValue(item) {
+    if (!item) return 0;
+    var verdict = _playerVerdict(item);
+    if (verdict === 'fake') return 0;
+    return _genuineScalePrice(item);
+  }
+
   function _addDailyMarketEvents() {
     state.todayEvents = (state.todayEvents || []).filter(function (event) {
       return event.type !== 'welcome' && event.type !== 'npc_visit';
@@ -3311,7 +3444,40 @@
      * 所以按真货报价；等玩家鉴出是假货，它就再也上不了柜台
      * （handleCounterDrop 会拦），玩家也就不会白赔 5 点声望。
      */
-    var fakePenalty = 1.0;
+    /* 缺陷 D52：折价必须**按件**算，不能是整笔交易一个系数。
+     *
+     * 以前这里是：
+     *   var fakePenalty = 1.0;               ← 全局一个系数
+     *   wantedItems.forEach(function (item) {
+     *     ...
+     *     if (item.genuine === false && verdict === 'fake') {
+     *       fakePenalty = Math.min(fakePenalty, 0.35);
+     *     } else if (verdict === 'uncertain') {
+     *       fakePenalty = Math.min(fakePenalty, 0.75);
+     *     }
+     *   });
+     *   cs.offer = round(totalValue * multiplier);   // multiplier 里含 fakePenalty
+     *
+     * 而 totalValue 是所有件的总和 —— 于是 fakePenalty 变成
+     * 「整笔交易一个系数」，一件仿品把**所有真货**连坐压到三成。
+     *
+     * 实测（铁锭1kg 单价 ¤20）：
+     *   3 件真货         出价 ¤81   （60 × 1.0）
+     *   3 真 + 1 件仿品  出价 ¤38   （80 × 0.35）← 真货白掉 65%
+     *   3 真 + 2 件仿品  出价 ¤43   （100 × 0.35）
+     *
+     * 后果不只是少赚：
+     *   玩家鉴出一件仿品 → 整笔被压到 0.35 → 他**宁愿不查** ——
+     *   因为不查的话 fakePenalty 根本不生效。
+     *   鉴定这个核心动作被设计成了不该做的事，
+     *   和 D41 建立的「查清楚才知道真相、然后按真相定价」正好相反。
+     *
+     * 现在折价**乘进这一件**的估值里：
+     *   鉴出是假 → 这件只值三成（对方只肯给仿品价）
+     *   看不准   → 这件打七五折（对方也不确定）
+     *   没鉴过   → 一分不少（按未证实的真货算）
+     *
+     * 一件仿品只压自己那件，真货一分不少。 */
     wantedItems.forEach(function (item) {
       /* 缺陷 D41：柜台估值必须跟着**玩家知道的**走。
        *
@@ -3320,43 +3486,40 @@
        * 玩家不用鉴定，看一眼对方的开价就知道自己手上这件是假的。
        * （这不是「玩家鉴定了才知道」，这是「对方出价替玩家鉴定了」。）
        *
-       * 现在估值只按**真货市价**算，仿品的折扣单独走 fakePenalty，
-       * 而 fakePenalty 只在**玩家自己鉴出是假**时才生效：
-       *   没鉴过 → fakePenalty = 1.0（按真货市价估值）
-       *   鉴出是假 → fakePenalty = 0.35（对方只肯给仿品价）
-       *   看不准   → fakePenalty = 0.75（打个折）
+       * 现在估值只按**真货市价**算，仿品的折扣单独走按件系数，
+       * 而折扣只在**玩家自己鉴出是假**时才生效：
+       *   没鉴过 → 系数 1.0（按真货市价估值）
+       *   鉴出是假 → 系数 0.35（对方只肯给仿品价）
+       *   看不准   → 系数 0.75（打个折）
        *
        * 结论写在 item.appraisal 里，是玩家亲手查出来的，
        * 所以「先查再卖」这个动作才有意义：
        * 查出来是假的，摆上柜台就只值三成，不查反而卖得更贵 ——
-       * 代价是玩家赌错了要赔 5 点声望（fakeFeedback 那一段）。
-       */
-      var truthPrice = Core.computePrice(state.market, item);
-      /* 仿品按真货市价入账 —— 否则 computePrice 的 0.35 倍
-       * 会在出价上直接标出「这件是假的」。 */
-      if (item.genuine === false) {
-        truthPrice = _genuineScalePrice(item);
-      }
-      totalValue += truthPrice;
-
+       * 代价是玩家赌错了要赔 5 点声望（fakeFeedback 那一段）。 */
       /* 缺陷 D47 / D49：只有**算数**的结论才影响卖价。
        * 眼力不足时那一眼是瞎猜，拿它压价 25%/65% 是拿噪声当依据 ——
        * 于是「眼力差的人卖货天生少赚」，而他根本没法通过练习改善，
        * 因为练习正是鉴定技能唯一的来源。 */
-      var verdict = (item.appraised && item.appraisal && _appraisalBinding(item))
-        ? item.appraisal.verdict : null;
-      if (item.genuine === false && verdict === 'fake') {
-        fakePenalty = Math.min(fakePenalty, 0.35);
-      } else if (verdict === 'uncertain') {
-        fakePenalty = Math.min(fakePenalty, 0.75);
-      }    });
+      var truthPrice = _genuineScalePrice(item);
+      /* 仿品按真货市价入账 —— 否则 computePrice 的 0.35 倍
+       * 会在出价上直接标出「这件是假的」。 */
+      totalValue += truthPrice * _counterItemPenalty(item);
+    });
 
     // 他不收的货：只肯按两成价格清走（几乎是贱卖），
     // 而且不计入 wants 匹配。这样「工地采购不收药品」才有实际后果，
     // 而不是配置里写一句就算数。
+    /* 缺陷 D53：这一段以前用 Core.computePrice —— 那是**仿品口径**，
+     * 于是「他不收的货」成了整个游戏里唯一还在泄底的地方：
+     *   真货 ¤5   仿品 ¤2
+     * 玩家没查过任何东西，光看对方的开价就知道这件是仿品。
+     * D41 把货架标价、柜台出价、详情面板均价、参考估价表都改成了
+     * 真货口径，唯独漏了这一条 —— 封堵是漏的。
+     * 现在按真货口径再乘两成：两成是「他不肯收」的代价，
+     * 不是「这是仿品」的代价。 */
     if (excludedItems.length) {
       excludedItems.forEach(function (item) {
-        totalValue += Core.computePrice(state.market, item) * 0.2;
+        totalValue += _excludedItemPrice(item);
       });
       cs.excludedCount = excludedItems.length;
     } else {
@@ -3373,9 +3536,14 @@
     }
 
     // 最终出价 = totalValue × premium × attitude × wantBonus × bulkBonus
-    //            × fakePenalty × agedBonus × 议价技能
+    //            × agedBonus × 议价技能
+    //
+    /* 缺陷 D52：这里原来还有一项 fakePenalty（假货折价）。
+     * 它被拿掉了 —— 假货折价现在**按件**乘进 totalValue 里，
+     * 不再是整笔交易一个系数。
+     * 一件仿品只压它自己那件，不会把同柜的真货连坐打折。 */
     var multiplier = npc.premium * cs.attitude * wantBonus * bulkBonus *
-                     fakePenalty * agedBonus * negotiateBonus;
+                     agedBonus * negotiateBonus;
     cs.offer = Math.max(1, Math.min(
       npc.budget,
       Math.round(totalValue * multiplier)

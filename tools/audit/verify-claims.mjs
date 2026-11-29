@@ -265,6 +265,7 @@ const TEST_SUITES = [
   ['auction-clue-contract', 'tests/auction-clue-contract.cjs'],
   ['appraisal-contract', 'tests/appraisal-contract.cjs'],
   ['valuation-contract', 'tests/valuation-contract.cjs'],
+  ['valuation-fairness-contract', 'tests/valuation-fairness-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -2186,7 +2187,7 @@ ok('D41 必须有「按真货口径」的估值函数',
   /function\s+_genuineScalePrice/.test(shopSrc41),
   '假货的 0.35 倍折扣一旦显示出来，价格本身就是鉴定结论');
 ok('D41 柜台估值必须走真货口径',
-  /if\s*\(item\.genuine\s*===\s*false\)\s*\{\s*truthPrice\s*=\s*_genuineScalePrice/.test(shopSrc41),
+  /var\s+truthPrice\s*=\s*_genuineScalePrice\s*\(/.test(shopSrc41),
   '出价本身替玩家鉴定了真假 —— 玩家不用查');
 ok('D41 详情面板市场均价必须走真货口径',
   /var mkt\s*=\s*entry\.item\.genuine\s*===\s*false/.test(shopSrc41) &&
@@ -2594,6 +2595,109 @@ ok('D50-D51 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /valuation-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════════
+ * D52 / D53 / D54：估值公平性
+ *
+ * D52：柜台的假货折价曾经是**整笔交易一个系数**，
+ *       一件仿品把同柜的真货连坐压到三成。
+ * D53：「他不收的货」那条分支还在用仿品口径计价 —— 泄底。
+ * D54：可变现资产的口径两头都错，而它决定玩家生死。
+ * ═══════════════════════════════════════════════════════════════ */
+const shopSrc52 = stripComments(src('src/wasteland-shop.js'));
+
+/* ── D52：折价必须按件 ─────────────────────────────────────── */
+ok('D52 折价必须按件算（每件一个系数）',
+  /function\s+_counterItemPenalty/.test(shopSrc52) &&
+  /_counterItemPenalty\(item\)/.test(shopSrc52),
+  '整笔一个系数 = 一件仿品连坐全部真货');
+ok('D52 折价系数必须乘进这一件的估值里',
+  /totalValue\s*\+=\s*truthPrice\s*\*\s*_counterItemPenalty/.test(shopSrc52),
+  '折价不按件乘进去 = 还是整笔打折');
+ok('D52 出价公式里不许再有全局假货折价',
+  !/fakePenalty/.test(shopSrc52),
+  '全局折价还在 = 真货被连坐');
+ok('D52「鉴出是假」的折价必须是 0.35',
+  /FAKE_PENALTY_FAKE\s*=\s*0\.35/.test(shopSrc52),
+  '改这个数就是改整个经济的仿品定价');
+ok('D52「看不准」的折价必须是 0.75',
+  /FAKE_PENALTY_UNSURE\s*=\s*0\.75/.test(shopSrc52),
+  '半信半疑的结论和满信的结论不能一个价');
+ok('D52 不算数的结论不许压价',
+  /function\s+_playerVerdict[\s\S]{0,300}?_appraisalBinding\(item\)\)\s*return\s+null/.test(shopSrc52),
+  '拿瞎猜当依据 = 眼力差的人天生少赚，而练习正是眼力的唯一来源');
+ok('D52 折价只认玩家自己的结论',
+  /verdict\s*===\s*'fake'/.test(shopSrc52) &&
+  !/item\.genuine\s*===\s*false\s*&&\s*verdict\s*===\s*'fake'/.test(shopSrc52),
+  '折价必须建立在玩家知道的结论上，不是事实上的真伪');
+
+/* ── D53：不收的货不许泄底 ─────────────────────────────────── */
+ok('D53「他不收的货」必须走真货口径',
+  /function\s+_excludedItemPrice/.test(shopSrc52) &&
+  /totalValue\s*\+=\s*_excludedItemPrice\(item\)/.test(shopSrc52),
+  '用仿品口径 = 玩家光看开价就知道真假');
+ok('D53「他不收的货」不许直接对 item 定价',
+  !/excludedItems[\s\S]{0,400}Core\.computePrice\s*\(\s*state\.market\s*,\s*item/.test(shopSrc52),
+  '绕过真货口径 = 这一条分支单独泄底');
+ok('D53 真货口径必须保住品牌溢价',
+  (() => {
+    const h = shopSrc52.slice(shopSrc52.indexOf('function _genuineScalePrice'));
+    const chunk = h.slice(0, h.indexOf('\n  }'));
+    return /brand:\s*item\.brand/.test(chunk);
+  })(),
+  '品牌溢价一丢 = 品牌货在所有估值口径上都掉价');
+
+/* ── D54：可变现资产的口径 ─────────────────────────────────── */
+ok('D54 可变现资产必须走「真能变现」的口径',
+  /function\s+_realizableValue/.test(shopSrc52) &&
+  /function\s+_liquidValue[\s\S]{0,800}?_realizableValue/.test(shopSrc52),
+  '口径错 = 判错玩家生死');
+ok('D54 卖不掉的货必须归零',
+  /function\s+_realizableValue[\s\S]{0,400}?verdict\s*===\s*'fake'\)\s*return\s+0/.test(shopSrc52),
+  '已鉴出的仿品摆不上柜台，一分钱变不出来');
+ok('D54 未鉴定的仿品不能被低估',
+  /function\s+_realizableValue[\s\S]{0,400}?return\s+_genuineScalePrice\(item\)/.test(shopSrc52),
+  '未鉴定的仿品能上台卖到全额，报少了 65%');
+ok('D54 欠债判定必须用可变现资产',
+  /var\s+coverable\s*=\s*owed\s*>\s*0\s*&&\s*liquid\s*>=\s*owed/.test(shopSrc52),
+  '不看资产 = 「周转不灵」又和「破产」混成一件事');
+ok('D54 柜台上的货也必须计入可变现资产',
+  /function\s+_liquidValue[\s\S]{0,800}?_counterItems[\s\S]{0,200}?_realizableValue/.test(shopSrc52),
+  '台面上的货同样是能卖的资产');
+
+/* ── D52 / D53 / D54：变异套件必须真的在守门 ─────────────── */
+const fairnessMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/valuation-fairness-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const fairnessMutOut = (fairnessMut.stdout || '') + (fairnessMut.stderr || '');
+const fMutTotal = (fairnessMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const fMutCaught = Number(fMutTotal[1] || 0);
+const fMutAll = Number(fMutTotal[2] || 0);
+const fMutMissed = (fairnessMutOut.match(/^MISSED/gm) || []).length;
+const fMutSkipped = (fairnessMutOut.match(/^SKIP/gm) || []).length;
+ok('D52-D54 变异套件全部变异都被抓住',
+  fairnessMut.status === 0 && fMutAll > 0 &&
+  fMutCaught === fMutAll && fMutMissed === 0 && fMutSkipped === 0,
+  '抓住 ' + fMutCaught + '/' + fMutAll + ' 漏网 ' + fMutMissed + ' 跳过 ' + fMutSkipped +
+  ' 退出码 ' + fairnessMut.status);
+
+/* ── D52 / D53 / D54 测试文件必须存在并登记 ───────────────── */
+ok('D52-D54 估值公平性契约回归文件存在',
+  existsSync(resolve(root, 'tests/valuation-fairness-contract.cjs')));
+ok('D52-D54 估值公平性变异测试文件存在',
+  existsSync(resolve(root, 'tests/valuation-fairness-mutation.cjs')));
+ok('D52-D54 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:fairness'] && pkg.scripts['test:fairness:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D52-D54 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /valuation-fairness-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
