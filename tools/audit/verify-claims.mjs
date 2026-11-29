@@ -268,6 +268,7 @@ const TEST_SUITES = [
   ['valuation-fairness-contract', 'tests/valuation-fairness-contract.cjs'],
   ['counter-consequence-contract', 'tests/counter-consequence-contract.cjs'],
   ['intel-contract', 'tests/intel-contract.cjs'],
+  ['npc-tag-contract', 'tests/npc-tag-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -1040,10 +1041,16 @@ ok('D6 孤儿产物捞回回归文件存在',
  * _lockWorld() 还写在函数第一行，于是失败的派遣也会把当天锁死。
  *
  * 这里做源码级断言，把这几条钉住。 */
-const shopSrc = src('src/wasteland-shop.js');
+const shopSrc = stripComments(src('src/wasteland-shop.js'));
 const dispatchIdx = shopSrc.indexOf('function sendDispatch');
 ok('D7 sendDispatch 存在', dispatchIdx >= 0, '派遣入口函数必须能找到');
 if (dispatchIdx >= 0) {
+  /* 剥注释再切窗口 ——
+   * 源码里的说明文字会随每次改动变长，
+   * 用裸源码 + 固定窗口切片的话，
+   * 注释一多就把真代码挤到窗口外面去，断言会报一个假红。
+   * （D58 那一轮加了一大段说明，就撞上了这个。）
+   * 剥掉注释之后，窗口里装的全是真代码，位置比较才有意义。 */
   const fn = shopSrc.slice(dispatchIdx, dispatchIdx + 2600);
   ok('D7 sendDispatch 必须接收玩家选中的商旅 id',
     /function\s+sendDispatch\s*\(\s*destination\s*,\s*npcId\s*\)/.test(fn),
@@ -1076,17 +1083,32 @@ ok('D7 派遣目标选择回归文件存在',
  * 于是 dispatched 从来没被这两处读过 ——
  * 人在路上，玩家照样能把他请上柜台把他今天的货买空。
  */
-const uiSrc = src('src/wasteland-ui.js');
+const uiSrc = stripComments(src('src/wasteland-ui.js'));
 const uiQueueIdx = uiSrc.indexOf('function renderNpcQueue');
 ok('D8 renderNpcQueue 存在', uiQueueIdx >= 0, '商旅队列渲染函数必须能找到');
 if (uiQueueIdx >= 0) {
+  /* 剥注释再切窗口 —— 同 D7 的理由：
+   * 说明文字会随改动变长，裸源码 + 固定窗口会把真代码挤出窗口。 */
   const qfn = uiSrc.slice(uiQueueIdx, uiQueueIdx + 3200);
   ok('D8 UI 必须读 npc.dispatched',
     /npc\.dispatched/.test(qfn),
     '队列渲染只看 activated 的话，出远门的人照样挂着「接待」按钮');
   ok('D8 出远门的人不得出现「接待」按钮',
-    /away\s*\|\|\s*current\s*\|\|\s*done/.test(qfn) ||
-      /done\s*\|\|\s*current\s*\|\|\s*away/.test(qfn),
+    /* 三种状态（done / current / away）必须**全都**算进这个判断 ——
+     * 少算一个，出远门的人就照样挂着「接待」按钮。
+     *
+     * 判据不能写死顺序：条件写成 `done || current || away` 还是
+     * `away || current || done` 都是对的，
+     * 写成别的一种排列也可能是对的（只要三个都在）。
+     * 所以这里查的是「三个名字都在这段里」，
+     * 而不是「某两种排列之一」——
+     * 后者会在有人调整条件顺序时报一个假红。 */
+    (() => {
+      const m = qfn.match(/if\s*\(\s*([^)]*?(?:done|current|away)[^)]*?)\)\s*card\.appendChild/);
+      if (!m) return false;
+      const cond = m[1];
+      return /done/.test(cond) && /current/.test(cond) && /away/.test(cond);
+    })(),
     '渲染分支必须把 away 算进去 —— 否则按钮照旧挂上');
   ok('D8 UI 必须标出「出远门」状态',
     /出远门/.test(qfn),
@@ -1831,9 +1853,9 @@ ok('D25 保留清单必须按 id 判重',
  * 这里做源码级断言，把每一条修复钉住 ——
  * 变异测试会证明这些断言**抓得住**对应的回退，
  * 这里证明的是「它们现在确实在源码里」。 */
-const shopSrc27 = src('src/wasteland-shop.js');
-const uiSrc27   = src('src/wasteland-ui.js');
-const coreSrc27 = src('src/wasteland-core.js');
+const shopSrc27 = stripComments(src('src/wasteland-shop.js'));
+const uiSrc27   = stripComments(src('src/wasteland-ui.js'));
+const coreSrc27 = stripComments(src('src/wasteland-core.js'));
 
 /* ── D27 结算汇报 ─────────────────────────────────────── */
 const retIdx = shopSrc27.indexOf('function _returnCounterItems');
@@ -2620,7 +2642,27 @@ ok('D52 折价必须按件算（每件一个系数）',
   /_counterItemPenalty\(item\)/.test(shopSrc52),
   '整笔一个系数 = 一件仿品连坐全部真货');
 ok('D52 折价系数必须乘进这一件的估值里',
-  /totalValue\s*\+=\s*truthPrice\s*\*\s*_counterItemPenalty/.test(shopSrc52),
+  /* 判据：折价系数必须落在**这一件**的估值上。
+   *
+   * 两种写法都算对：
+   *   totalValue += truthPrice * _counterItemPenalty(item);   （一步）
+   *   var itemValue = truthPrice * _counterItemPenalty(item);  （两步，D58 之后）
+   *     ...
+   *     totalValue += itemValue;
+   *
+   * 写成 `totalValue *= penalty` 就是错的 ——
+   * 那是整笔连坐，一件仿品把同柜的真货一起压下去。
+   *
+   * 所以这里查的是「乘法落在这一件上」，不是查某一句具体的写法。 */
+  (() => {
+    /* 折价系数必须出现在**乘**的右边，且乘的左边是这一件的价。 */
+    const perItem = /truthPrice\s*\*\s*_counterItemPenalty\(item\)/.test(shopSrc52);
+    if (!perItem) return false;
+    /* 且不许有「折价乘在累计值上」的写法。 */
+    if (/totalValue\s*\*=\s*_counterItemPenalty/.test(shopSrc52)) return false;
+    /* 这一件的估值最终必须**加进** totalValue。 */
+    return /totalValue\s*\+=\s*(?:truthPrice\s*\*\s*_counterItemPenalty\(item\)|itemValue)/.test(shopSrc52);
+  })(),
   '折价不按件乘进去 = 还是整笔打折');
 ok('D52 出价公式里不许再有全局假货折价',
   !/fakePenalty/.test(shopSrc52),
@@ -2778,8 +2820,14 @@ ok('D55 记事里不许同时出现「成交」和「拒绝收货」',
 
 /* ── D56：只有会追责的后果才扣声望 ─────────────────────────── */
 ok('D56「没有声张」和「不了了之」不许进延迟队列',
-  /rec\.outcome\s*===\s*'silent'\s*\|\|\s*rec\.outcome\s*===\s*'nothing'/.test(confirm55),
+  /* 判据：这一行必须同时提到 silent 与 nothing。
+   * （D58 又加了一个 'forgive' ——「仗义」的后果，同样不追责。
+   *   那是多一个不追责的后果，不是把这两个放回来。） */
+  /rec\.outcome\s*===\s*'silent'[\s\S]{0,120}?rec\.outcome\s*===\s*'nothing'/.test(confirm55),
   '买家什么都没说，凭什么扣玩家 5 点声望');
+ok('D56「仗义」的后果也不许进延迟队列（不追责）',
+  /rec\.outcome\s*===\s*'forgive'/.test(confirm55),
+  '放过了却还扣声望 = 前后矛盾');
 ok('D56 延迟反馈仍然必须入队（会追责的后果）',
   /fbQueue\.add\(feedback,\s*delay\)/.test(confirm55),
   '会追责的后果不能不结算');
@@ -2948,6 +2996,190 @@ ok('D57 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /intel-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════════
+ * D58：标签是装饰 —— 23 个标签写了却没人读
+ *
+ * NPC 的标签池里有 44 种标签，但 D58 之前只有一部分被游戏规则读过。
+ * 探针实测（2026-11-29）：23 个标签写进了 npc.tags，
+ * 却**没有任何一处代码读它们** —— 它们耗掉了随机数、
+ * 占着 UI 上的位置，却对玩法零影响。
+ *
+ * 修法：TAG_EFFECTS 作为单一真值源，
+ * 柜台侧走 counterTagBonus，派遣侧走 dispatch* 系列。
+ * ═══════════════════════════════════════════════════════════════ */
+const shopSrc58 = stripComments(src('src/wasteland-shop.js'));
+const coreSrc58 = stripComments(src('src/wasteland-core.js'));
+const uiSrc58   = stripComments(src('src/wasteland-ui.js'));
+const npcSrc58  = stripComments(src('src/wasteland-npc.js'));
+
+/* ── D58：效果表必须导出且被静态审计核对 ─────────────────── */
+ok('D58 标签效果表必须导出（静态审计要靠它核对）',
+  /TAG_EFFECTS\s*:\s*TAG_EFFECTS/.test(npcSrc58));
+ok('D58 效果表必须真的存在',
+  /var\s+TAG_EFFECTS\s*=\s*\{/.test(npcSrc58));
+ok('D58 效果表不许抽随机数（PRNG 契约）',
+  (() => {
+    const i = npcSrc58.indexOf('var TAG_EFFECTS');
+    if (i < 0) return false;
+    const j = npcSrc58.indexOf('root.WastelandNPC=');
+    const block = npcSrc58.slice(i, j);
+    return (block.match(/Math\.random\(\)/g) || []).length === 0;
+  })(),
+  '多抽一次 = 整条种子随机流偏移');
+ok('D58 柜台侧读法必须导出',
+  /counterTagBonus\s*:\s*counterTagBonus/.test(npcSrc58) &&
+  /dispatchStaminaFactor\s*:\s*dispatchStaminaFactor/.test(npcSrc58) &&
+  /dispatchEmptyFactor\s*:\s*dispatchEmptyFactor/.test(npcSrc58) &&
+  /dispatchQualityFactor\s*:\s*dispatchQualityFactor/.test(npcSrc58) &&
+  /dispatchLootBias\s*:\s*dispatchLootBias/.test(npcSrc58));
+
+/* ── D58：柜台出价必须真的接上标签 ─────────────────────────── */
+ok('D58 evaluateCounterOffer 必须调用 counterTagBonus',
+  /NPC\.counterTagBonus\s*\(/.test(shopSrc58),
+  '不调用 = 柜台出价与标签无关（死代码）');
+ok('D58 标签系数必须乘进出价',
+  /negotiateBonus\s*\*\s*tagBonus\.multiplier/.test(shopSrc58),
+  '不乘 = 标签只是个摆设');
+ok('D58「指定规格」必须按件生效（不许连坐）',
+  (() => {
+    /* 连坐的写法是 totalValue *= 0.7 ——
+     * 乘的是累计值，一件次品会把同柜的真货一起压下去。
+     * 按件的写法是先算 itemValue 再加进 totalValue。 */
+    const i = shopSrc58.indexOf('function evaluateCounterOffer');
+    if (i < 0) return false;
+    const body = shopSrc58.slice(i, i + 12000);
+    if (/totalValue\s*\*=\s*0\.7/.test(body)) return false;
+    return /itemValue\s*\*=\s*0\.7/.test(body) && /totalValue\s*\+=\s*itemValue/.test(body);
+  })(),
+  '连坐 = 一件次品压一柜真货');
+ok('D58 偏好品类必须按件加成',
+  /itemValue\s*\*=\s*1\.06/.test(shopSrc58));
+ok('D58 柜台状态必须记录标签规则',
+  /cs\.tagRequiresSet\s*=/.test(shopSrc58) &&
+  /cs\.tagQualityFloor\s*=/.test(shopSrc58) &&
+  /cs\.tagInstallment\s*=/.test(shopSrc58));
+ok('D58 柜台状态必须清空标签规则',
+  /cs\.tagMultiplier\s*=\s*1\.0/.test(shopSrc58) &&
+  /cs\.tagRequiresSet\s*=\s*false/.test(shopSrc58),
+  '不清空 = 下一位商旅继承上一位的规则');
+ok('D58「分期付款」必须拆账',
+  /if\s*\(cs\.tagInstallment\)/.test(shopSrc58) &&
+  /deferred\s*=\s*Math\.round\(earned\s*\*\s*0\.4\)/.test(shopSrc58));
+ok('D58 分期付款的尾款必须记账',
+  /state\.receivables\.push\(/.test(shopSrc58) &&
+  /dueDay\s*:\s*state\.day\s*\+\s*3/.test(shopSrc58));
+ok('D58 应收账必须到期回收',
+  /state\.day\s*\+\s*1\s*>=\s*rec\.dueDay/.test(shopSrc58) &&
+  /state\.gold\s*\+=\s*rec\.amount/.test(shopSrc58),
+  '不回收 = 尾款是空头支票');
+ok('D58 应收账必须初始化并有存档迁移兜底',
+  /receivables\s*:\s*\[\]/.test(shopSrc58) &&
+  /if\s*\(!Array\.isArray\(state\.receivables\)\)\s*state\.receivables\s*=\s*\[\]/.test(shopSrc58),
+  '老存档没有这个字段 = 第一次结算就崩');
+ok('D58「仗义」必须有专属后果',
+  /tags\.indexOf\('仗义'\)\s*!==\s*-1\s*\)\s*return\s*'forgive'/.test(npcSrc58));
+ok('D58「仗义」的后果不许追责',
+  /rec\.outcome\s*===\s*'forgive'/.test(shopSrc58),
+  '放过了却还扣声望 = 前后矛盾');
+
+/* ── D58：派遣必须接上标签 ─────────────────────────────────── */
+ok('D58 派遣必须带上委托人的标签',
+  /function\s+createDispatch\(npcId\s*,\s*npcName\s*,\s*destination\s*,\s*days\s*,\s*tags\)/.test(coreSrc58) &&
+  /tags\s*:\s*Array\.isArray\(tags\)\s*\?\s*tags\.slice\(\)\s*:\s*\[\]/.test(coreSrc58));
+ok('D58 派遣必须按标签折体力',
+  /NPC\.dispatchStaminaFactor\s*\(/.test(shopSrc58) &&
+  /staminaFactor/.test(shopSrc58));
+ok('D58 派遣必须按标签改空手率',
+  /NPC\.dispatchEmptyFactor\s*\(/.test(shopSrc58) &&
+  /chance\s*\+\s*tagDelta/.test(shopSrc58));
+ok('D58 派遣必须按标签偏置战利品',
+  /NPC\.dispatchLootBias\s*\(/.test(shopSrc58) &&
+  /trip\.bias\s*=/.test(shopSrc58));
+ok('D58 战利品偏置必须走 _biasPool（不许多抽一次随机数）',
+  /function\s+_biasPool/.test(coreSrc58) &&
+  /skus\s*=\s*_biasPool\(skus\s*,\s*biasCats\)/.test(coreSrc58));
+ok('D58 战利品生成器的随机抽取次数必须保持原样（PRNG 槽位契约）',
+  (() => {
+    /* 每个槽位：稀有门槛 1 次 + SKU 1 次 + 品质 1 次（_randInt 内部），
+     * 循环外：件数 1 次（_randInt 内部）。
+     * 所以直抽 2 次、_randInt 2 次。多一次都会让种子流飘。 */
+    const i = coreSrc58.indexOf('function _generateDispatchLoot');
+    if (i < 0) return false;
+    let depth = 0, end = i;
+    for (let k = i; k < coreSrc58.length; k++) {
+      if (coreSrc58[k] === '{') depth++;
+      else if (coreSrc58[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+    }
+    const fn = coreSrc58.slice(i, end);
+    const draws = (fn.match(/Math\.random\(\)/g) || []).length;
+    const randInt = (fn.match(/_randInt\(/g) || []).length;
+    return draws === 2 && randInt === 2;
+  })(),
+  '槽位挪了 = 整条种子随机流偏移');
+ok('D58 访客报价必须按标签打折',
+  /_applyVisitorTagDiscounts\s*\(carried\s*,\s*dailyTags\.tags\)/.test(shopSrc58));
+ok('D58 访客折扣必须夹在公平价格带内',
+  /var\s+lo\s*=\s*0\.86\s*,\s*hi\s*=\s*1\.12/.test(shopSrc58),
+  '低于 0.86 = 白捡；高于 1.12 = 哄抬物价');
+
+/* ── D58：界面必须看得见这些标签 ─────────────────────────── */
+ok('D58 商旅卡必须画出特征标签',
+  /wl-visitor-traits/.test(uiSrc58) &&
+  /wl-trait-tag/.test(uiSrc58));
+ok('D58 柜台面板必须画出买家的标签',
+  /wl-counter-traits/.test(uiSrc58));
+ok('D58 柜台面板必须说明标签带来的具体规则',
+  /tagRequiresSet/.test(uiSrc58) &&
+  /tagQualityFloor/.test(uiSrc58) &&
+  /tagInstallment/.test(uiSrc58));
+ok('D58 特征标签必须有样式（没样式的标签等于没画）',
+  (() => {
+    const css = src('src/wasteland-shop.css');
+    return /\.wl-trait-tag/.test(css) && /\.wl-visitor-traits/.test(css);
+  })());
+
+/* ── D58：静态审计必须真的在核对标签覆盖 ─────────────────── */
+ok('D58 内容审计必须核对标签覆盖',
+  (() => {
+    const audit = src('tools/audit/audit-content.mjs');
+    return /TAG_EFFECTS/.test(audit) && /纯装饰/.test(audit);
+  })(),
+  '审计不核对 = 这条不变量没人守');
+
+/* ── D58：变异套件必须真的在守门 ─────────────────────────── */
+const tagMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/npc-tag-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const tagMutOut = (tagMut.stdout || '') + (tagMut.stderr || '');
+const tMutTotal = (tagMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const tMutCaught = Number(tMutTotal[1] || 0);
+const tMutAll = Number(tMutTotal[2] || 0);
+const tMutMissed = (tagMutOut.match(/^MISSED/gm) || []).length;
+const tMutSkipped = (tagMutOut.match(/^SKIP/gm) || []).length;
+ok('D58 变异套件全部变异都被抓住',
+  tagMut.status === 0 && tMutAll > 0 &&
+  tMutCaught === tMutAll && tMutMissed === 0 && tMutSkipped === 0,
+  '抓住 ' + tMutCaught + '/' + tMutAll + ' 漏网 ' + tMutMissed + ' 跳过 ' + tMutSkipped +
+  ' 退出码 ' + tagMut.status);
+
+/* ── D58 测试文件必须存在并登记 ─────────────────────────── */
+ok('D58 NPC 标签契约回归文件存在',
+  existsSync(resolve(root, 'tests/npc-tag-contract.cjs')));
+ok('D58 NPC 标签变异测试文件存在',
+  existsSync(resolve(root, 'tests/npc-tag-mutation.cjs')));
+ok('D58 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:tag'] && pkg.scripts['test:tag:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D58 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /npc-tag-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

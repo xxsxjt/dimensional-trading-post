@@ -70,21 +70,26 @@ const MUTATIONS = [
     /* D56：'nothing' 也扣声望 —— 「软弱」的商旅成了装饰。 */
     name: 'M6「不了了之」也扣声望',
     file: SHOP,
-    from: `      if (rec.outcome === 'silent' || rec.outcome === 'nothing') return;`,
+    /* 锚点跟着 D58 的改动走 ——
+     * 现在这一行多了 'forgive'（「仗义」的后果，同样不追责）。 */
+    from: `      if (rec.outcome === 'silent' || rec.outcome === 'nothing' ||
+          rec.outcome === 'forgive') return;`,
     to: `      if (rec.outcome === 'silent') return;`
   },
   {
     /* D56：'silent' 也扣声望。 */
     name: 'M7「没有声张」也扣声望',
     file: SHOP,
-    from: `      if (rec.outcome === 'silent' || rec.outcome === 'nothing') return;`,
+    from: `      if (rec.outcome === 'silent' || rec.outcome === 'nothing' ||
+          rec.outcome === 'forgive') return;`,
     to: `      if (rec.outcome === 'nothing') return;`
   },
   {
     /* D56：延迟反馈又变成无条件入队 —— 后果系统整个失效。 */
     name: 'M8 延迟反馈又变成无条件入队',
     file: SHOP,
-    from: `      if (rec.outcome === 'silent' || rec.outcome === 'nothing') return;`,
+    from: `      if (rec.outcome === 'silent' || rec.outcome === 'nothing' ||
+          rec.outcome === 'forgive') return;`,
     to: `      /* mutated: unconditional */`
   },
   {

@@ -419,6 +419,23 @@
     if(verdict==='authentic')return'nothing';
 
     var tags=npc.tags||[];
+
+    /* 缺陷 D58：「仗义」以前是个纯装饰标签。
+     *
+     * 它的字面意思很清楚：这个人重情义，不会把事情做绝。
+     * 但它从来没有被任何一处代码读过 ——
+     * 于是「仗义」和「记仇」「多疑」一样，只是标签池里一个词。
+     *
+     * 现在给它一个**可观测的后果**：他看穿了假货，但他不闹。
+     *   · 不当场翻脸（face）—— 交易照常完成；
+     *   · 不记仇、不追责 —— 声望一分不扣。
+     *
+     * 效果是「仗义」的人给了一条**没有代价的出路**：
+     * 卖给他仿品不会被当场识破掉（不翻脸），也不会被事后追责。
+     * 这不是白送 —— 假货按仿品价出账（缺陷 D52 的按件折价照旧生效），
+     * 玩家拿到的本来就比真货少。 */
+    if(tags.indexOf('仗义')!==-1)return'forgive';
+
     // 当场发现（工具鉴定或多疑型高概率）
     var immediateChance=tags.indexOf('多疑')!==-1?0.6:0.3;
     if(Math.random()<immediateChance)return'face';
@@ -435,6 +452,195 @@
     if(tags.indexOf('地头蛇')!==-1||tags.indexOf('健谈')!==-1)return'spread';
     // 默认：随机
     return pick(['note','silent','spread','nothing']);
+  }
+
+  // ── 4b. 标签效果表（缺陷 D58）─────────────────────────────────────
+  //
+  // 缺陷 D58：标签池里有 43+ 个标签，但**只有一部分**被游戏规则读过。
+  // 探针实测（2026-11-29）：23 个标签写进了 npc.tags，
+  // 却**没有任何一处代码读它们** —— 它们耗掉了随机数、
+  // 占着 UI 上的位置，却对玩法零影响。
+  //
+  // 更糟的是 negotiatePrice 里那套标签定价逻辑（急于购买/谨慎/冲动/
+  // 批发买家/拾荒者/嗜酒/清醒主义者/医疗工作者/黑市商人/执法人员）
+  // 在**柜台路径上根本没被调用** —— 柜台出价走的是
+  // evaluateCounterOffer 里另一条独立公式。
+  // 于是「他今天急着买」这件事，玩家永远看不出来。
+  //
+  // 修法：**每个标签都必须落到一个可观测的后果上**。
+  // 这张表就是那张契约的单一真值源 ——
+  //   · counter   柜台议价时乘在出价上的系数（确定性，不抽随机数）
+  //   · dispatch  派遣时的体力折扣 / 空手率修正 / 战利品偏好
+  //   · outcome   鉴定后果上的特殊处理
+  //
+  // 【PRNG 契约】这里的所有系数都必须是**确定性的**。
+  // 多抽一次 Math.random() 就把整条种子随机流往后推，
+  // 依赖固定种子的测试（auction-rules / economy-contract）会飘。
+  var TAG_EFFECTS = {
+    /* ── 性格 ───────────────────────────────────────────── */
+    // 仗义：他不会把事情闹大。仿品被他看穿时，他默默放走，不翻脸、不追责。
+    '仗义':       {outcome:'forgive'},
+    /* ── 购物倾向 ───────────────────────────────────────── */
+    // 批发买家：单价压得低，但一次要得多（凑整单时另给加成）。
+    '批发买家':   {counter:-0.10},
+    // 批发卖家：他手里的货按批发价走（柜台侧作用在访客报价上）。
+    '批发卖家':   {counter:0.06, visitor:-0.04},
+    // 急于出手：急着清仓 → 报价压低；作为买家则溢价。
+    '急于出手':   {counter:0.05, visitor:-0.05},
+    // 急于购买：等不及 → 溢价。
+    '急于购买':   {counter:0.10},
+    // 只买套装：只收整单。柜台上的货凑不齐整单，他只按折价收。
+    '只买套装':   {counter:-0.12, requiresSet:true},
+    // 指定规格：只收达到一定品质的货。
+    '指定规格':   {counter:-0.06, qualityFloor:3},
+    // 分期付款：先付一部分，剩下的记账，到期回收。
+    '分期付款':   {counter:0.04, installment:true},
+    /* ── 身份 ───────────────────────────────────────────── */
+    // 工地采购：要工程料，不要药品与科技品（不碰清单之外的软需求）。
+    '工地采购':   {counter:0.03, prefer:['material','equipment']},
+    // 农场主：要食物与水。
+    '农场主':     {counter:0.03, prefer:['food','water','medicine']},
+    // 工程师/技术人员：要机械与电子。
+    '工程师/技术人员': {counter:0.03, prefer:['equipment','tech','material']},
+    // 酿酒师：要农产品与容器，出的价也更高。
+    '酿酒师':     {counter:0.04, prefer:['food','material']},
+    // 势力代表：单笔吃得下更多。
+    '势力代表':   {counter:0.05},
+    // 情报贩子：卖消息的，对实物不感兴趣。
+    '情报贩子':   {counter:-0.04},
+    /* ── 能力 ───────────────────────────────────────────── */
+    // 高体力：派遣更省体力。
+    '高体力':     {dispatchStamina:0.7},
+    // 武装：空手率下降（带着家伙出门，不容易空手）。
+    '武装':       {dispatchEmpty:-0.08},
+    // 可靠：空手率进一步下降，货也更值钱。
+    '可靠':       {dispatchEmpty:-0.04, dispatchQuality:1},
+    // 不可靠：反过来。
+    '不可靠':     {dispatchEmpty:+0.08, dispatchQuality:-1},
+    // 擅长城区/野外/工业区搜索：对应的战利品品类更容易出现，品质略好。
+    '擅长城区搜索': {lootCategory:'misc', lootCategory2:'equipment', dispatchQuality:1},
+    '擅长野外搜索': {lootCategory:'food', lootCategory2:'material', dispatchQuality:1},
+    '擅长工业区搜索': {lootCategory:'material', lootCategory2:'equipment', dispatchQuality:1},
+    // 搜索:电子 / 医疗 / 食物 / 机械：战利品偏向对应品类。
+    '搜索:电子':  {lootCategory:'tech'},
+    '搜索:医疗':  {lootCategory:'medicine'},
+    '搜索:食物':  {lootCategory:'food'},
+    '搜索:机械':  {lootCategory:'equipment'}
+  };
+
+  /* 柜台标签效果：把 npc.tags 折成一个**确定性**的乘数与规则集。
+   *
+   * ctx: {items:[...], categories:{...}, qualityFloor:...}
+   *
+   * 【PRNG 契约】这里**绝对不许抽随机数**。
+   * 原因见 D41 / D57：generateDailyNPCs 每天都要跑，
+   * 多抽一次就把整条种子随机流往后推，
+   * 依赖固定种子的测试会随机地多出一次夜间失窃、仓库腾出一格。
+   *
+   * 返回 {multiplier, requiresSet, qualityFloor, installment, prefer}。 */
+  function counterTagBonus(npc, ctx) {
+    var tags = (npc && npc.tags) || [];
+    var c = ctx || {};
+    var mult = 1.0;
+    var requiresSet = false;
+    var qualityFloor = 0;
+    var installment = false;
+    var prefer = null;
+
+    for (var i = 0; i < tags.length; i++) {
+      var eff = TAG_EFFECTS[tags[i]];
+      if (!eff) continue;
+      if (typeof eff.counter === 'number') mult *= (1 + eff.counter);
+      if (eff.requiresSet) requiresSet = true;
+      if (typeof eff.qualityFloor === 'number' && eff.qualityFloor > qualityFloor) {
+        qualityFloor = eff.qualityFloor;
+      }
+      if (eff.installment) installment = true;
+      if (eff.prefer && !prefer) prefer = eff.prefer;
+    }
+
+    /* 「只买套装」：他只收**整单**。
+     * 柜台上的货凑不齐他要的清单时，他只肯按折价收。
+     * 这里的判定用 wantRatio（需求达成率）——
+     * 那是 evaluateCounterOffer 已经算出来的量，语义正好是「凑齐了没有」。
+     * 必须给一个**下限**：要求整单却只买得起零散几件时，
+     * 出价不能塌到 0（那会让玩家摆一柜台货换不到一个子儿）。 */
+    if (requiresSet) {
+      var ratio = (typeof c.wantRatio === 'number' && isFinite(c.wantRatio)) ? c.wantRatio : 1.0;
+      if (ratio < 1.0) {
+        /* 没凑齐整单：他按「零散收购」打折。
+         * 折扣随缺口加深，但下限是 0.72 —— 不至于让整笔交易归零。 */
+        var miss = 1.0 - ratio;
+        mult *= Math.max(0.72, 1 - 0.28 * miss);
+      }
+    }
+
+    /* 「指定规格」：低于品质门槛的货他按次品收。
+     *
+     * 这里**不**把它折成一个总乘数 ——
+     * 按件算才符合缺陷 D52 立下的原则：
+     * 一件次品只压它自己那件，同柜的真货一分不少。
+     * 所以这里只把门槛**报出去**，由柜台侧按件作用。 */
+
+    if (!isFinite(mult) || mult <= 0) mult = 1.0;
+    return {
+      multiplier: mult,
+      requiresSet: requiresSet,
+      qualityFloor: qualityFloor,
+      installment: installment,
+      prefer: prefer
+    };
+  }
+
+  /* 派遣时的体力折扣：高体力的人出门更省劲。
+   * 返回系数（越小越省）。默认 1.0。 */
+  function dispatchStaminaFactor(npc) {
+    var tags = (npc && npc.tags) || [];
+    var f = 1.0;
+    for (var i = 0; i < tags.length; i++) {
+      var eff = TAG_EFFECTS[tags[i]];
+      if (eff && typeof eff.dispatchStamina === 'number') f *= eff.dispatchStamina;
+    }
+    return f;
+  }
+
+  /* 派遣时的空手率修正：武装/可靠/不可靠。
+   * 返回**加法修正量**（不是乘数）—— 因为档位本身的空手率
+   * 是一个概率，加一个百分点比乘一个系数更直观。
+   * 修正后必须落在 [0, 0.95] 内。 */
+  function dispatchEmptyFactor(npc) {
+    var tags = (npc && npc.tags) || [];
+    var delta = 0;
+    for (var i = 0; i < tags.length; i++) {
+      var eff = TAG_EFFECTS[tags[i]];
+      if (eff && typeof eff.dispatchEmpty === 'number') delta += eff.dispatchEmpty;
+    }
+    return Math.max(-0.9, Math.min(0.9, delta));
+  }
+
+  /* 派遣时的品质修正：可靠/不可靠/擅长搜索。 */
+  function dispatchQualityFactor(npc) {
+    var tags = (npc && npc.tags) || [];
+    var d = 0;
+    for (var i = 0; i < tags.length; i++) {
+      var eff = TAG_EFFECTS[tags[i]];
+      if (eff && typeof eff.dispatchQuality === 'number') d += eff.dispatchQuality;
+    }
+    return d;
+  }
+
+  /* 派遣战利品的品类偏好（对应哪些 category）。
+   * 返回 {categories:[...]} —— 供 core 侧偏置战利品池。 */
+  function dispatchLootBias(npc) {
+    var tags = (npc && npc.tags) || [];
+    var cats = [];
+    for (var i = 0; i < tags.length; i++) {
+      var eff = TAG_EFFECTS[tags[i]];
+      if (!eff) continue;
+      if (eff.lootCategory && cats.indexOf(eff.lootCategory) === -1) cats.push(eff.lootCategory);
+      if (eff.lootCategory2 && cats.indexOf(eff.lootCategory2) === -1) cats.push(eff.lootCategory2);
+    }
+    return {categories: cats};
   }
 
   // ── 5. createReputation() ────────────────────────────────────────────────
@@ -520,6 +726,19 @@
     evaluateTrade:evaluateTrade,
     negotiatePrice:negotiatePrice,
     resolveOutcome:resolveOutcome,
+    /* 缺陷 D58：标签效果表与它派生出来的读法必须导出。
+     *
+     * 静态审计要靠 TAG_EFFECTS 核对「标签池里的每一个标签
+     * 都有一条被读的后果」—— 这条不变量没法只看 shop.js 推出来。
+     * 柜台/派遣侧则靠 counterTagBonus / dispatchStaminaFactor /
+     * dispatchEmptyFactor / dispatchQualityFactor / dispatchLootBias
+     * 这几个函数把标签变成**可观测的后果**。 */
+    TAG_EFFECTS:TAG_EFFECTS,
+    counterTagBonus:counterTagBonus,
+    dispatchStaminaFactor:dispatchStaminaFactor,
+    dispatchEmptyFactor:dispatchEmptyFactor,
+    dispatchQualityFactor:dispatchQualityFactor,
+    dispatchLootBias:dispatchLootBias,
     createReputation:createReputation,
     applyEffect:applyEffect,
     // 阵营表必须导出：静态审计要靠它核对

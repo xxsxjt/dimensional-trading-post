@@ -23,6 +23,19 @@
       ? window.WastelandNPC.worldForNpc(npc)
       : (function(){var known=WORLD_VISITORS[npc&&npc.role]||{name:'维度中转站',mark:'◇',color:'#79e7ee'};return{id:npc&&npc.worldId||'',name:npc&&npc.worldName||known.name,mark:npc&&npc.worldMark||known.mark,color:npc&&npc.worldColor||known.color};}());
   }
+
+  /* 缺陷 D58：阵营标签不算「个性」。
+   *
+   * 阵营（执法派/黑市派/拾荒者群体/势力派系/中立）已经由世界标记
+   * 和声望面板体现了，混在个性标签里只会把真正有后果的标签淹掉。
+   * 这张表以 NPC.FACTIONS 为准 —— 拿不到就退回一份硬编码的（一样）。 */
+  var FACTION_LABEL_SET = (function () {
+    var set = {};
+    var list = (window.WastelandNPC && window.WastelandNPC.FACTIONS) ||
+      ['执法派','黑市派','拾荒者群体','势力派系','中立'];
+    for (var i = 0; i < list.length; i++) set[list[i]] = true;
+    return set;
+  })();
   var WORLD_VISITORS = {
     scavenger: {name:'核爆废土',mark:'☢',color:'#ffc867'},
     trader: {name:'蒸汽帝国',mark:'⚙',color:'#79e7ee'},
@@ -367,6 +380,35 @@
       info.appendChild(el('p', {}, wants ? '想收：' + wants : '没有特别的需求'));
     }
     container.appendChild(info);
+    /* 缺陷 D58：柜台面板上也要看得见他的**特征**。
+     *
+     * 访客列表里已经能看到标签了，但真正谈生意的地方是柜台 ——
+     * 这里必须把「他只买套装」「他指定规格」「他今天急着买」
+     * 这些**直接决定出价**的事摆出来。
+     *
+     * 而且要摆成**玩家能据此行动**的话：
+     *   · 只买套装 → 「只收整单，没凑齐只按零散价收」
+     *   · 指定规格 → 「只收品质 3 以上的货」
+     *   · 分期付款 → 「当场只付六成，余款三天后到账」
+     * 不然标签就只是装饰性地列几个词。 */
+    var counterTags = (npc.tags || []).filter(function (t) {
+      return typeof t === 'string' && t.indexOf('鉴定专家:') !== 0 && !FACTION_LABEL_SET[t];
+    });
+    if (counterTags.length) {
+      var tagRow = el('div', {class:'wl-counter-traits'});
+      counterTags.slice(0, 8).forEach(function (t) {
+        tagRow.appendChild(el('i', {class:'wl-trait-tag'}, t));
+      });
+      info.appendChild(tagRow);
+    }
+    /* 标签带来的**具体规则**也要说出来。 */
+    var tagNotes = [];
+    if (s.tagRequiresSet) tagNotes.push('只收整单：没凑齐整单时只按零散价收');
+    if (s.tagQualityFloor > 0) tagNotes.push('只收品质 ' + s.tagQualityFloor + ' 以上的货');
+    if (s.tagInstallment) tagNotes.push('分期付款：当场付六成，余款三天后到账');
+    tagNotes.forEach(function (text) {
+      container.appendChild(el('p', {class:'wl-counter-hint'}, text));
+    });
     container.appendChild(el('p', {class:'wl-counter-hint'}, '点击仓库货物上柜台，再次点击台面货物可取回。'));
     /* 他不收的货要看得见。
      * 缺陷 D13 的另一半：evaluateCounterOffer 一直把「他不收的货有几件」
@@ -533,6 +575,29 @@
       info.appendChild(el('span', {class:'wl-visitor-world'}, visitor.name));
       var wants = (npc.wants || []).map(function (w) { return typeConf(w.category || w).label; }).join('、');
       info.appendChild(el('span', {class:'wl-visitor-budget'}, '预算 ¤' + (npc.budget || 0) + (wants ? ' · 收 ' + wants : '')));
+      /* 缺陷 D58：商旅的**特征**必须看得见。
+       *
+       * 以前 npc.tags 在界面上完全没有位置 ——
+       * 于是「他今天急着买」「他只买套装」「他指定规格」
+       * 这些**真实影响出价**的事，玩家一个字都看不到。
+       *
+       * 而标签现在是有后果的（柜台出价会被折/加）：
+       * 玩家必须能看出「我该把货卖给谁」。
+       * 标签面板也正好回答了 D58 的第三个问题：
+       * 「标签在游戏里到底有没有用」—— 有用，而且写在脸上。 */
+      var traitTags = (npc.tags || []).filter(function (t) {
+        /* 鉴定专家是**内部**标签（它决定买家能不能用工具验货），
+         * 跟玩家理解自己的对手无关，不往面板上摆。
+         * 阵营标签也单独处理 —— 那是阵营，不是个性。 */
+        return typeof t === 'string' && t.indexOf('鉴定专家:') !== 0 && !FACTION_LABEL_SET[t];
+      });
+      if (traitTags.length) {
+        var traitRow = el('span', {class:'wl-visitor-traits'});
+        traitTags.slice(0, 6).forEach(function (t) {
+          traitRow.appendChild(el('i', {class:'wl-trait-tag'}, t));
+        });
+        info.appendChild(traitRow);
+      }
       card.appendChild(info);
       if (done || current || away) card.appendChild(el('span', {class:'wl-visitor-status' + (away && !done ? ' wl-visitor-status--away' : '')}, done ? '已接待' : (away ? '出远门' : '洽谈中')));
       else {

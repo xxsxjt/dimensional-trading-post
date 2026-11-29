@@ -268,6 +268,98 @@ const dailyBlock = shopCode.slice(shopCode.indexOf('function generateDailyNPCs')
 if (!/tags\s*:/.test(dailyBlock)) add('error', 'npc',
   'generateDailyNPCs 造出的商旅没有 tags 字段，而 evaluateTrade 靠 npc.tags 判定鉴定专家 —— 柜台鉴定的工具分支不可达');
 
+/* ── 8b. 缺陷 D58：标签池里的每一个标签都必须落到一个可观测的后果 ──
+ *
+ * 这条不变量没法只看 shop.js 推出来 ——
+ * 标签散在 npc.js 的四个池子里，后果散在 evaluateTrade /
+ * negotiatePrice / resolveOutcome / counterTagBonus / 派遣侧。
+ *
+ * 判据：
+ *   1. TAG_EFFECTS 必须导出（审计要靠它核对）；
+ *   2. 池子里的标签，要么在 TAG_EFFECTS 里有条目，
+ *      要么本来就有一处消费者（negotiatePrice / evaluateTrade /
+ *      resolveOutcome 里直接读过）；
+ *   3. TAG_EFFECTS 的每一条都必须声明**至少一个可读的后果**。
+ *
+ * 第 2 条的白名单是「本来就活着」的标签 ——
+ * 把它们算成「D58 之前就是死的」是冤枉，把它们算成「D58 之后才活过来」
+ * 则是虚报。 */
+const TAG_EFFECTS = NPC.TAG_EFFECTS;
+if (!TAG_EFFECTS) {
+  add('error', 'npc', 'WastelandNPC.TAG_EFFECTS 未导出 —— 缺陷 D58 的「每个标签都有后果」无法静态核对');
+} else {
+  const poolOf = name => {
+    const m = npcCode.match(new RegExp('var ' + name + '=\\[([\\s\\S]*?)\\];'));
+    if (!m) return [];
+    return [...m[1].matchAll(/'([^']+)'/g)].map(x => x[1]);
+  };
+  const allPool = [
+    ...poolOf('IDENTITY_TAGS'),
+    ...poolOf('PERSONALITY_TAGS'),
+    ...poolOf('ABILITY_TAGS'),
+    ...poolOf('SHOPPING_TAGS')
+  ];
+
+  /* 本来就有消费者的标签 —— 不算 D58 的账。 */
+  const ALREADY_LIVE = new Set([
+    '急于购买','谨慎','冲动','批发买家','拾荒者','嗜酒','清醒主义者',
+    '医疗工作者','黑市商人','执法人员',
+    '鉴定专家:material','鉴定专家:chemical','鉴定专家:food','容易被骗',
+    '记仇','软弱','守法','地头蛇','健谈','多疑',
+    '执法派','黑市派','中立','势力派系',
+    '可接受派遣'
+  ]);
+
+  const dead = [];
+  for (const t of new Set(allPool)) {
+    if (ALREADY_LIVE.has(t)) continue;
+    if (!TAG_EFFECTS[t]) dead.push(t);
+  }
+  console.log('[npc] 标签池共 ' + new Set(allPool).size + ' 种；TAG_EFFECTS 声明 ' +
+              Object.keys(TAG_EFFECTS).length + ' 条');
+  if (dead.length) add('error', 'npc',
+    '这些标签没有任何可观测的后果（纯装饰）: ' + dead.join(', '));
+
+  /* 每一条效果都必须声明至少一个**可读**的后果。 */
+  const NUMERIC = ['counter','visitor','dispatchStamina','dispatchEmpty','dispatchQuality'];
+  const BOOLEAN = ['requiresSet','installment'];
+  const STRING  = ['lootCategory','lootCategory2','outcome'];
+  const hollow = [];
+  for (const [tag, e] of Object.entries(TAG_EFFECTS)) {
+    const has =
+      NUMERIC.some(k => typeof e[k] === 'number') ||
+      BOOLEAN.some(k => e[k] === true) ||
+      STRING.some(k => typeof e[k] === 'string' && e[k]) ||
+      (Array.isArray(e.prefer) && e.prefer.length);
+    if (!has) hollow.push(tag);
+  }
+  if (hollow.length) add('error', 'npc',
+    'TAG_EFFECTS 里这些条目没有声明任何可读的后果: ' + hollow.join(', '));
+
+  /* 效果表不许抽随机数 —— PRNG 契约。
+   * 多抽一次就把整条种子流往后推（auction-rules / economy-contract 会飘）。 */
+  const effBlock = npcCode.slice(npcCode.indexOf('var TAG_EFFECTS'),
+                                npcCode.indexOf('root.WastelandNPC='));
+  const effDraws = (effBlock.match(/Math\.random\(\)/g) || []).length;
+  if (effDraws) add('error', 'npc',
+    '标签效果表里出现了 ' + effDraws + ' 次 Math.random() —— 效果必须是确定性的，否则会推后种子随机流');
+
+  /* 柜台那一侧必须真的调 counterTagBonus。 */
+  if (!/NPC\.counterTagBonus\s*\(/.test(shopCode)) add('error', 'npc',
+    'evaluateCounterOffer 从不调用 counterTagBonus —— 柜台出价仍然与 NPC 的标签无关');
+  /* 派遣那一侧必须真的带上标签。 */
+  if (!/dispatchStaminaFactor\s*\(/.test(shopCode)) add('error', 'npc',
+    'sendDispatch 从不调用 dispatchStaminaFactor —— 派遣的体力成本与标签无关');
+  if (!/dispatchEmptyFactor\s*\(/.test(shopCode)) add('error', 'npc',
+    '_resolveDispatchReturns 从不调用 dispatchEmptyFactor —— 派遣的空手率与标签无关');
+  if (!/dispatchLootBias\s*\(/.test(shopCode)) add('error', 'npc',
+    'sendDispatch 从不调用 dispatchLootBias —— 派遣的战利品与委托人标签无关');
+  /* 战利品偏置必须走 _biasPool（改池子），不能多抽一次随机数。 */
+  const lootFn = coreCode.slice(coreCode.indexOf('function _generateDispatchLoot'));
+  if (!/_biasPool\(/.test(lootFn)) add('error', 'dispatch',
+    '_generateDispatchLoot 不调用 _biasPool —— 战利品品类偏置没有生效');
+}
+
 /* ── 9. NPC 模块内部的判定键是否与目录对得上 ─────────────── */
 const npcSrc = npcCode;
 const catalogCats = new Set(ids.map(i => CATALOG[i].category));

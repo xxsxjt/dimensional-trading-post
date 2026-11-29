@@ -736,6 +736,12 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-visitor-info b { display: block; font-size: 13px; font-weight: 650; color: #e1e9ed; }
 .wl-visitor-world { font-size: 11px; color: var(--wl-world-color); }
 .wl-visitor-budget { display: block; margin-top: 3px; font-size: 11px; color: var(--wl-muted); line-height: 1.6; overflow-wrap: anywhere; }
+/* 缺陷 D58：商旅特征标签。
+   标签现在**真的**影响出价（柜台议价、派遣收益），
+   所以它们必须写在脸上 —— 否则玩家没有依据去「把货卖给对的人」。 */
+.wl-visitor-traits { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.wl-trait-tag { display: inline-block; padding: 1px 6px; border: 1px solid #2b4250; border-radius: 3px; background: #101f2a; font-size: 10px; font-style: normal; color: #9fc4d4; line-height: 1.7; }
+.wl-counter-traits { flex: 0 0 100%; display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
 .wl-visitor-status { font-size: 11px; color: var(--wl-muted); white-space: nowrap; }
 .wl-counter-panel { display: flex; flex-direction: column; gap: 16px; padding: 22px 20px; }
 .wl-counter-empty { min-height: 180px; display: grid; place-content: center; gap: 12px; padding: 24px 16px; border: 1px dashed #334b5b; border-radius: 6px; background: #0c1925; text-align: center; }

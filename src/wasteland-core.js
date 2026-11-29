@@ -679,7 +679,16 @@
   }
 
   /* ─── 派遣系统 ─────────────────────────────────────────────────── */
-  function createDispatch(npcId,npcName,destination,days){
+  /* 缺陷 D58：派遣要**带着委托人的标签**走。
+   *
+   * 以前派遣出去的 NPC 是**匿名**的 —— 队伍里只有名字和目的地，
+   * 他身上那 4~7 个标签（高体力/武装/可靠/擅长野外搜索…）全丢了。
+   * 于是「派遣」这条玩法线完全不看人：
+   * 派谁来都一样，派一个「擅长野外搜索」的去捡的货
+   * 和派一个「不可靠」的去捡的货一模一样。
+   *
+   * 现在 tags 跟着队伍走，一路带到战利品生成那一层。 */
+  function createDispatch(npcId,npcName,destination,days,tags){
     var defaultDays={suburb:1,midrange:3,deepzone:7};
     var d=days||defaultDays[destination]||1;
     return {
@@ -689,6 +698,8 @@
       destination: destination||'suburb',
       daysRemaining: d,
       totalDays: d,
+      /* 缺陷 D58：委托人的标签随队走。 */
+      tags: Array.isArray(tags) ? tags.slice() : [],
       status: 'out'
     };
   }
@@ -775,10 +786,41 @@
 
   function _randInt(lo,hi){return lo+Math.floor(Math.random()*(hi-lo+1));}
 
-  function _generateDispatchLoot(destination){
+  /* 缺陷 D58：战利品按委托人的偏好**偏置**。
+   *
+   * 关键约束：**抽取次数一位都不能多**。
+   * 派遣的战利品生成是种子随机流的一部分 ——
+   * 多抽一次就把整条流往后推，依赖固定种子的测试会飘
+   * （同一个坑在 D41 / D57 摔过两次）。
+   *
+   * 所以这里用「**改池子**」而不是「多抽一次」的办法：
+   * 把偏好品类的 SKU 在池子里**多放一份**，
+   * 于是它们被抽中的概率翻倍，而抽 SKU 的那一次随机数照旧只抽一次。
+   *
+   * 偏置只在该派遣队带标签时生效 ——
+   * 不带标签的派遣（所有既有测试与经济模型走的都是这条路）
+   * 产出分布**一位都不变**。 */
+  function _biasPool(skus,biasCats){
+    if(!biasCats||!biasCats.length)return skus;
+    var matched=[],rest=[];
+    for(var i=0;i<skus.length;i++){
+      var sku=ITEM_CATALOG[skus[i]];
+      var cat=sku?sku.category:'';
+      if(biasCats.indexOf(cat)!==-1)matched.push(skus[i]);
+      else rest.push(skus[i]);
+    }
+    /* 池子里全是他擅长的品类 —— 不用偏置了（否则同一件货可能被抽两次）。 */
+    if(!matched.length||!rest.length)return skus;
+    /* 偏好品类各多放一份 → 权重 ×2。抽取次数不变。 */
+    return rest.concat(matched,matched);
+  }
+
+  function _generateDispatchLoot(destination,bias){
     var spec=_DISPATCH_LOOT[destination]||_DISPATCH_LOOT.suburb;
     var count=_randInt(spec.count[0],spec.count[1]);
     var loot=[];
+    var biasCats=(bias&&bias.categories)||null;
+    var qualityShift=(bias&&typeof bias.quality==='number')?bias.quality:0;
     for(var i=0;i<count;i++){
       var skus=spec.skus.slice();
       /* 稀有门槛由**数据**决定（spec.rare），生成函数不认档位名。
@@ -814,8 +856,25 @@
           skus=commons.length?commons:spec.skus.slice();
         }
       }
+      /* 缺陷 D58：偏好品类的 SKU 在池子里多放一份（权重 ×2）。
+       *
+       * 放在稀有门槛**之后** —— 门槛命中时槽位里只有稀有品，
+       * 那是档位的性质（贵重品不许被偏好冲淡）。
+       * 抽取次数不变：还是那一次 Math.random()。 */
+      skus=_biasPool(skus,biasCats);
       var skuId=skus[Math.floor(Math.random()*skus.length)];
       var quality=_randInt(spec.qualityRange[0],spec.qualityRange[1]);
+      /* 缺陷 D58：品质修正由委托人的标签决定。
+       *
+       * 「可靠」/「擅长野外搜索」这类人带回的货好一点，
+       * 「不可靠」的差一点。品质区间**夹在档位自己的区间里** ——
+       * 派遣档位的品质区间是那条档位的性质（郊区就是破货），
+       * 不该被人的标签改掉。 */
+      if(qualityShift){
+        quality+=qualityShift;
+        if(quality<spec.qualityRange[0])quality=spec.qualityRange[0];
+        if(quality>spec.qualityRange[1])quality=spec.qualityRange[1];
+      }
       loot.push(createItem(skuId,{quality:quality,origin:'salvage',
         /* 缺陷 D41：派遣捡回来的货是自己翻出来的，没有仿品问题，
          * 直接标成已鉴定（不必让玩家查一遍自己的战利品）。 */
@@ -1491,7 +1550,10 @@
           dispatch.daysRemaining--;
           if(dispatch.daysRemaining<=0){
             dispatch.status='returned';
-            var loot=_generateDispatchLoot(dispatch.destination);
+            /* 缺陷 D58：委托人的标签决定这趟带回什么。
+             * 派遣队伍带着 tags 走（createDispatch 存下来的），
+             * 这里把它交给战利品生成器。 */
+            var loot=_generateDispatchLoot(dispatch.destination,dispatch.bias||null);
             if(!state.returnedLoot)state.returnedLoot=[];
             // 标记来源：商店侧要在同一批 returnedLoot 里区分
             // 「派遣带回的」与「订购到货放不下而积压的」，否则空手而归的

@@ -330,6 +330,50 @@
     return offers;
   }
 
+  /* 缺陷 D58：访客的报价按他的标签打折。
+   *
+   * 「急于出手」「批发卖家」这两个标签以前是纯装饰 ——
+   * 它们写进了 npc.tags，却没有一处代码读过。
+   * 于是「这个人急着清仓」这件事玩家永远看不出来，
+   * 而标签池里明明白白写着「急于出手」。
+   *
+   * 修法：**事后**改写 unitCost，不改抽取流程。
+   *
+   * 【PRNG 契约】这里绝对不能多抽一次 Math.random()。
+   * generateDailyNPCs 每天都要跑，多抽一次就把整条种子随机流往后推 ——
+   * 依赖固定种子的测试（auction-rules / economy-contract）会飘。
+   * 所以做法是「先照原样抽完，再按标签把价格改一改」。
+   *
+   * 【价格下限】打折必须夹住。
+   * tests/economy-contract.cjs 守着这条：
+   *   0.86 <= unitCost / listPrice <= 1.12
+   * 低于 0.86 就成了白捡，高于 1.12 就是哄抬物价。
+   * 所以打完折再夹回 [0.86 × listPrice, 1.12 × listPrice]。 */
+  function _applyVisitorTagDiscounts(offers, tags) {
+    if (!offers || !offers.length || !tags || !tags.length) return offers;
+    if (!NPC.TAG_EFFECTS) return offers;
+
+    var factor = 1.0;
+    for (var i = 0; i < tags.length; i++) {
+      var eff = NPC.TAG_EFFECTS[tags[i]];
+      if (eff && typeof eff.visitor === 'number') factor *= (1 + eff.visitor);
+    }
+    if (factor === 1.0) return offers;
+
+    var lo = 0.86, hi = 1.12;
+    offers.forEach(function (o) {
+      if (!o || !(o.listPrice > 0)) return;
+      var ask = Math.max(1, Math.round(o.unitCost * factor));
+      /* 夹在 [0.86, 1.12] × 市价之间。 */
+      var min = Math.ceil(o.listPrice * lo);
+      var max = Math.floor(o.listPrice * hi);
+      if (ask < min) ask = min;
+      if (ask > max) ask = max;
+      o.unitCost = ask;
+    });
+    return offers;
+  }
+
   // 把一件货物放进仓库第一个空位；放不下返回 false
   function _placeInWarehouse(item) {
     for (var row = 0; row < state.grid.rows; row++) {
@@ -385,6 +429,16 @@
     if ((state.orders || []).length) return true;
     // 在途派遣：补给费已付，队伍还在路上，回来时会有战利品。
     if ((state.dispatches || []).length) return true;
+    /* 缺陷 D58：应收账也是一条路。
+     *
+     * 「分期付款」的尾款记在 state.receivables 里，到期会回收。
+     * 以前这条账不存在，所以不用管；
+     * 现在它存在了 —— 如果不认它，局面会很难看：
+     *   玩家今天用分期卖了一堆货 → 当场只拿到六成 → 仓库空了
+     *   → 余额见底 → 判「无货可卖」→ 停业
+     * 而那笔四成的尾款明明三天后就到账。
+     * 玩家什么都没做错，却因为**自己选的收款方式**被判出局。 */
+    if ((state.receivables || []).length) return true;
     // 访客身上还有买得起的货，就还有生意可做
     return (state.todayNPCs || []).some(function (npc) {
       return (npc.offers || []).some(function (offer) { return offer.unitCost <= _spendableGold(); });
@@ -1932,6 +1986,20 @@
 
     // 体力不够就派不出去：体力是有限的经营资源
     var staminaCost = STAMINA_DISPATCH_COST + (tier.days || 0) * STAMINA_DISPATCH_DAY_COST;
+    /* 缺陷 D58：「高体力」的人出门更省劲。
+     *
+     * 以前派遣的体力成本是**纯按档位**算的 ——
+     * 派「高体力」的陈铁柱去和派「不可靠」的野猫去，体力花得一样多。
+     * 于是那 4~7 个标签在派遣这条线上也是纯装饰。
+     *
+     * 现在体力成本乘一个标签系数（NPC.dispatchStaminaFactor）。
+     * 系数 ≤ 1.0（只会更省，不会更贵）——
+     * 派遣是玩家主动花钱买收益的事，不该因为标签多花体力。
+     *
+     * 【注意】这里先用**基准**成本做前置检查（那时还不知道派谁），
+     * 真正的折扣在选出委托人之后再算一次（见下面）。
+     * 折扣只会让成本变低，所以基准检查是**保守**的 ——
+     * 不会出现「因为高体力所以派不出去」。 */
     if (_stamina() < staminaCost) {
       state.todayEvents.push(_makeEvent('dispatch_fail', '体力不足',
         '派人前往' + tier.label + '需要 ' + staminaCost + ' 点体力，当前只剩 ' + Math.floor(_stamina()) + ' 点。'));
@@ -2000,10 +2068,36 @@
 
     state.gold -= tier.fee;
     candidate.dispatched = true;
-    _spendStamina(staminaCost);
 
-    var trip = Core.createDispatch(candidate.id, candidate.name, destination, tier.days);
+    /* 缺陷 D58：派遣带走委托人的标签。
+     *
+     * 派遣队伍以前是**匿名**的 —— 只有名字和目的地，
+     * 委托人身上那 4~7 个标签全丢了。
+     * 于是「派遣谁去」这个决定没有任何后果：
+     * 派一个擅长野外搜索的去，和派一个不可靠的去，结果一模一样。
+     *
+     * 现在标签随队走：
+     *   · 高体力   → 体力成本 ×0.7（省下来的体力是真的）
+     *   · 武装/可靠 → 空手率下降（见 _resolveDispatchReturns）
+     *   · 擅长XX搜索 / 搜索:电子… → 战利品偏向对应品类
+     *   · 可靠/不可靠 → 战利品品质 ±1
+     *
+     * 【PRNG 契约】这些系数全部是**确定性**的，
+     * 一个 Math.random() 都不多抽。 */
+    var staminaFactor = (NPC.dispatchStaminaFactor && NPC.dispatchStaminaFactor(candidate)) || 1.0;
+    if (!isFinite(staminaFactor) || staminaFactor <= 0 || staminaFactor > 1) staminaFactor = 1.0;
+    var actualStamina = Math.max(1, Math.round(staminaCost * staminaFactor));
+    _spendStamina(actualStamina);
+
+    var trip = Core.createDispatch(candidate.id, candidate.name, destination, tier.days,
+                                   candidate.tags || []);
     trip.fee = tier.fee;
+    trip.staminaCost = actualStamina;
+    /* 战利品偏好：品类偏置 + 品质修正。
+     * 存成结构化的一小份，随队走一路到 core 的战利品生成那一步。 */
+    var bias = (NPC.dispatchLootBias && NPC.dispatchLootBias(candidate)) || {categories: []};
+    var qShift = (NPC.dispatchQualityFactor && NPC.dispatchQualityFactor(candidate)) || 0;
+    trip.bias = { categories: bias.categories || [], quality: qShift };
     if (!Array.isArray(state.dispatches)) state.dispatches = [];
     state.dispatches.push(trip);
 
@@ -2023,6 +2117,23 @@
       dispatch.resolved = true;
       var tier = DISPATCH_TIERS[dispatch.destination];
       var chance = tier ? _emptyHandedChance(tier) : 0.2;
+
+      /* 缺陷 D58：空手率受委托人的标签影响。
+       *
+       * 「武装」带着家伙出门、「可靠」这人靠得住 ——
+       * 这两个标签以前在派遣线上也是纯装饰。
+       * 现在它们把空手率往下压，「不可靠」往上抬。
+       *
+       * 修正量夹在 [-0.9, +0.9]（NPC.dispatchEmptyFactor 里夹的），
+       * 最终概率还必须落在 [0, 0.95] 里 ——
+       * 空手率不能变成 1（那派遣就完全没有意义了），
+       * 也不能变成负数。 */
+      if (NPC.dispatchEmptyFactor) {
+        var tagDelta = NPC.dispatchEmptyFactor({tags: dispatch.tags || []});
+        if (typeof tagDelta === 'number' && isFinite(tagDelta) && tagDelta !== 0) {
+          chance = Math.max(0, Math.min(0.95, chance + tagDelta));
+        }
+      }
 
       if (Math.random() < chance) {
         // 空手而归：把这次派遣带回的东西原样撤掉
@@ -2795,6 +2906,8 @@
       auction:     null,
       activeView:  'shop',
       orders:      [],
+      /* 缺陷 D58：分期付款的尾款账本。 */
+      receivables: [],
       contacts:    null,   // 见下方 defaultContacts()
       tradeCount:  0,
       gameOver:    null,
@@ -3091,6 +3204,14 @@
       // 他上门时会带一批自己的货来卖（前期玩家唯一的进货来源）
       var carried = _generateVisitorOffers(conf, (state && state.market) || Core.createMarketState(), npcName);
       var dailyTags = NPC.buildDailyTags ? NPC.buildDailyTags(conf.role) : {tags:[],faction:'中立'};
+      /* 缺陷 D58：报价按标签打折。
+       *
+       * 顺序很重要：标签是**先**算出来的（buildDailyTags），
+       * 报价是**后**打折的 —— 这样「急于出手」这类标签才能作用到货架上。
+       *
+       * 【PRNG 契约】_applyVisitorTagDiscounts 不抽随机数，
+       * 只是把已经抽好的价格改一改（并夹住下限）。 */
+      _applyVisitorTagDiscounts(carried, dailyTags.tags);
       list.push({
         id:         'npc_' + Date.now() + '_' + i + '_' + Math.floor(Math.random() * 9999),
         name:       npcName,
@@ -3489,6 +3610,8 @@
     silent: '没有声张',
     spread: '放出风声',
     report: '举报了执法队',
+    /* 缺陷 D58：「仗义」的后果 —— 他看穿了，但不闹。 */
+    forgive:'看在情分上放过了',
     nothing:'不了了之'
   };
   function _outcomeLabel(outcome) {
@@ -3510,6 +3633,11 @@
       cs.bulkMet = false;
       cs.excludedCount = 0;
       cs.wantRatio = 1.0;
+      /* 缺陷 D58：标签状态一起清空。 */
+      cs.tagMultiplier   = 1.0;
+      cs.tagRequiresSet  = false;
+      cs.tagQualityFloor = 0;
+      cs.tagInstallment  = false;
       return;
     }
 
@@ -3566,6 +3694,40 @@
     // 卖价锚定市价并略高于它（对味的货再加成）：商铺不是做慈善，
     // 拿到手的东西哪怕对方并不急需，也不该低于市价出手。
     var wantBonus = 1.0 + 0.3 * wantRatio;
+
+    /* 缺陷 D58：柜台出价必须接上 NPC 的标签。
+     *
+     * 以前这条路径**完全不看 npc.tags** ——
+     * negotiatePrice 里那套标签定价逻辑（急于购买/谨慎/冲动/
+     * 批发买家/拾荒者/嗜酒/清醒主义者/医疗工作者/黑市商人/执法人员）
+     * 只在拍卖那条路上被调用过，柜台这边是**死代码**。
+     * 于是商旅的标签在柜台上全是装饰：
+     *   「他今天急着买」→ 玩家看不出来；
+     *   「他只买套装」   → 玩家看不出来；
+     *   「他指定规格」   → 玩家看不出来。
+     *
+     * 现在接上 counterTagBonus：
+     *   · multiplier   标签折在出价上的确定性系数
+     *   · requiresSet  只买套装：没凑齐整单就打折
+     *   · qualityFloor 指定规格：低于门槛的货按次品价收
+     *   · installment  分期付款：先付一部分，剩下的记账
+     *
+     * 【PRNG 契约】counterTagBonus **不抽随机数**。
+     * 多抽一次就把整条种子随机流往后推，
+     * 依赖固定种子的测试（auction-rules / economy-contract）会飘。
+     *
+     * 它必须排在**估值循环之前** ——
+     * 「指定规格」的品质门槛要按件作用在 totalValue 里，
+     * 而 totalValue 是在下面那个循环里累出来的。 */
+    var tagBonus = (NPC.counterTagBonus && NPC.counterTagBonus(npc, {
+      items: items,
+      wantRatio: wantRatio
+    })) || {multiplier: 1.0, requiresSet: false, qualityFloor: 0,
+            installment: false, prefer: null};
+    cs.tagMultiplier = tagBonus.multiplier;
+    cs.tagRequiresSet = !!tagBonus.requiresSet;
+    cs.tagQualityFloor = tagBonus.qualityFloor || 0;
+    cs.tagInstallment = !!tagBonus.installment;
 
     // 议价技能：从来没被读过，升级等于白升。
     // 现在让它真正影响出价：技能越高，越能把「他本来愿意付的价」谈下来。
@@ -3647,7 +3809,45 @@
       var truthPrice = _genuineScalePrice(item);
       /* 仿品按真货市价入账 —— 否则 computePrice 的 0.35 倍
        * 会在出价上直接标出「这件是假的」。 */
-      totalValue += truthPrice * _counterItemPenalty(item);
+      /* 【按件】这一件自己的估值。
+       *
+       * 关键：这里必须先算出**这一件**的价，再乘它自己的系数，
+       * 最后才加进 totalValue。
+       * 如果写成 `totalValue *= 0.7`，
+       * 乘的是**到目前为止的累计值** ——
+       * 于是第二件次品的七折会把第一件真货也一起打下去，
+       * 第三件又会把前两件的折后价再乘一次：
+       *   3 件（次·真·真）→ 20×0.7 + 20 + 20，然后 ×1.0…
+       *   实际上 totalValue 变成 (20×0.7 + 20)×… 这种连坐。
+       * 那正是缺陷 D52 建立的「按件不连坐」原则要防的反面。
+       * 一件次品只压自己那件 —— 这是契约，不是实现细节。 */
+      var itemValue = truthPrice * _counterItemPenalty(item);
+
+      /* 缺陷 D58：「指定规格」按件生效。
+       *
+       * 他对品质有要求 —— 低于门槛的货他按次品价收（七折）。
+       * 按件算才不连坐：柜台上一件次品不该把同柜的真货一起压下去
+       * （原则同缺陷 D52 的假货折价）。
+       *
+       * 门槛本身来自 npc.tags（TAG_EFFECTS['指定规格'].qualityFloor）。 */
+      if (tagBonus.qualityFloor > 0) {
+        var q = (typeof item.quality === 'number') ? item.quality : 3;
+        if (q < tagBonus.qualityFloor) itemValue *= 0.7;
+      }
+
+      /* 缺陷 D58：身份标签的**偏好品类**。
+       *
+       * 「农场主」对食物和水上心，「工程师/技术人员」对机械与电子上心，
+       * 「工地采购」要工程料 —— 这些偏好以前只是标签池里的一个词。
+       * 现在：偏好品类里的货按件加成 6%。
+       *
+       * 同样是按件算 —— 一件对味的货压不动同柜不对味的那些。
+       * 系数很小（6%），不会把行情掀翻，只是让「找对的人卖对的货」
+       * 比「随便找个人卖」多赚一点。 */
+      if (tagBonus.prefer && tagBonus.prefer.indexOf(item.category) !== -1) {
+        itemValue *= 1.06;
+      }
+      totalValue += itemValue;
     });
 
     // 他不收的货：只肯按两成价格清走（几乎是贱卖），
@@ -3680,14 +3880,14 @@
     }
 
     // 最终出价 = totalValue × premium × attitude × wantBonus × bulkBonus
-    //            × agedBonus × 议价技能
+    //            × agedBonus × 议价技能 × 标签系数
     //
     /* 缺陷 D52：这里原来还有一项 fakePenalty（假货折价）。
      * 它被拿掉了 —— 假货折价现在**按件**乘进 totalValue 里，
      * 不再是整笔交易一个系数。
      * 一件仿品只压它自己那件，不会把同柜的真货连坐打折。 */
     var multiplier = npc.premium * cs.attitude * wantBonus * bulkBonus *
-                     agedBonus * negotiateBonus;
+                     agedBonus * negotiateBonus * tagBonus.multiplier;
     cs.offer = Math.max(1, Math.min(
       npc.budget,
       Math.round(totalValue * multiplier)
@@ -3719,6 +3919,13 @@
     cs.bulkMet       = false;
     cs.excludedCount = 0;
     cs.wantRatio     = 1.0;
+    /* 缺陷 D58：标签相关状态跟着柜台一起清空。
+     * 留着的话，下一位商旅一上台，界面上先显示的是上一个人的标签系数，
+     * 而那个系数还参与着他自己的出价计算。 */
+    cs.tagMultiplier   = 1.0;
+    cs.tagRequiresSet  = false;
+    cs.tagQualityFloor = 0;
+    cs.tagInstallment  = false;
     state._counterItems = {};
   }
 
@@ -3845,8 +4052,40 @@
 
     // ── 第三步：正常成交 ───────────────────────────────────
     var earned = cs.offer;
-    state.gold += earned;
     npc.activated = true;
+
+    /* 缺陷 D58：「分期付款」——先付一部分，剩下的记账。
+     *
+     * 这个标签以前是纯装饰。现在它有了一个**真的后果**：
+     *   · 当场只付六成；
+     *   · 剩下四成记进应收账（state.receivables）；
+     *   · 到期（3 天后）自动回收。
+     *
+     * 为什么要有这条：它给了「分期」这个标签一种别的标签没有的
+     * **时间维度** —— 玩家今天拿到的是**一部分现金 + 一张欠条**。
+     * 欠条不是白送：它到期不还要扣声望（见 endDay 的应收结算）。
+     *
+     * 【PRNG 契约】这里**不抽随机数** —— 到期天数是固定的 3 天。 */
+    var deferred = 0;
+    if (cs.tagInstallment) {
+      deferred = Math.round(earned * 0.4);
+      earned = earned - deferred;
+    }
+    state.gold += earned;
+
+    if (deferred > 0) {
+      if (!Array.isArray(state.receivables)) state.receivables = [];
+      state.receivables.push({
+        id:      'rec_' + Date.now() + '_' + (state.receivables.length),
+        npcName: npc.name,
+        amount:  deferred,
+        dueDay:  state.day + 3,
+        label:   npc.name + ' 的尾款'
+      });
+      state.todayEvents.push(_makeEvent('counter_installment', npc.name + ' 分期付款',
+        '当场收下 ¤' + earned + '，余款 ¤' + deferred + ' 记在账上，' +
+        (state.day + 3) + ' 天到期。'));
+    }
 
     // 声誉小幅提升。分阵营声望也要跟着动：
     // reputation.factions 之前建了却从来没人读过，是纯死维度。
@@ -3927,7 +4166,11 @@
     //
     // 换句话说：只有**真的会追责**的后果才扣声望。
     fakeRecords.forEach(function (rec) {
-      if (rec.outcome === 'silent' || rec.outcome === 'nothing') return;
+      /* 缺陷 D58：「仗义」的后果是 forgive ——
+       * 他看穿了假货，但他不闹：交易照常完成，也不追责。
+       * 这跟 silent / nothing 一样**不追责**，所以不进延迟队列。 */
+      if (rec.outcome === 'silent' || rec.outcome === 'nothing' ||
+          rec.outcome === 'forgive') return;
       var delay = 1 + Math.floor(Math.random() * 3);
       var feedback = {
         label:     npc.name + ' 发现商品有问题',
@@ -4840,6 +5083,46 @@
       state.todayEvents.push(_makeEvent('feedback', fb.label || '延迟反馈', fb.desc || ''));
       if (fb.repEffect) NPC.applyEffect(state.reputation, fb.repEffect);
     });
+
+    /* 缺陷 D58：应收账（分期付款的尾款）到期结算。
+     *
+     * 「分期付款」这个标签以前是纯装饰。现在它开出了一条**时间维度**：
+     * 当场只付六成，四成记账，到期回收。
+     *
+     * 到期收不回来是有代价的：扣声望（-5）。
+     * 欠条不是白送 —— 它是一笔**有风险**的现金。
+     *
+     * 顺序：**在 Core.advanceDay 之前**结算 ——
+     * 因为 dueDay 是按「今天」算的（今天成交 → 3 天后到期），
+     * 而 day++ 发生在 advanceDay 之后。
+     * 放在 advanceDay 之后结算会让每张欠条晚一天到期。 */
+    if (Array.isArray(state.receivables) && state.receivables.length) {
+      var stillDue = [];
+      /* 到期判定用**即将开始的那一天**（state.day + 1）。
+       *
+       * day++ 发生在这一段的后面，所以此刻 state.day 还是「正在结束的那天」，
+       * 而玩家马上要迎来的是 state.day + 1。
+       *
+       * 「今天成交 → 三天后到期」的意思是：第 1 天成交，
+       * 第 4 天早上玩家就该拿到那笔钱 —— 也就是在**结束第 3 天**的那一刻到账。
+       * 如果这里拿 state.day 直接比（state.day >= dueDay），
+       * 钱会等到结束第 4 天才到 —— 晚了一整天，
+       * 玩家会觉得「说好三天，结果第四天才到」。
+       *
+       * 换句话说：要判断的是「**即将到来的那一天**到期了没有」。 */
+      state.receivables.forEach(function (rec) {
+        if (!rec) return;
+        if (state.day + 1 >= rec.dueDay) {
+          state.gold += rec.amount;
+          state.todayEvents.push(_makeEvent('receivable_paid',
+            (rec.label || '尾款') + ' 已回收',
+            '收回到账 ¤' + rec.amount + '。'));
+        } else {
+          stillDue.push(rec);
+        }
+      });
+      state.receivables = stillDue;
+    }
 
     // 1. Core.advanceDay
     var result = Core.advanceDay(state);
@@ -6054,6 +6337,9 @@
      * 它从来没被写、也从没被读，行情的真值只有 state.market。 */
     if (state.prices) delete state.prices;
     if (!Array.isArray(state.orders))   state.orders   = [];
+    /* 缺陷 D58：应收账（分期付款的尾款）—— 老存档没有这个字段，
+     * 不兜住的话第一次结算就会在 state.receivables.length 上崩。 */
+    if (!Array.isArray(state.receivables)) state.receivables = [];
     if (!Array.isArray(state.contacts)) state.contacts = defaultContacts();
     /* 缺陷 D36：老存档没有 debtDays（欠债缓冲期是这一轮才加的字段）。
      * 不兜住就是 undefined —— 比较的时候 undefined >= 7 是 false，

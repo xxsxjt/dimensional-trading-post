@@ -30,20 +30,24 @@ const MUTATIONS = [
     /* D52：折价又变成整笔交易一个系数 —— 一件仿品连坐全部真货。 */
     name: 'M1 折价又变回整笔一个系数（真货被连坐打折）',
     file: SHOP,
-    from: `      totalValue += truthPrice * _counterItemPenalty(item);`,
-    to: `      if (_counterItemPenalty(item) < 1) {
+    /* 锚点跟着 D58 的重构走 ——
+     * 现在是先算这一件的 itemValue，再加进 totalValue。
+     * 变回连坐的写法是：折价不乘在 itemValue 上，
+     * 而是取所有件里最狠的那个系数，最后乘在整笔上。 */
+    from: `      var itemValue = truthPrice * _counterItemPenalty(item);`,
+    to: `      var itemValue = truthPrice;
+      if (_counterItemPenalty(item) < 1) {
         globalFakePenalty = Math.min(globalFakePenalty, _counterItemPenalty(item));
-      }
-      totalValue += truthPrice;`
+      }`
   },
   {
     /* D52：折价既按件算、又被塞进乘数链 —— 双重折价。 */
     name: 'M2 折价既按件又塞回乘数链（双重折价）',
     file: SHOP,
     from: `    var multiplier = npc.premium * cs.attitude * wantBonus * bulkBonus *
-                     agedBonus * negotiateBonus;`,
+                     agedBonus * negotiateBonus * tagBonus.multiplier;`,
     to: `    var multiplier = npc.premium * cs.attitude * wantBonus * bulkBonus *
-                     agedBonus * negotiateBonus *
+                     agedBonus * negotiateBonus * tagBonus.multiplier *
                      (items.reduce(function (acc, it) {
                        return Math.min(acc, _counterItemPenalty(it));
                      }, 1.0));`
