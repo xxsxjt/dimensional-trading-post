@@ -274,6 +274,7 @@ const TEST_SUITES = [
   ['faction-decay-contract', 'tests/faction-decay-contract.cjs'],
   ['rep-consequence-contract', 'tests/rep-consequence-contract.cjs'],
   ['contraband-visibility-contract', 'tests/contraband-visibility-contract.cjs'],
+  ['auction-crate-awareness-contract', 'tests/auction-crate-awareness-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -3855,6 +3856,96 @@ ok('D63 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /contraband-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * D65：拍卖竞拍者对「箱里是什么」完全无知
+ *
+ * D63 / D64 修的是「玩家看不见违禁品」。
+ * 这一章是**反方向**：玩家看得见（线索面板写着「拆过封条的无票据」），
+ * NPC 却看不见。
+ *
+ * 根因：_npcAuctionBid 传给 negotiatePrice 的 item 只有
+ *       { basePrice, auctionBid: true }
+ * 而 npc.js 的拍卖分支判的是 _isContraband(item) / _isAlcohol(item) ——
+ * 对一个空壳 item 恒为 false，于是「黑市商人抬价」「执法人员拒收」
+ * 这两行是**死分支**，从来没执行过。
+ *
+ * 修法：拍卖状态带 crate（品类 + 有没有违禁品），
+ *       竞拍者据此判断；crate 与线索同源，NPC 不比玩家多知道。
+ * ═══════════════════════════════════════════════════════════ */
+ok('D65 拍卖状态必须带 crate（箱子内容描述）',
+  /crate\s*:\s*_auctionCrate\s*\(\s*tier\s*\)/.test(shopSrc63),
+  '没有 crate = 竞拍者对箱内内容一无所知，执法人员永远照拍违禁品');
+ok('D65 旧存档迁移必须给存量拍卖局补 crate',
+  /if\s*\(\s*!\s*auc\.crate\s*\)\s*auc\.crate\s*=\s*_auctionCrate\s*\(\s*auc\.tier\s*\)/.test(shopSrc63),
+  '不补 = 存量档上的竞拍者仍然是瞎子');
+ok('D65 crate 的品类必须与线索同源（_auctionTierCategories）',
+  (() => {
+    const m = /function _auctionCrate[\s\S]*?\n  \}/.exec(shopSrc63);
+    return !!m && /_auctionTierCategories\s*\(\s*tier\s*\)/.test(m[0]);
+  })(),
+  '另起炉灶自己算一份 = NPC 和玩家各说各话');
+ok('D65 crate.contraband 只由 categories 里有 illegal 决定',
+  /function _auctionCrate[\s\S]*?\n  \}/.test(shopSrc63) &&
+  /contraband:\s*cats\.indexOf\('illegal'\)\s*!==\s*-1/.test(shopSrc63),
+  '按奖池里某件货的 illegal 标签判 = NPC 比玩家多知道，玩家看不懂对面为什么不出手');
+ok('D65 商店必须把 crate 交给竞拍者',
+  /crate\s*:\s*auc\.crate\s*\|\|\s*null/.test(shopSrc63),
+  '不传 = 商店这一层就把箱子内容吃掉了');
+ok('D65 不许再有「只传空壳 item」的竞拍调用',
+  !/NPC\.negotiatePrice\s*\(\s*npc\s*,\s*\{\s*basePrice\s*:\s*auc\.basePrice\s*,\s*auctionBid\s*:\s*true\s*\}/.test(shopSrc63),
+  '空壳 item = D65 的根，必须已经不在了');
+ok('D65 npc 侧拍卖分支必须读 crate',
+  /function negotiatePrice[\s\S]{0,2500}?var\s+crate\s*=\s*item\.crate\s*\|\|\s*null/.test(npcSrc63),
+  '不读 crate = 拍卖分支退回瞎猜');
+ok('D65 执法人员必须按箱内违禁品拒拍',
+  /if\s*\(\s*tags\.indexOf\('执法人员'\)\s*!==\s*-1\s*&&\s*seesContraband\s*\)\s*return\s*0/.test(npcSrc63),
+  '不拒拍 = 该拒的没拒，玩家看到「对面没人跟价」却不知道原因');
+ok('D65 黑市商人必须按箱内违禁品抬价',
+  /if\s*\(\s*tags\.indexOf\('黑市商人'\)\s*!==\s*-1\s*&&\s*seesContraband\s*\)\s*bid\s*\*=\s*rand\(1\.2,\s*1\.5\)/.test(npcSrc63),
+  '不抬价 = 该抬的没抬');
+ok('D65 清醒主义者必须按箱内酒类拒拍',
+  /if\s*\(\s*tags\.indexOf\('清醒主义者'\)\s*!==\s*-1\s*&&\s*seesAlcohol\s*\)\s*return\s*0/.test(npcSrc63),
+  '嗜酒 / 清醒主义者跟执法人员是同一类死分支，一起修');
+ok('D65 违禁判据不许只看 contraband 标志（categories 也算）',
+  /function _crateHasContraband[\s\S]{0,600}?crate\.categories\.indexOf\('illegal'\)\s*!==\s*-1/.test(npcSrc63),
+  '只看标志 = 标志一丢又开始乱拍；categories 才是玩家看得见的那份信息');
+ok('D65 拍卖界面必须写明「箱里有违禁品」',
+  /crate\s*&&\s*crate\.contraband/.test(uiSrc63) && /箱里有违禁品/.test(uiSrc63),
+  '不写 = 玩家不知道对面为什么不跟价');
+
+/* ── D65：变异套件必须真的在守门 ─────────────────────────── */
+const crateMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/auction-crate-awareness-contract-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const crateMutOut = (crateMut.stdout || '') + (crateMut.stderr || '');
+const crateMutTotal = (crateMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const crateMutCaught = Number(crateMutTotal[1] || 0);
+const crateMutAll = Number(crateMutTotal[2] || 0);
+const crateMutMissed = (crateMutOut.match(/^MISSED/gm) || []).length;
+const crateMutSkipped = (crateMutOut.match(/^SKIP/gm) || []).length;
+ok('D65 变异套件全部变异都被抓住',
+  crateMut.status === 0 && crateMutAll > 0 &&
+  crateMutCaught === crateMutAll && crateMutMissed === 0 && crateMutSkipped === 0,
+  '抓住 ' + crateMutCaught + '/' + crateMutAll + '，漏 ' + crateMutMissed + '，跳过 ' + crateMutSkipped);
+
+/* ── D65：测试文件必须存在并登记 ─────────────────────────── */
+ok('D65 拍卖箱内容知情权回归文件存在',
+  existsSync(resolve(root, 'tests/auction-crate-awareness-contract.cjs')));
+ok('D65 拍卖箱内容知情权变异测试文件存在',
+  existsSync(resolve(root, 'tests/auction-crate-awareness-contract-mutation.cjs')));
+ok('D65 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:auction:crate'] && pkg.scripts['test:auction:crate:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D65 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /auction-crate-awareness-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

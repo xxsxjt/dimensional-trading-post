@@ -1959,6 +1959,28 @@
       }, '本档上限 ¤' + bidCap.toLocaleString() + '（奖池里最贵的货就值这个价）'));
     }
 
+    /* 缺陷 D65：箱里装的是什么，必须写出来。
+     *
+     * 线索写的是「这箱货的来历」（箱底清单、拣货单），
+     * 但玩家真正要判断的是「这箱里有没有违禁品」——
+     * 那决定了执法人员会不会跟价、黑市商人会不会抬价。
+     *
+     * 以前这个信息**只存在于数据里**（D45 修好了线索可见），
+     * 但没人把「这一档有 illegal 品类」明确告诉玩家。
+     * 于是玩家看到「这一轮对面没人跟价」，
+     * 不知道是自己出价不够、还是对面没人想要这箱货 ——
+     * 这跟 D63 之前「看不出是违禁品却被拒收」是同一种毛病。
+     *
+     * 现在写一行：箱里有违禁品。
+     * 玩家据此知道「对面不跟价是应该的」，而且知道自己在买什么。
+     */
+    var crate = s.crate || null;
+    if (crate && crate.contraband) {
+      container.appendChild(el('p', {
+        style: 'margin:6px 0 0;font-size:12px;color:#ff8ea0;',
+      }, '⚡ 箱里有违禁品：执法人员不会跟价，黑市商人会加价。'));
+    }
+
     if (s.ended) {
       container.appendChild(el('b', {
         style: 'color:' + (s.won ? PHOSPHOR : '#ff7e8e') + ';font-size:13px;',

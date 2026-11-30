@@ -346,6 +346,45 @@
     var tags=item.tags||[];
     return tags.indexOf('illegal')!==-1;
   }
+  /* 缺陷 D65：拍卖语境下「这箱里装的是什么」。
+   *
+   * 以前拍卖传给 negotiatePrice 的 item 只有 { basePrice, auctionBid:true } ——
+   * 没有 category、没有 tags、没有 contraband。
+   * 于是下面这两行：
+   *     if(tags.indexOf('黑市商人')!==-1&&_isContraband(item))bid*=rand(1.2,1.5);
+   *     if(tags.indexOf('执法人员')!==-1&&_isContraband(item))return 0;
+   * 里的 _isContraband(item) **恒为 false** —— 它们是**死分支**。
+   *
+   * 后果：拍卖奖池里明明有炸药块、伪造证件、手枪（high 档 5 件里 3 件是违禁品），
+   * 但竞拍者对「箱里是什么」**毫无概念**：
+   *   · 执法人员照样举牌拍违禁品 —— 该拒的没拒
+   *   · 黑市商人对违禁品不抬价 —— 该抬的没抬
+   *
+   * 更荒唐的是：线索系统（D45）已经把「这一箱里有违禁品」告诉玩家了，
+   * 玩家看得见箱底清单写着「拆过封条的无票据」，
+   * NPC 却连箱里有没有违禁品都不知道。
+   *
+   * 现在拍卖把**箱内的东西**一起传进来：crate 字段（品类数组 + 是否含违禁品）。
+   * 于是：
+   *   · 箱里有违禁品 → 执法人员**拒拍**（这一轮不出手）
+   *   · 箱里有违禁品 → 黑市商人**抬价**（违禁品是他的生意）
+   *   · 箱里有酒      → 嗜酒 / 清醒主义者的老规矩也终于生效
+   *   · 箱里有药品    → 医疗工作者的老规矩也终于生效
+   *
+   * 判据跟柜台侧共用同一套 _isContraband / _isAlcohol / _isMedicine，
+   * 不另立一套 —— 两边判得不一样就会出现「柜台拒收、拍卖照收」。
+   */
+  function _crateHasContraband(crate){
+    if(!crate)return false;
+    if(crate.contraband===true)return true;
+    if(Array.isArray(crate.categories)&&crate.categories.indexOf('illegal')!==-1)return true;
+    return false;
+  }
+  function _crateHasCategory(crate,cat){
+    if(!crate)return false;
+    if(Array.isArray(crate.categories)&&crate.categories.indexOf(cat)!==-1)return true;
+    return false;
+  }
   function negotiatePrice(npc,item,basePrice){
     var tags=npc.tags||[];
     var price=basePrice;
@@ -369,14 +408,39 @@
     // （目录里确实没有 type === 'auction' 的物品，因为拍卖传的本来就不是物品）。
     if(item&&item.auctionBid){
       var bid=basePrice;
+      /* 缺陷 D65：箱内的东西现在**看得见**了。
+       *
+       * 以前这里判的是 _isAlcohol(item) / _isContraband(item)，
+       * 而拍卖传进来的 item 只有 { basePrice, auctionBid:true } ——
+       * 所以这两条判据恒为 false，
+       * 「嗜酒」「黑市商人」「清醒主义者」「执法人员」「医疗工作者」
+       * 在拍卖上的规矩全是**死分支**。
+       *
+       * 现在先算出「这箱里有什么」，再据此判。
+       * crate 就是拍卖状态里新加的箱子内容描述。 */
+      var crate=item.crate||null;
+      var crateAlcohol = _crateHasCategory(crate,'alcohol');
+      var crateContraband = _crateHasContraband(crate);
+      var crateMedicine = _crateHasCategory(crate,'medicine');
+      /* 旧存档没有 crate 字段 —— 那就退回原来的判据（对空 item 仍然是 false），
+       * 行为与修复前一致，不会因为存档升级而突然换一批竞拍者。 */
+      var seesAlcohol = crate ? crateAlcohol : _isAlcohol(item);
+      var seesContraband = crate ? crateContraband : _isContraband(item);
+      var seesMedicine = crate ? crateMedicine : _isMedicine(item);
       if(tags.indexOf('急于购买')!==-1)bid*=rand(1.15,1.45);
       if(tags.indexOf('冲动')!==-1)bid*=rand(1.05,1.35);
-      if(tags.indexOf('嗜酒')!==-1&&_isAlcohol(item))bid*=rand(1.2,1.6);
-      if(tags.indexOf('黑市商人')!==-1&&_isContraband(item))bid*=rand(1.2,1.5);
-      if(tags.indexOf('医疗工作者')!==-1&&_isMedicine(item))bid*=rand(1.05,1.25);
+      if(tags.indexOf('嗜酒')!==-1&&seesAlcohol)bid*=rand(1.2,1.6);
+      if(tags.indexOf('黑市商人')!==-1&&seesContraband)bid*=rand(1.2,1.5);
+      if(tags.indexOf('医疗工作者')!==-1&&seesMedicine)bid*=rand(1.05,1.25);
       // 清醒主义者对酒拒绝；执法人员拒绝违禁品
-      if(tags.indexOf('清醒主义者')!==-1&&_isAlcohol(item))return 0;
-      if(tags.indexOf('执法人员')!==-1&&_isContraband(item))return 0;
+      if(tags.indexOf('清醒主义者')!==-1&&seesAlcohol)return 0;
+      /* 缺陷 D65：执法人员拒拍违禁品 —— 这一条以前**从来没生效过**。
+       *
+       * 现在真的生效了：箱里有违禁品，执法人员这一轮**不出手**。
+       * 后果是玩家能观察到「这一轮对面没人跟价」，
+       * 而箱底清单上写着「拆过封条的无票据」——
+       * 玩家知道为什么没人跟。 */
+      if(tags.indexOf('执法人员')!==-1&&seesContraband)return 0;
       // 谨慎与拾荒者在拍卖上也会举牌，只是抬得少
       if(tags.indexOf('谨慎')!==-1)bid*=rand(0.95,1.1);
       if(tags.indexOf('拾荒者')!==-1)bid*=rand(0.9,1.05);

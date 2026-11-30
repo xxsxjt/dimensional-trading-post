@@ -1981,6 +1981,10 @@
     var auc = state.auction;
     if (!auc || typeof auc !== 'object') return;
     if (!auc.tier || !AUCTION_POOL[auc.tier]) return;
+    /* 缺陷 D65：旧存档的拍卖局没有 crate 字段 ——
+     * 补上，否则那一局的竞拍者仍然对箱内内容一无所知
+     * （新开的一局从 _createAuctionState 起就有了）。 */
+    if (!auc.crate) auc.crate = _auctionCrate(auc.tier);
     var clues = Array.isArray(auc.clues) ? auc.clues : [];
     /* 新格式的线索带 categories 字段。已经有它的就不用动。 */
     var needRebuild = clues.length === 0;
@@ -4819,6 +4823,43 @@
     return cats;
   }
 
+  /* 缺陷 D65：箱子里装的是什么 —— 竞拍者也得看得见。
+   *
+   * 以前竞拍者对箱子内容**毫无概念**：
+   * _npcAuctionBid 传给 negotiatePrice 的 item 只有 { basePrice, auctionBid:true }，
+   * 于是 npc 侧那两行「黑市商人抬价」「执法人员拒收」是**死分支**。
+   *
+   * 现在把箱子内容描述成 crate 一起传过去：
+   *   categories —— 这一档奖池里出现的品类
+   *   contraband —— 箱子里有没有违禁品
+   *
+   * 【与线索同源 · NPC 不能比玩家多知道】
+   * crate.categories 直接用 _auctionTierCategories(tier)，
+   * 那正是线索分组的输入 —— 所以「玩家看到的清单」和「NPC 知道的品类」
+   * 必然一致。
+   *
+   * crate.contraband **只按 categories 里有没有 illegal 来定**，
+   * 不按奖池里某件货的 illegal 标签来定。理由：
+   *   奖池里 morphine（category=medicine，tags 含 illegal）
+   *   和 lockpick_set（category=equipment，tags 含 illegal）
+   *   的「违禁」只体现在**标签**上，而线索只讲品类 ——
+   *   玩家从清单上**看不出**这一箱里有管制药品。
+   *   如果 NPC 按标签判，玩家就会撞上「对面没人跟价，但我看不出为什么」，
+   *   那跟 D63 之前「看不出是违禁品却被拒收」是同一种毛病。
+   *
+   * 所以判据是：**NPC 知道的 = 玩家能看到的**。
+   * 玩家看得见 illegal 品类 → 执法人员拒拍、黑市商人抬价；
+   * 玩家看不见的 → NPC 也不该知道。
+   */
+  function _auctionCrate(tier) {
+    var cats = _auctionTierCategories(tier);
+    return {
+      tier: tier,
+      categories: cats,
+      contraband: cats.indexOf('illegal') !== -1
+    };
+  }
+
   /* 把这一档的品类分组，每组一条线索。
    * 组的并集必须等于全部品类 —— 这是「线索不说谎」的契约。 */
   function _auctionClueGroups(tier) {
@@ -4882,6 +4923,9 @@
       tier:          tier,
       containerName: names[Math.floor(Math.random() * names.length)],
       clues:         clues,
+      /* 缺陷 D65：箱子内容写进拍卖状态 ——
+       * 竞拍者据此知道自己在拍什么（详见 _auctionCrate 的说明）。 */
+      crate:         _auctionCrate(tier),
       basePrice:     base,
       currentBid:    base,
       currentLeader: null,
@@ -5052,7 +5096,20 @@
      * 玩家跟价永远有货可兑 —— 竞拍才回到「博弈」而不是「罚站」。 */
     var cap = _auctionBidCap(auc);
     auc.competitors.forEach(function (npc) {
-      var aiMax = NPC.negotiatePrice(npc, { basePrice: auc.basePrice, auctionBid: true }, auc.basePrice);
+      /* 缺陷 D65：把**箱内是什么**一起告诉竞拍者。
+       *
+       * 以前这里传的是 { basePrice, auctionBid:true } —— 一个空壳，
+       * 于是 npc 侧那两行「黑市商人抬价」「执法人员拒收」永远不命中。
+       *
+       * 现在带上 crate：执法人员看到箱里有违禁品就**不举牌**，
+       * 黑市商人看到就**抬价**。
+       * 玩家能从「这一轮对面没人跟」里读出信息，
+       * 而线索面板已经告诉玩家箱底清单写着什么 —— 两边终于对得上。 */
+      var aiMax = NPC.negotiatePrice(npc, {
+        basePrice: auc.basePrice,
+        auctionBid: true,
+        crate: auc.crate || null
+      }, auc.basePrice);
       if (typeof aiMax === 'number' && aiMax > auc.currentBid && Math.random() > 0.45) {
         var next = auc.currentBid + auc.minIncrement;
         if (next > cap) return;
@@ -5987,6 +6044,9 @@
         if (aucWrap) aucWrap.style.display = '';
         UI.renderAuction(aucEl, {
           containerName: auc.containerName, tier: auc.tier, clues: auc.clues,
+          /* 缺陷 D65：箱子内容（品类 + 有没有违禁品）要交给界面，
+           * 玩家才知道对面为什么不跟价。 */
+          crate: auc.crate || null,
           currentBid: auc.currentBid, currentBidder: auc.currentLeader || '—',
           minIncrement: auc.minIncrement, round: auc.round, maxRound: auc.maxRounds, ended: false,
           /* 玩家领先时那笔成交价是冻结的，要告诉玩家他能花多少。 */
