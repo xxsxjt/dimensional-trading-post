@@ -280,6 +280,7 @@ const TEST_SUITES = [
   ['contraband-rule-unification-contract', 'tests/contraband-rule-unification-contract.cjs'],
   ['auction-crate-migration-contract', 'tests/auction-crate-migration-contract.cjs'],
   ['visitor-offer-price-band-contract', 'tests/visitor-offer-price-band-contract.cjs'],
+  ['auction-settlement-record-contract', 'tests/auction-settlement-record-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -395,7 +396,8 @@ const REPORTED_SUITE_ITEMS = [
   ['tests/auction-clue-contract.cjs', 18],
   ['tests/appraisal-contract.cjs', 34],
   ['tests/auction-crate-migration-contract.cjs', 10],
-  ['tests/visitor-offer-price-band-contract.cjs', 11]
+  ['tests/visitor-offer-price-band-contract.cjs', 11],
+  ['tests/auction-settlement-record-contract.cjs', 15]
 ];
 ok('报告声明的各套件条数与真实 PASS 条数一致',
   REPORTED_SUITE_ITEMS.every(([rel, n]) => {
@@ -4242,6 +4244,135 @@ ok('D68 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /visitor-offer-price-band-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * 缺陷 D69：拍卖收场记录说谎（提前判定 + 假赢）
+ *
+ * 症状：
+ *   仓库放不下时 —— 事件写「本次不成交，¤X 未扣除」，
+ *   但「上一局」写「你拍到了 · 成交 ¤X」、结局横幅写「拍得！成交 ¤X」。
+ *   玩家一分钱没花、仓库一件货没多，却被告知自己拍到了。
+ *
+ * 兜底收场（换周提前结算）更狠：
+ *   事件写「由 player 拍得」，同样不交货不扣钱。
+ *
+ * 根因：胜负按「出价领先」判定（auc.currentLeader === 'player'），
+ *       而不是按「实际到手」判定。
+ *
+ * 修法：引入 outcome 单一真值源
+ *   won     货入库 + 扣钱
+ *   refused 仓库放不下，不交货不扣钱
+ *   lost    被别人拍走
+ *   void    兜底收场，不交货不扣钱
+ *   playerWon 严格等于 (outcome === 'won')
+ * ═══════════════════════════════════════════════════════════ */
+const shopSrc69 = stripComments(src('src/wasteland-shop.js'));
+const uiSrc69 = stripComments(src('src/wasteland-ui.js'));
+
+ok('D69 胜负不许再按「出价领先」判定',
+  !/playerWon\s*=\s*\(\s*auc\.currentLeader\s*===\s*'player'\s*\)/.test(shopSrc69),
+  '按领先判定 = 仓库放不下也算赢');
+ok('D69 收场必须写 outcome（四态齐全）',
+  (() => {
+    const m = /function _advanceAuctionRound[\s\S]*?\n  \}/.exec(shopSrc69);
+    if (!m) return false;
+    return /var\s+outcome\s*=\s*placed\s*\?\s*'won'\s*:\s*'refused'/.test(m[0]) &&
+           /outcome\s*=\s*'lost'/.test(m[0]);
+  })(),
+  'outcome 是判定与界面之间的唯一真值源');
+ok('D69 playerWon 必须严格等于 outcome===\'won\'',
+  /auc\.playerWon\s*=\s*\(\s*outcome\s*===\s*'won'\s*\)/.test(shopSrc69),
+  'playerWon 只表示「货真的到手了」');
+ok('D69 兜底收场必须记 void 且不算赢',
+  (() => {
+    const m = /function _settlePendingAuction[\s\S]*?\n  \}/.exec(shopSrc69);
+    if (!m) return false;
+    return /auc\.outcome\s*=\s*'void'/.test(m[0]) &&
+           /auc\.playerWon\s*=\s*false/.test(m[0]) &&
+           /_recordAuctionResult\(\s*auc\s*,\s*'void'\s*\)/.test(m[0]);
+  })(),
+  '兜底收场没交货没扣钱，不能算拍到');
+ok('D69 收场快照必须带 outcome',
+  (() => {
+    const m = /function _recordAuctionResult[\s\S]*?\n  \}/.exec(shopSrc69);
+    if (!m) return false;
+    return /outcome\s*:\s*outcome/.test(m[0]) && /playerWon\s*:\s*won/.test(m[0]);
+  })(),
+  '快照没有 outcome，界面就分不出「没拍到的两种」');
+ok('D69 兜底事件不许再写「由 player 拍得」',
+  (() => {
+    const m = /function _settlePendingAuction[\s\S]*?\n  \}/.exec(shopSrc69);
+    if (!m) return false;
+    /* 玩家领先那一支必须走「结算作废」的说法，
+     * 而且那一支里不许出现「由 …… 拍得」——
+     * 那半句是「别人拍走了」的说法，玩家领先时说出来就是假账。
+     *
+     * 只看整个函数是不行的：非玩家那一支**本来就该**有「由 X 拍得」。
+     * 所以要把三元的两个分支切开，单独看玩家那一支。 */
+    const idx = m[0].indexOf("auc.currentLeader === 'player'");
+    if (idx < 0) return false;
+    const q = m[0].indexOf('?', idx);
+    const colon = m[0].indexOf(':', q + 1);
+    if (q < 0 || colon < 0) return false;
+    const playerBranch = m[0].slice(q + 1, colon);
+    return /结算作废/.test(playerBranch) &&
+           !/由/.test(playerBranch) &&
+           !/拍得/.test(playerBranch);
+  })(),
+  '说「由 player 拍得」= 玩家看着自己拍到了，仓库却空着');
+ok('D69 结局横幅必须按 outcome 分出三种收场',
+  (() => {
+    const m = /function renderAuction[\s\S]*?\n  \}/.exec(uiSrc69);
+    if (!m) return false;
+    return /outcome\s*===\s*'won'/.test(m[0]) &&
+           /outcome\s*===\s*'refused'/.test(m[0]) &&
+           /outcome\s*===\s*'void'/.test(m[0]);
+  })(),
+  '横幅只分「赢 / 没赢」= 仓库放不下也说「拍得」');
+ok('D69 「上一局」必须按 outcome 说实话',
+  (() => {
+    const m = /function renderAuction[\s\S]*?\n  \}/.exec(uiSrc69);
+    if (!m) return false;
+    return /last\.outcome/.test(m[0]) &&
+           /你拍到了/.test(m[0]) &&
+           /仓库放不下/.test(m[0]) &&
+           /兜底结算/.test(m[0]);
+  })(),
+  '「上一局」是玩家核对账目那一行，不许说谎');
+ok('D69 旧存档没有 outcome 时必须退回 playerWon（不许崩、不许说谎）',
+  /last\.outcome\s*\|\|\s*\(\s*last\.playerWon\s*\?\s*'won'\s*:\s*'lost'\s*\)/.test(uiSrc69),
+  '老存档没这个字段，界面不能崩也不能反过来瞎报');
+ok('D69 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/auction-settlement-record-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D69 契约测试文件存在',
+  existsSync(resolve(root, 'tests/auction-settlement-record-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D69 变异测试文件存在',
+  existsSync(resolve(root, 'tests/auction-settlement-record-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D69 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:auction:record'] && pkg.scripts['test:auction:record:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D69 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /auction-settlement-record-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

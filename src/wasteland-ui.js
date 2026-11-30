@@ -2008,9 +2008,39 @@
     }
 
     if (s.ended) {
+      /* 缺陷 D69：结局横幅必须按**实际到手**说话。
+       *
+       * 以前这里只有「拍得！」和「未能拍到」两档，
+       * 判据是 s.won —— 而 s.won 以前是「出价领先」，
+       * 于是仓库放不下时（钱没扣、货没入库），
+       * 横幅照样写「拍得！成交 ¤80」。
+       *
+       * 现在按 outcome 说清楚三种收场：
+       *   won      拍到了，货已入库
+       *   refused  你领先了，但仓库放不下 —— 本次不成交，钱没扣
+       *   lost     别人拍走了
+       *   void     兜底收场，没交货也没扣钱
+       *
+       * 旧存档没有 outcome —— 那时按 playerWon 兜底（won / lost）。 */
+      var outcome = s.outcome || (s.won ? 'won' : 'lost');
+      var endText, endColor;
+      if (outcome === 'won') {
+        endText = '拍得！成交 ¤' + (s.currentBid || 0).toLocaleString();
+        endColor = PHOSPHOR;
+      } else if (outcome === 'refused') {
+        endText = '未能拍到（仓库放不下，本次不成交，¤' +
+          (s.currentBid || 0).toLocaleString() + ' 未扣除）';
+        endColor = '#ff8ea0';
+      } else if (outcome === 'void') {
+        endText = '未能拍到（换局提前结算，未交货也未扣款）';
+        endColor = '#ff8ea0';
+      } else {
+        endText = '未能拍到';
+        endColor = '#ff7e8e';
+      }
       container.appendChild(el('b', {
-        style: 'color:' + (s.won ? PHOSPHOR : '#ff7e8e') + ';font-size:13px;',
-      }, s.won ? '拍得！成交 ¤' + (s.currentBid || 0).toLocaleString() : '未能拍到'));
+        style: 'color:' + endColor + ';font-size:13px;',
+      }, endText));
     } else {
       var minBid = (s.currentBid || 0) + (s.minIncrement || 1);
       var bidRow = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
@@ -2059,10 +2089,34 @@
       var settledLabel = last.settledBy === 'rounds' ? '拍数推满，正常结束'
         : last.settledBy === 'week' ? '换周时补拍结束'
         : last.settledBy === 'fallback' ? '兜底结算' : '收场方式未知';
+      /* 缺陷 D69：「你拍到了」必须对应**真的拿到货**。
+       *
+       * 以前这里只看 last.playerWon，而它以前是「出价领先」——
+       * 仓库放不下时（outcome='refused'）钱没扣、货没入库，
+       * 这一行却写着「你拍到了」。
+       *
+       * 现在按 outcome 说清楚：
+       *   won      你拍到了
+       *   refused  没拍到（仓库放不下，本次不成交，钱没扣）
+       *   void     没拍到（兜底结算，未交货也未扣款）
+       *   lost     没拍到
+       *
+       * 旧存档没有 outcome —— 那时按 playerWon 兜底。 */
+      var lastOutcome = last.outcome || (last.playerWon ? 'won' : 'lost');
+      var wonLabel;
+      if (lastOutcome === 'won') {
+        wonLabel = '你拍到了';
+      } else if (lastOutcome === 'refused') {
+        wonLabel = '没拍到（仓库放不下，本次不成交，钱没扣）';
+      } else if (lastOutcome === 'void') {
+        wonLabel = '没拍到（兜底结算，未交货也未扣款）';
+      } else {
+        wonLabel = '没拍到';
+      }
       var lastBox = el('div', {class:'wl-auction__last'});
       lastBox.appendChild(el('span', {class:'wl-auction__last-label'}, '上一局'));
       lastBox.appendChild(el('p', {class:'wl-auction__last-body'},
-        (last.playerWon ? '你拍到了' : '没拍到') +
+        wonLabel +
         ' · 成交 ¤' + Number(last.currentBid || 0).toLocaleString() +
         ' · 第 ' + (last.round || 0) + '/' + (last.maxRounds || 0) + ' 拍 · ' + settledLabel));
       container.appendChild(lastBox);

@@ -5449,21 +5449,30 @@
      * 只有循环没能推满，才轮到兜底。 */
     if (!auc.done) {
       auc.done = true;
-      auc.playerWon = (auc.currentLeader === 'player');
+      /* 缺陷 D69：兜底收场没有交货，所以 playerWon 必须是 false。
+       * （以前这里写的是「领先者是不是玩家」—— 于是玩家一件货都没拿到，
+       *   界面上却写着「你拍到了」。） */
+      auc.playerWon = false;
       auc.settledBy = 'fallback';
+      auc.outcome = 'void';
       /* 兜底也是一次收场，同样要留下快照 ——
-         否则「这一局是怎么收的」在兜底情况下就查不到了。 */
-      state.lastAuctionResult = {
-        tier:       auc.tier,
-        settledBy:  auc.settledBy,
-        playerWon:  auc.playerWon,
-        round:      auc.round,
-        maxRounds:  auc.maxRounds,
-        currentBid: auc.currentBid
-      };
+         否则「这一局是怎么收的」在兜底情况下就查不到了。
+         缺陷 D69：outcome = 'void' —— 兜底收场**没有交货、也没扣钱**，
+         所以不能算「拍到了」。以前这里写的是 playerWon = 领先者是不是玩家，
+         于是玩家明明一件货都没拿到，界面上却写着「你拍到了」。 */
+      _recordAuctionResult(auc, 'void');
       state.todayEvents.push(_makeEvent('auction_lost', '拍卖结束',
-        '本周拍卖因换局提前结算，最终成交 ¤' + auc.currentBid +
-        '，由 ' + (auc.currentLeader || '其他竞拍者') + ' 拍得。'));
+        /* 缺陷 D69：兜底收场**没有交货、也没扣钱** ——
+         * 所以不能说「最终成交 ¤X，由 player 拍得」：
+         * 玩家看到自己「拍到了」，仓库里却一件货也没有，钱也没扣。
+         *
+         * 玩家领先时要说「本次结算作废」；
+         * 别人领先时才是正常的成交。 */
+        (auc.currentLeader === 'player'
+          ? '本周拍卖因换局提前结算，本次结算作废（未交货也未扣款），' +
+            '你的出价 ¤' + auc.currentBid + ' 未被扣除。'
+          : '本周拍卖因换局提前结算，最终成交 ¤' + auc.currentBid +
+            '，由 ' + (auc.currentLeader || '其他竞拍者') + ' 拍得。')));
     }
   }
 
@@ -5475,25 +5484,34 @@
     if (auc.round < auc.maxRounds) return false;
 
     auc.done      = true;
-    auc.playerWon = (auc.currentLeader === 'player');
+    /* 缺陷 D69：胜负必须按**实际到手**判定，不能按「出价领先」判定。
+     *
+     * 以前这里写的是 `auc.playerWon = (auc.currentLeader === 'player')` ——
+     * 也就是「出价领先就算赢」。可这一局还有两种「领先了却什么都没拿到」：
+     *
+     *   ① 仓库放不下 → 货没入库、钱也没扣（事件是 auction_refused）；
+     *   ② 换周兜底收场 → 货没入库、钱也没扣（事件是 auction_lost）。
+     *
+     * 而 playerWon / state.lastAuctionResult.playerWon 是**界面上唯一**
+     * 说了算的地方（「上一局：你拍到了」和结局横幅「拍得！成交 ¤80」）。
+     * 于是这两种情况下玩家看到的是「你拍到了」，仓库里却一件货也没有。
+     *
+     * 玩家据此做决策（要不要再囤货、要不要清仓），而事实相反 ——
+     * 这跟 D46「收场浮层说假账」是同一种毛病，只是发生在拍卖上。
+     *
+     * 现在胜负按**实际交付**写：
+     *   outcome = 'won'      货入库了、钱扣了 → 算拍到
+     *   outcome = 'refused'  仓库放不下，没交货没扣钱 → 没拍到
+     *   outcome = 'lost'     别人拍走了 → 没拍到
+     *   outcome = 'void'     兜底收场，没交货没扣钱 → 没拍到
+     */
+    var ledByPlayer = (auc.currentLeader === 'player');
     /* 记下这一局是怎么收场的：'rounds' 是拍数推满后正常结束，
      * 'week' 是换周时补拍结束的，'fallback' 是连补拍都没兜住时的保底。
      * 这个标记是为了让「拍卖有没有真的走完」能被存档、事件和测试看到，
      * 而不是只能靠猜。 */
     if (!auc.settledBy) auc.settledBy = 'rounds';
-    /* 把这一局的收场结果记到 state 上。
-     * 拍卖对象本身会被下一周的新局顶掉，玩家和测试都没法再看它一眼；
-     * 这里留一份快照，「上一局是怎么收的」才是可查的。
-     */
-    state.lastAuctionResult = {
-      tier:      auc.tier,
-      settledBy: auc.settledBy,
-      playerWon: auc.playerWon,
-      round:     auc.round,
-      maxRounds: auc.maxRounds,
-      currentBid: auc.currentBid
-    };
-    if (auc.playerWon) {
+    if (ledByPlayer) {
       /* 赢拍实扣成交价。
        *
        * 冻结款保证了这一刻余额必然付得起：
@@ -5546,6 +5564,10 @@
       // 玩家付了钱拍到的货直接蒸发（事件里还写着「仓库已满，货物丢失！」）。
       // 现在改用 _placeInWarehouse —— 跟正常进货走同一套扫描逻辑。
       var placed = _placeInWarehouse(prize);
+      /* 缺陷 D69：outcome 按**实际交付**写，不按「出价领先」写。
+       *
+       * 货真的入库了 → 'won'；仓库放不下 → 'refused'。 */
+      var outcome = placed ? 'won' : 'refused';
       if (placed) {
         // 先入库，再扣钱。顺序反过来的话，玩家会「付了钱货却没了」。
         state.gold -= charge;
@@ -5565,10 +5587,53 @@
           '清出几格仓库空间再拍。'));
       }
     } else {
+      outcome = 'lost';
       state.todayEvents.push(_makeEvent('auction_lost', '拍卖结束',
         '最终成交 ¤' + auc.currentBid + '，由 ' + (auc.currentLeader || '其他竞拍者') + ' 拍得。'));
     }
+    /* 缺陷 D69：胜负与收场快照必须跟**实际交付**一致。
+     *
+     * playerWon = 「玩家真的拿到货了」。
+     * 仓库放不下时（outcome='refused'），钱没扣、货没入库 ——
+     * 说「你拍到了」就是撒谎。
+     *
+     * 快照里额外带 outcome，让界面能说清楚**为什么**没拍到：
+     *   'won'      拍到了，货已入库
+     *   'refused'  你领先了，但仓库放不下，本次不成交（钱没扣）
+     *   'lost'     别人拍走了
+     *   'void'     兜底收场，没交货也没扣钱
+     */
+    auc.playerWon = (outcome === 'won');
+    /* outcome 也写回拍卖对象本身 ——
+     * 界面在「这一局已结束」时读的是 auc（不是快照），
+     * 所以 auc.outcome 必须在这儿落下来。 */
+    auc.outcome = outcome;
+    _recordAuctionResult(auc, outcome);
     return true;
+  }
+
+  /* 缺陷 D69：把这一局的收场结果记到 state 上。
+   *
+   * 拍卖对象本身会被下一周的新局顶掉，玩家和测试都没法再看它一眼；
+   * 这里留一份快照，「上一局是怎么收的」才是可查的。
+   *
+   * 快照里的 playerWon 必须是**实际拿到货**，
+   * 而 outcome 说清楚是哪一种收场 ——
+   * 「你拍到了」和「你领先了但仓库放不下」在界面上必须说得出来。
+   */
+  function _recordAuctionResult(auc, outcome) {
+    if (!auc) return null;
+    var won = (outcome === 'won');
+    state.lastAuctionResult = {
+      tier:      auc.tier,
+      settledBy: auc.settledBy,
+      playerWon: won,
+      outcome:   outcome,
+      round:     auc.round,
+      maxRounds: auc.maxRounds,
+      currentBid: auc.currentBid
+    };
+    return state.lastAuctionResult;
   }
 
   /* 拍卖成交后配货。
@@ -6299,6 +6364,10 @@
         UI.renderAuction(aucEl, {
           containerName: auc.containerName, tier: auc.tier, clues: auc.clues,
           currentBid: auc.currentBid, ended: true, won: auc.playerWon,
+          /* 缺陷 D69：结局要按**实际到手**说。
+           * auc.playerWon 现在就是「真的拿到货了」，
+           * outcome 再补一句「为什么没拍到」（仓库放不下 / 兜底收场）。 */
+          outcome: auc.outcome || (auc.playerWon ? 'won' : 'lost'),
           /* 缺陷 D35：这一局就是「上一局」，快照就是它自己的收场。 */
           lastResult: state.lastAuctionResult || null
         }, { onBid: playerBid });
