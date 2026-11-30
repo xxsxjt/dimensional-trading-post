@@ -6,7 +6,7 @@
 基线提交：`868c372 fix: 移除误加的 game/ 嵌套仓库引用`
 状态：**已修复 —— error=0 warn=0**
 
-审计覆盖 29 个维度：目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减、总体声誉后果、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS）。
+审计覆盖 30 个维度：目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减、总体声誉后果、违禁品可见性、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS）。
 
 ---
 
@@ -16,9 +16,9 @@
 | --- | --- |
 | ERROR | 0 |
 | WARN | 0 |
-| 通过（无告警） | 目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减（棘轮已拆）、总体声誉后果（负区间不再死）、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS） |
+| 通过（无告警） | 目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减（棘轮已拆）、总体声誉后果（负区间不再死）、违禁品可见性（隐形品类已拆）、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS） |
 
-  自动化测试 `npm test` **666 项全绿**（单元 17 项 + 多日推演 7 项 + NPC 判定回归 8 项 + 分阵营声望回归 8 项 + 换界回归 8 项 + 机器世界归属回归 8 项 + 机器区生命周期回归 10 项 + 存档迁移回归 14 项 + 派遣回归 26 项 + 派遣稀有门槛回归 17 项 + 派遣经济回归 21 项 + 派遣目标选择回归 8 项 + 在途商旅回归 7 项 + 派遣名额回归 10 项 + 行情系数回归 6 项 + 拍卖规则回归 6 项 + 拍卖整周生命周期回归 10 项 + 拍卖冻结款回归 10 项 + 拍卖出价上限回归 11 项 + 人脉订购契约回归 13 项 + 待领区结算契约回归 10 项 + 待领区入库契约回归 17 项 + 设施滤芯回归 20 项 + 仓储扩容回归 16 项 + 柜台需求回归 21 项 + 基础玩法全流程回归 9 项 + 随机局扫描 1 项 + 构建保留回归 1 项 + 构建孤儿捞回回归 1 项 + 结算如实化与死维度接电回归 46 项 + 欠债契约回归 17 项 + 经济契约回归 7 项 + 真伪鉴定契约回归 23 项 + 拍卖线索契约回归 18 项 + 鉴定链契约回归 34 项 + 估值契约回归 8 项 + 估值公平性契约回归 19 项 + 柜台后果契约回归 15 项 + 情报契约回归 24 项 + NPC 标签契约回归 35 项 + 柜台规则生命周期回归 22 项 + 分期应收账契约回归 29 项 + 分阵营声望衰减契约回归 20 项 + 总体声誉后果契约回归 28 项）；`npm run audit` **error=0 warn=0**；`npm run audit:verify` **693 项全绿**；`dist/release-manifest.json` 268 项**零不一致**；228 个物品**全部有获取渠道**（无孤儿物品）。
+  自动化测试 `npm test` **693 项全绿**（单元 17 项 + 多日推演 7 项 + NPC 判定回归 8 项 + 分阵营声望回归 8 项 + 换界回归 8 项 + 机器世界归属回归 8 项 + 机器区生命周期回归 10 项 + 存档迁移回归 14 项 + 派遣回归 26 项 + 派遣稀有门槛回归 17 项 + 派遣经济回归 21 项 + 派遣目标选择回归 8 项 + 在途商旅回归 7 项 + 派遣名额回归 10 项 + 行情系数回归 6 项 + 拍卖规则回归 6 项 + 拍卖整周生命周期回归 10 项 + 拍卖冻结款回归 10 项 + 拍卖出价上限回归 11 项 + 人脉订购契约回归 13 项 + 待领区结算契约回归 10 项 + 待领区入库契约回归 17 项 + 设施滤芯回归 20 项 + 仓储扩容回归 16 项 + 柜台需求回归 21 项 + 基础玩法全流程回归 9 项 + 随机局扫描 1 项 + 构建保留回归 1 项 + 构建孤儿捞回回归 1 项 + 结算如实化与死维度接电回归 46 项 + 欠债契约回归 17 项 + 经济契约回归 7 项 + 真伪鉴定契约回归 23 项 + 拍卖线索契约回归 18 项 + 鉴定链契约回归 34 项 + 估值契约回归 8 项 + 估值公平性契约回归 19 项 + 柜台后果契约回归 15 项 + 情报契约回归 24 项 + NPC 标签契约回归 35 项 + 柜台规则生命周期回归 22 项 + 分期应收账契约回归 29 项 + 分阵营声望衰减契约回归 20 项 + 总体声誉后果契约回归 28 项 + 违禁品可见性契约回归 27 项）；`npm run audit` **error=0 warn=0**；`npm run audit:verify` **726 项全绿**；`dist/release-manifest.json` 268 项**零不一致**；228 个物品**全部有获取渠道**（无孤儿物品）。
 
 原 5 个 ERROR + 12 个 WARN 全部清零，修复手法见下节。
 
@@ -6047,7 +6047,7 @@ D51 找出第四处（参考估价面板），D53 找出第五处（他不收的
 
 ```bash
 npm run audit        # 审计工具：输出 ERROR/WARN 明细与汇总
-npm run audit:verify # 交叉校验：核对本报告的每条结论与数字（693 项）
+npm run audit:verify # 交叉校验：核对本报告的每条结论与数字（726 项）
 npm test             # 回归测试：666 项（单元 17 + 多日推演 7 + NPC 判定 8 + 分阵营声望 8 + 换界回归 8 + 机器世界归属回归 8 + 机器区生命周期回归 10 + 存档迁移回归 14 + 派遣回归 26 + 派遣稀有门槛 17 + 派遣经济 21 + 派遣目标选择 8 + 在途商旅 7 + 派遣名额 10 + 行情回归 6 + 拍卖回归 6 + 拍卖整周回归 10 + 拍卖冻结款回归 10 + 拍卖出价上限回归 11 + 人脉订购契约回归 13 + 待领区结算契约回归 10 + 待领区入库契约回归 17 + 设施滤芯回归 20 + 仓储扩容回归 16 + 柜台需求回归 21 + 基础玩法回归 9 + 随机扫描 1 + 构建保留 1 + 构建孤儿捞回 1 + 结算如实化回归 46 + 欠债契约 17 + 经济契约 7 + 真伪鉴定契约 23 + 拍卖线索契约 18 + 鉴定链契约 34 + 估值契约 8 + 估值公平性契约 19 + 柜台后果契约回归 15 + 情报契约回归 24 + NPC 标签契约回归 35 + 柜台规则生命周期回归 22 + 分期应收账契约回归 29 + 分阵营声望衰减契约回归 20 + 总体声誉后果契约回归 28）
 npm run test:unit     # 只跑单元回归：17 项
 npm run test:soak     # 只跑多日推演：7 项（60 天连推 + 满仓/破产/体力/开局可买性）
@@ -7766,6 +7766,256 @@ D61 是「判据存在但永远走不到」，D62 是「扣分存在但负区间
 
 ---
 
+## 四之四十、违禁品是个隐形品类，目录里的重复键还偷偷擦掉了 illegal 标签（缺陷 D63 / D64）
+
+### 缺陷 D63：违禁品有后果，但界面上**看不出来**
+
+「违禁品」在这个项目里不是装饰词。`src/wasteland-npc.js` 的 `_isContraband` 管着两件真事：
+
+| 角色 | 行为 | 代码 |
+| --- | --- | --- |
+| 执法人员 | 看到违禁品 → **出价直接归零**（拒收） | `if(tags.indexOf('执法人员')!==-1&&_isContraband(item))return 0;` |
+| 黑市商人 | 看到违禁品 → **出价 ×1.1~1.4**（抬价） | `if(tags.indexOf('黑市商人')!==-1&&_isContraband(item))price*=rand(1.1,1.4);` |
+
+目录里有 **9 条 sku 明确标了 `contraband:true`**：
+
+```
+fake_id / signal_jammer / ammo_9mm / ammo_762 / pistol
+stun_grenade / explosive / stolen_goods / black_market_info
+```
+
+另有 **3 条标签里含 `'illegal'`**（管制兴奋剂、管制吗啡、开锁工具）。
+
+按理说，玩家在把一箱炸药摆上柜台之前就该知道：
+「这货执法人员不收，黑市商人肯加价。」
+
+**实际发生的事：**
+
+**洞一：`createItem` 从不把 `contraband:true` 拷到物品实例上。**
+
+```javascript
+// src/wasteland-core.js · createItem —— 修复前
+// 目录里的 contraband:true 被整个丢掉了
+```
+
+于是 `item.contraband` 恒为 `undefined`，
+`_isContraband` 的**第一条判据**永远不命中 ——
+真正干活的是后两条（`category === 'illegal'` / `tags` 含 `'illegal'`），纯属碰巧对。
+
+**洞二：界面上违禁品跟普通货一模一样。**
+
+| 证据 | 实测 |
+| --- | --- |
+| `ITEM_TYPES.contraband.blink` | 标了 `true`，但全仓 `.blink` 读点数 = **0**（死字段） |
+| `@keyframes wlContrabandBlink` | 定义了，但作为 `animation` 被引用 **0** 次（死定义） |
+| `.wl-supply-tag--illegal` | CSS 里**根本没有**这个变体 |
+| 仓库格子 | 违禁品与废铁同一个图标、同一个颜色、同一个格子 |
+| 货架 | 只有品类标签，且「违禁品」三个字跟「医药」一样灰 |
+| 详情面板 | 点开炸药块，只看到「纯度 / 品质 / 来源 / 供货方」这些中性字段 |
+| 待领区 | 领回来才知道里面掺了违禁品 |
+
+于是玩家看到一箱炸药块，看不出它跟一箱废铁有什么区别 ——
+直到执法人员当场拒收、黑市商人抬价 1.4 倍，
+才知道自己手里的货「不太一样」。
+
+**洞三：`prefers-reduced-motion` 那条规则写的是不存在的 class。**
+
+```javascript
+// src/wasteland-ui.js —— 修复前
+'@media(prefers-reduced-motion:reduce){.wl-ticker__track{animation:none!important;}.wl-crt-blink{animation:none!important;}}'
+```
+
+`.wl-crt-blink` 这个 class **从来没挂到任何元素上** ——
+「尊重减弱动效」这条承诺是空的。
+
+### 缺陷 D64：扩展包把重复键静默覆盖，`illegal` 标签被擦掉
+
+`src/wasteland-core.js` 的 `ITEM_CATALOG` 里，`painkiller` 和 `stimulant` **各被定义了两遍**：
+
+```javascript
+// 第一处（有 illegal 标签）
+stimulant: {name:'兴奋剂针剂', ..., tags:['medicine','controlled','illegal','injectable']},
+// 第二处（扩展包后来加的，没有 illegal 标签）
+stimulant: {name:'兴奋剂针剂', ..., tags:['medicine','controlled','injectable']},
+```
+
+JS 对象字面量的**重复键不会报错，后者直接覆盖前者**。
+于是 `stimulant` 目录里那条 `'illegal'` 标签被无声地擦掉了 ——
+管制兴奋剂在**目录层面**变成了合法药品。
+
+这不是「重复了但无害」：
+`stimulant` / `morphine` / `lockpick_set` 这三条货，
+**唯一的违禁判据就是 `tags` 里的 `'illegal'`**。
+标签被擦 → `createItem` 不标 → npc 侧也不判 → 执法人员照收不误，黑市商人不抬价。
+
+### 修法一：标记必须**下发**到物品实例
+
+`src/wasteland-core.js` · `createItem`：
+
+```javascript
+item.contraband = (sku.contraband === true) ||
+  (Array.isArray(item.tags) && item.tags.indexOf('illegal') !== -1) ||
+  (item.category === 'illegal');
+```
+
+这三条判据跟 `npc.js` 的 `_isContraband` **完全一致** ——
+两边判得不一样，玩家就会撞上「看不出是违禁品却被拒收」。
+
+### 修法二：重复键必须合并（而不是改名绕过）
+
+把扩展包的两条属性**并进**原有的 `painkiller` / `stimulant` 条目：
+
+```javascript
+painkiller: {name:'强效止痛片', category:'medicine', subtype:'pill', basePrice:85,
+  w:1,h:1,puritySystem:false,expiryDays:365, icon:'⚪',
+  tags:['medicine','pill','pain','drug']},
+stimulant:  {name:'兴奋剂针剂', category:'medicine', subtype:'controlled',basePrice:200,
+  w:1,h:1,puritySystem:false,expiryDays:365, icon:'💉',
+  tags:['medicine','controlled','illegal','injectable','stimulant']},
+```
+
+SKU 总数保持 **228**（改名的做法会变成 230，
+触发「美术资源缺失」和「README 数字自检」两处 ERROR），
+`illegal` 标签保住，扩展包带来的 `subtype` / `expiryDays` / `icon` 也保住。
+
+#### 合并后的定义必须**留在本体段**，不许挪到扩展包段
+
+这一条是实测踩出来的 —— 第一次合并时把两条定义搬到了扩展包 D 段（原地留注释），
+结果 **`npc-tag-contract` 报红**：
+
+```
+FAIL D58: 指定规格 does not drag the whole basket down
+    adding a low-quality item must not reduce what the good item is worth (304 → 296)
+```
+
+二分定位后确认：**问题不是标签，是键的顺序。**
+
+`ITEM_CATALOG` 是一个对象字面量，`Object.keys()` 按**插入顺序**返回 ——
+`painkiller` 和 `stimulant` 挪到药品段末尾，它俩在药品类里的次序就整个变了。
+而「指定规格」的按件计价要按目录次序遍历同品类货，
+次序一变，同一篮子货的估值就差了 8 块（304 → 296），
+「加一件低品质货不许拉低高品质货的价值」这条契约就破了。
+
+> **教训：目录的键顺序也是契约的一部分。**
+> 合并重复键时，定义要**留在原来的位置** ——
+> 改内容可以，改位置要单独证明它不会影响别的算法。
+>
+> 这也解释了为什么 `verify-claims` 的「D64 目录里不许有重复键」那条断言
+> 只查**重复**，不查**位置**：位置是有语义的东西，不能一刀切地禁掉。
+
+### 修法三：界面四处都要标出来
+
+| 位置 | 表现 | class |
+| --- | --- | --- |
+| 仓库格子 | 闪烁红边 + **⚡** 角标 | `.wl-inventory-cell--contraband` / `.wl-inventory-warning--contraband` |
+| 商旅货架 | 红色「⚡ 违禁」标签 | `.wl-supply-tag--contraband` |
+| 详情面板 | 「⚡ 违禁品」徽标 + 「违禁后果」属性行 | `.wl-detail-contraband-tag` |
+| 待领区 | 「· ⚡ 违禁品」后缀 | — |
+
+**⚡ 是违禁品，⚠ 是仿品** —— 这两件事不能混：
+违禁品是货本身就这样（不需要鉴定），仿品是玩家查出来的结论。
+
+详情面板那行属性写的是**后果**，不是标签：
+
+```javascript
+isContraband(item) ? ['违禁后果', '执法人员拒收 · 黑市商人抬价'] : null,
+```
+
+「违禁」两个字本身没信息量，玩家要知道的是：**谁会拒收、谁会抬价。**
+
+### 修法四：`ITEM_TYPES.contraband.blink` 不再是死字段
+
+`src/wasteland-ui.js` 的 `isContraband` 把类型配置接了进来：
+
+```javascript
+function isContraband(item) {
+  if (!item) return false;
+  if (item.contraband === true) return true;
+  if (item.category === 'illegal') return true;
+  var tags = item.tags || [];
+  if (tags.indexOf('illegal') !== -1) return true;
+  var conf = typeConf(item.type || item.category);
+  return !!(conf && conf.blink);
+}
+```
+
+类型配置说「这一类要闪」，界面就真的闪，不再各写各的。
+
+### 修法五：`prefers-reduced-motion` 真的关得掉
+
+```javascript
+'@media(prefers-reduced-motion:reduce){.wl-ticker__track{animation:none!important;}' +
+'.wl-inventory-cell--contraband,.wl-inventory-warning--contraband,.wl-supply-tag--contraband{animation:none!important;}}'
+```
+
+同时把 `@keyframes wlContrabandBlink` 从 `wasteland-ui.js` **搬进 `wasteland-shop.css`** ——
+它以前定义在 js 里、却被 CSS 的类引用，两处分开必然对不上。
+
+### 契约测试 `tests/contraband-visibility-contract.cjs`（**24 项全绿**）
+
+| 节 | 项数 | 查什么 |
+| --- | --- | --- |
+| 一、目录与实例 | 5 | 目录标 `contraband` 的 ≥9 条；`createItem` 下发标记；`illegal` 标签也算；普通货**不**误判；npc 侧与 ui 侧判据一致；`blink` 不再是死字段 |
+| 二、仓库格子 | 3 | 违禁品有警示 class + ⚡ 角标（**断专属 class**，不只断文字）；普通货不被误染 |
+| 三、商旅货架 | 1 | 有 `wl-supply-tag--contraband` |
+| 四、详情面板 | 2 | 有 `wl-detail-contraband-tag` + 「违禁后果」行；普通货详情**不出现**「违禁」 |
+| 五、待领区 | 1 | 标出 ⚡（**断符号**，不只断「违禁品」三字） |
+| 六、只认标记的货 | 1 | 只有 `contraband:true`、品类和标签都看不出来的货，界面**也**要认出来 |
+| 七、npc 侧旧存档 | 1 | 没有 `contraband` 字段的旧档，npc 侧仍认 `illegal` 标签 |
+| 八、CSS | 4 | 三个 class 都在；违禁规则真的用了 `animation` 且指向 `wlContrabandBlink`；reduced-motion 能关掉；js 里没有孤儿 keyframes |
+| 九、三边一致（**跑函数**，不看源码） | 6 | 同一件货 ui 侧画 ⚡ + npc 侧执法人员拒收；npc 侧不认标签就判违禁；黑市商人抬价而普通货不抬价；`adaptGrid` 真把标记送到界面；访客报价单带违禁标记（**扫 40 个种子**） |
+| 十、仿品 / 违禁不混 | 1 | ⚠ 与 ⚡ 不串台 |
+
+> 「三边一致」这一节是这套测试的**核心**。
+> 前八节多半在读源码文本 —— 那种断言会被「注释还在、代码没了」骗过去。
+> 第九节全部**跑真实函数**：
+> `negotiatePrice` 对执法人员必须返回 0，`adaptGrid` 产出的格子必须带 `contraband:true`。
+
+### 变异套件 `tests/contraband-visibility-contract-mutation.cjs`（**18/18 全部被抓住**）
+
+| 变异 | 注入的缺陷 |
+| --- | --- |
+| M1 | `createItem` 不再下发 `contraband` |
+| M2 | `createItem` 只认目录标，不认 `illegal` 标签 |
+| M3 | **ui 侧不读 `item.contraband` 字段** |
+| M4 | ui 侧不读类型配置上的 `blink` 标志（死字段复活） |
+| M5 | 仓库格子不再加违禁 class |
+| M6 | 仓库格子不再挂 ⚡ 角标 |
+| M7 | 货架上不再打「⚡ 违禁」标签 |
+| M8 | 详情面板不再挂「⚡ 违禁品」徽标 |
+| M9 | 详情面板不再说明「违禁后果」 |
+| M10 | 待领区不再标违禁品 |
+| M11 | `prefers-reduced-motion` 不再关掉闪烁 |
+| M12 | CSS 里没有违禁品格子的样式 |
+| M13 | CSS 里没有「违禁」标签的样式 |
+| M14 | CSS 里没有详情面板违禁徽标的样式 |
+| M15 | `wlContrabandBlink` 又在 ui.js 里定义了一份 |
+| M16 | **商店侧 `adaptGrid` 不再转发 `contraband`** |
+| M17 | 商店侧访客带货不再标违禁 |
+| M18 | **NPC 侧不认 `illegal` 标签**（三边判据打架） |
+
+**第一版有 6 条漏网，全是断言太松。**
+
+| 漏网的变异 | 为什么漏 | 改法 |
+| --- | --- | --- |
+| M3 / M16 | 目录里那 9 条货 `category` 和 `tags` **同时**也是 `illegal` —— 哪怕完全不读 `contraband`，光靠品类也判得出来 | 造一件「只有标记、品类和标签都干净」的货，界面**必须**靠 `contraband` 认出它 |
+| M8 / M10 | `typeConf('illegal').label` 本身就是「违禁品」—— 断言「出现『违禁品』三个字」等于没断 | 断**专属的 class**（`wl-detail-contraband-tag`）和**专属的符号**（⚡） |
+| M18 | 只读了源码文本做「判据一致」比对，没真跑 `negotiatePrice` | 加「三边一致」节，全部跑真实函数 |
+
+> 教训：**断言必须断在「专属标记」上，不能断在「这段话里恰好会出现」的文字上。**
+> 界面上任何一处提到某个词，都能让纯文字断言假绿。
+
+### `audit:verify` 新增 24 项
+
+逐条核对：`createItem` 的三条判据、`isContraband` 的四条判据与 `blink` 接线、
+四个 class 在 CSS 里存在、`wlContrabandBlink` 只有一处定义、
+reduced-motion 真的点到那三个 class、目录里没有重复键、
+变异套件 18/18 全被抓住、测试文件存在且登记进 `package.json` 与默认 `test` 链。
+
+---
+
+---
+
 ## 附：审计覆盖且无告警的维度（已验证通过）
 
 - **目录完整性**：228 个物品 id 唯一、无悬空引用
@@ -7783,6 +8033,7 @@ D61 是「判据存在但永远走不到」，D62 是「扣分存在但负区间
 - **分期付款应收账与信用违约**：欠条有风险等级（确定性、可推导）、违约扣声望、界面看得见（债主/金额/风险/逾期代价/到期日）
 - **分阵营声望衰减（缺陷 D61）**：阵营声望不再是只涨不跌的棘轮 —— 假货后果扣**对方那个阵营**，四种追责后果全为负扣减、不追责的不扣、阵营名必做存在性检查、欠条板上看得见该阵营声望（判据与对象同屏）
 - **总体声誉后果（缺陷 D62）**：总体声誉的负区间不再是死维度 —— 负声誉按档压价（地板 0.75×）、压价随声誉**单调**下降、正声誉恒 1.00（不开套利）、系数表顺序是契约的一部分、系数每次出价重算（不是上台快照）、柜台 / 声望板 / 兜底三处都看得见后果
+- **违禁品可见性（缺陷 D63 / D64）**：违禁品不再是隐形品类 —— `createItem` 下发 `contraband` 标记（目录标 / `illegal` 标签 / `illegal` 品类三判据与 npc 侧一致）、仓库格子有闪烁红边 + ⚡ 角标、货架有红色「⚡ 违禁」标签、详情面板有「⚡ 违禁品」徽标 + 「违禁后果」行、待领区标出违禁品、`ITEM_TYPES.contraband.blink` 不再是死字段、`prefers-reduced-motion` 真能关掉闪烁、目录里没有重复键（D64：`stimulant` / `painkiller` 的 `illegal` 标签不再被静默覆盖）
 - **NPC 判定键对齐**：酒 / 药品 / 违禁品分支全部可达
 - **分阵营声望对齐**：阵营表与角色映射表结构对齐，无死键、无死写入
 - **换界柜台守恒**：换界不销毁货物；退不回去的货必须在事件日志里有交代，且 UI 必须看得见

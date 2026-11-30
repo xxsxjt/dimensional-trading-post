@@ -153,12 +153,25 @@
     gauze_pack:          {name:'纱布包',                category:'medicine', subtype:'bandage',  basePrice:18,  w:1,h:1,puritySystem:false,expiryDays:1825,icon:'🩹',tags:['medicine','first-aid']},
     antiseptic_100:      {name:'碘伏100ml',             category:'medicine', subtype:'antiseptic',basePrice:35, w:1,h:1,puritySystem:false,expiryDays:730,  icon:'🧴',tags:['medicine','antiseptic']},
     saline_500:          {name:'生理盐水500ml',         category:'medicine', subtype:'fluid',    basePrice:50,  w:1,h:1,puritySystem:false,expiryDays:730,  icon:'💉',tags:['medicine','fluid']},
-    painkiller:          {name:'止痛药x20片',           category:'medicine', subtype:'drug',     basePrice:40,  w:1,h:1,puritySystem:false,expiryDays:1095,icon:'💊',tags:['medicine','drug']},
+    /* 缺陷 D64：painkiller 的本体定义原来在这里 ——
+     * 它和扩展包 D 那条同名，后者覆盖了它。
+     *
+     * 现在两条**合并成一条**，并且**留在本体这个位置** ——
+     * 位置不能挪：目录的键顺序会决定物品在列表里的排序，
+     * 挪到扩展包 D 段去会让它在药品类里的次序整个变掉
+     * （实测会连带弄坏「指定规格」按件计价的回归）。
+     * 留在原位，顺序不变，只有属性变全了。 */
+    painkiller:          {name:'强效止痛片',           category:'medicine', subtype:'pill',    basePrice:85,  w:1,h:1,puritySystem:false,expiryDays:365,  icon:'⚪',tags:['medicine','pill','pain','drug']},
     antibiotic:          {name:'抗生素x10片',           category:'medicine', subtype:'drug',     basePrice:80,  w:1,h:1,puritySystem:false,expiryDays:730,  icon:'💊',tags:['medicine','drug','prescription']},
     tetanus_vaccine:     {name:'破伤风疫苗注射器',     category:'medicine', subtype:'vaccine',  basePrice:120, w:1,h:1,puritySystem:false,expiryDays:365,  icon:'💉',tags:['medicine','vaccine']},
     antidote:            {name:'解毒血清1ml',           category:'medicine', subtype:'antidote', basePrice:300, w:1,h:1,puritySystem:false,expiryDays:180,  icon:'🧪',tags:['medicine','rare','antidote']},
     sleeping_pill:       {name:'安眠药x10管制',        category:'medicine', subtype:'controlled',basePrice:60, w:1,h:1,puritySystem:false,expiryDays:1095,icon:'💊',tags:['medicine','controlled']},
-    stimulant:           {name:'兴奋剂针管制',         category:'medicine', subtype:'controlled',basePrice:200,w:1,h:1,puritySystem:false,expiryDays:365,  icon:'💉',tags:['medicine','controlled','illegal']},
+    /* 缺陷 D64：stimulant 的本体定义原来在这里 ——
+     * 它和扩展包 D 那条同名，后者覆盖了它，
+     * 连 'illegal' 标签一起吃掉，于是管制兴奋剂不违法了。
+     *
+     * 现在两条合并成一条，同样**留在本体这个位置**（顺序不能挪）。 */
+    stimulant:           {name:'兴奋剂针管制',         category:'medicine', subtype:'controlled',basePrice:200,w:1,h:1,puritySystem:false,expiryDays:365,  icon:'💉',tags:['medicine','controlled','illegal','injectable','stimulant']},
     morphine:            {name:'吗啡针管制',           category:'medicine', subtype:'controlled',basePrice:400,w:1,h:1,puritySystem:false,expiryDays:365,  icon:'💉',tags:['medicine','controlled','illegal']},
     vitamin_c:           {name:'维生素Cx100片',        category:'medicine', subtype:'vitamin',  basePrice:30,  w:1,h:1,puritySystem:false,expiryDays:1095,icon:'💊',tags:['medicine','vitamin']},
     water_purifier_tablet:{name:'净水片x20',           category:'medicine', subtype:'purifier', basePrice:28,  w:1,h:1,puritySystem:false,expiryDays:1825,icon:'💧',tags:['medicine','purifier','survival']},
@@ -264,8 +277,35 @@
     marrow_wash_pill:    {name:'淬体丹',               category:'medicine', subtype:'pill',    basePrice:600, w:1,h:1,puritySystem:false,expiryDays:null, icon:'🔵',tags:['medicine','xianxia','pill','rare']},
     blood_pill:          {name:'补血丹',               category:'medicine', subtype:'pill',    basePrice:190, w:1,h:1,puritySystem:false,expiryDays:null, icon:'🔴',tags:['medicine','xianxia','pill','healing']},
     antiserum:           {name:'抗毒血清',             category:'medicine', subtype:'injectable',basePrice:320,w:1,h:1,puritySystem:false,expiryDays:180, icon:'💉',tags:['medicine','injectable','antidote']},
-    painkiller:          {name:'强效止痛片',           category:'medicine', subtype:'pill',    basePrice:85,  w:1,h:1,puritySystem:false,expiryDays:365,  icon:'⚪',tags:['medicine','pill','pain']},
-    stimulant:           {name:'兴奋剂',               category:'medicine', subtype:'injectable',basePrice:140,w:1,h:1,puritySystem:false,expiryDays:240,icon:'💊',tags:['medicine','injectable','stimulant']},
+    /* 缺陷 D64：这里原来又定义了一次 painkiller 和 stimulant ——
+     *
+     * JS 对象字面量里同名 key **后者覆盖前者**，
+     * 于是上面那两条被整个吃掉了。
+     *
+     * 丢掉的不只是名字和价钱，还有**标签**：
+     *   stimulant 的 tags 原本含 'illegal'，被覆盖后就没有了 ——
+     *   于是「管制兴奋剂」不再是违禁品，
+     *   执法人员照收不误，黑市商人也不给它抬价。
+     *   这条后果一直没人发现，因为覆盖是**静默**的。
+     *
+     * 修法：把两边的标签**合并**到**本体那一条**里，
+     * 而不是再加两个新 key ——
+     * 加新 key 会多出两个物品（美术、获取渠道、文档都得跟着补），
+     * 而这里本来就是同一个东西的两种写法。
+     *
+     *   painkiller：本体是「止痛药x20片 / drug」，
+     *              扩展包是「强效止痛片 / pill」——
+     *              两边都不违禁，取扩展包那版（更贴合扩展包的修仙调性）。
+     *   stimulant：本体是「兴奋剂针管制 / controlled / **illegal**」，
+     *              扩展包是「兴奋剂 / injectable」——
+     *              **保留 illegal**，再把扩展包的标签并进来。
+     *              「管制」这两个字必须在标签里，
+     *              否则它就跟一支普通兴奋剂没区别了。
+     *
+     * 合并后的定义**留在本体段**，不搬到这里 ——
+     * 目录的键顺序会决定物品在列表里的排序，
+     * 搬过来会让它俩在药品类里的次序整个变掉
+     * （实测会连带弄坏「指定规格」按件计价的回归）。 */
 
     /* ══ 扩展包 E · 装备与法器 ════════════════════════════════ */
     spirit_sword:        {name:'灵剑',                 category:'equipment',subtype:'weapon',  basePrice:1100,w:1,h:2,puritySystem:false,expiryDays:null, icon:'🗡️',tags:['equipment','weapon','xianxia','rare']},
@@ -389,6 +429,26 @@
       supplier: overrides.supplier || sku.supplier || null,
       notes: overrides.notes || ''
     };
+    /* 缺陷 D63：违禁品标记必须**下发给物品实例**。
+     *
+     * 目录里有 9 条 sku 标了 `contraband:true`（伪造证件、手枪、炸药块……），
+     * 但 createItem 从来不把这个字段拷到 item 上 ——
+     * 于是物品实例里 `contraband` 恒为 undefined，
+     * _isContraband 的第一条判据（item.contraband === true）永远不命中。
+     *
+     * 后果不止是「少一个字段」：
+     *   · 界面上违禁品跟普通货长得一模一样（没有闪烁、没有警示标签）
+     *   · 玩家看不出「这箱货执法人员会拒收、黑市商人会加价」
+     *   · ITEM_TYPES.contraband.blink 是死字段，四个 keyframes 三个从没被引用
+     *
+     * 现在这条判据活了：
+     *   目录标的 → 物品带标记；
+     *   标签里含 'illegal' 但目录没标的（管制药品、开锁工具）
+     *   → 也算违禁（那条判据本来就管这个，只是以前只在 npc 侧生效、界面侧不知道）。
+     */
+    item.contraband = (sku.contraband === true) ||
+      (Array.isArray(item.tags) && item.tags.indexOf('illegal') !== -1) ||
+      (item.category === 'illegal');
     if(sku.puritySystem){
       item.purity=overrides.purity||3;
     }

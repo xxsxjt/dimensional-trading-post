@@ -85,6 +85,42 @@
     return ITEM_TYPES[aliases[type] || type] || ITEM_TYPES.misc;
   }
 
+  /* ── 违禁品判定（缺陷 D63）──────────────────────────────
+   *
+   * 判据跟 npc.js 的 _isContraband **必须一致** ——
+   * 两边判得不一样，玩家就会遇到「界面上看不出是违禁品，
+   * 但执法人员当场拒收」这种没法解释的事。
+   *
+   * 顺序从便宜到贵：
+   *   1. item.contraband —— createItem 现在会下发它（目录标了 / 标签含 illegal）
+   *   2. category === 'illegal'
+   *   3. tags 含 'illegal'
+   *   4. ITEM_TYPES.contraband.blink —— 这个标志以前标了从没被读过，
+   *      现在它是判据之一：类型配置说「这一类要闪」，
+   *      界面就真的闪，不再是各写各的。
+   *
+   * 界面上用它做两件事：
+   *   · 格子上加违禁警示（闪烁边框 + ⚡ 角标）
+   *   · 货架/柜台/详情面板上打「违禁」标签
+   */
+  function isContraband(item) {
+    if (!item) return false;
+    if (item.contraband === true) return true;
+    if (item.category === 'illegal') return true;
+    var tags = item.tags || [];
+    if (tags.indexOf('illegal') !== -1) return true;
+    var conf = typeConf(item.type || item.category);
+    return !!(conf && conf.blink);
+  }
+
+  /* 违禁警示角标。返回一个 span，调用方决定挂哪儿。 */
+  function contrabandBadge(extraClass) {
+    return el('span', {
+      class: 'wl-inventory-warning wl-inventory-warning--contraband' + (extraClass ? ' ' + extraClass : ''),
+      'aria-label': '违禁品', title: '违禁品：执法人员拒收，黑市商人抬价'
+    }, '⚡');
+  }
+
   // ── 图标：支持 "img:路径" 与 emoji 两种写法 ──────────────────
   // 美术资源是分批生成的，可能随时缺文件。所以这里一律带兜底：
   // 图片加载失败就换回 emoji，绝不让格子里出现破图。
@@ -138,12 +174,21 @@
       '@keyframes wlPhosphorGlow{0%,100%{box-shadow:0 0 6px ' + PHOSPHOR + '88,inset 0 0 4px ' + PHOSPHOR + '22}50%{box-shadow:0 0 12px ' + PHOSPHOR + 'bb,inset 0 0 8px ' + PHOSPHOR + '44}}',
       '@keyframes wlAmberPulse{0%,100%{box-shadow:0 0 6px ' + AMBER + '88}50%{box-shadow:0 0 14px ' + AMBER + 'cc}}',
       '@keyframes wlRedBlink{0%,100%{background:rgba(150,42,62,.22)}50%{background:rgba(255,78,104,.35)}}',
-      '@keyframes wlContrabandBlink{50%{border-color:rgba(255,32,32,.2);box-shadow:none;}}',
+      /* 缺陷 D63：wlContrabandBlink 从这里**搬走**了。
+       *
+       * 它以前定义在这里，但从来没被任何一条规则引用过 ——
+       * 定义了不生效，等于没有。
+       * 现在它住在 wasteland-shop.css 里，跟
+       * .wl-inventory-cell--contraband / .wl-supply-tag--contraband
+       * 是一套的，分开放必然对不上。 */
       '@keyframes wlTickerScroll{0%{transform:translateX(0)}100%{transform:translateX(-50%)}}',
       '.wl-ticker{overflow:hidden;background:' + PANEL_BG + ';border:1px solid ' + PHOSPHOR_DIM + ';border-radius:3px;padding:5px 0;}',
       '.wl-ticker__track{display:inline-block;white-space:nowrap;will-change:transform;}',
       '.wl-ticker__text{padding:0 20px;font:700 12px ui-monospace,monospace;color:' + PHOSPHOR + ';letter-spacing:.05em;}',
-      '@media(prefers-reduced-motion:reduce){.wl-ticker__track,.wl-crt-blink{animation:none!important;}}',
+      /* 缺陷 D63：prefers-reduced-motion 现在**真的**关掉了违禁品的闪烁。
+       * 以前这里写的是 .wl-crt-blink —— 这个 class 从来没挂到任何元素上，
+       * 所以「尊重减弱动效」这条承诺是空的。 */
+      '@media(prefers-reduced-motion:reduce){.wl-ticker__track{animation:none!important;}.wl-inventory-cell--contraband,.wl-inventory-warning--contraband,.wl-supply-tag--contraband{animation:none!important;}}',
     ].join('');
     document.head.appendChild(s);
   }
@@ -217,6 +262,25 @@
            * 「鉴定」这件事整个不存在。 */
           if (item.appraised && item.appraisal && item.appraisal.verdict === 'fake') {
             cell.appendChild(el('span', {class:'wl-inventory-warning','aria-label':'仿品'}, '⚠'));
+          }
+          /* 缺陷 D63：违禁品必须在格子上**看得出来**。
+           *
+           * 以前违禁品跟普通货长得一模一样：同样的图标、同样的颜色、
+           * 同样的格子。ITEM_TYPES.contraband.blink 标了却从没被读过，
+           * @keyframes wlContrabandBlink 定义了却从没被引用。
+           *
+           * 于是玩家看到一箱炸药块，看不出它跟一箱废铁有什么区别 ——
+           * 直到执法人员当场拒收、黑市商人抬价 1.4 倍，
+           * 才知道自己手里的货「不太一样」。
+           *
+           * 现在违禁品格子上有闪烁的红色边框和 ⚡ 角标，
+           * 而且徽标用 ⚡ 而不是 ⚠ —— ⚠ 是「仿品」（玩家查出来的），
+           * ⚡ 是「违禁品」（货本身就那样，不是查出来的）。
+           * 这两件事不能混。
+           */
+          if (isContraband(item)) {
+            cell.classList.add('wl-inventory-cell--contraband');
+            cell.appendChild(contrabandBadge());
           }
           if (item.quality) {
             var q = Math.max(1, Math.min(5, Math.round(item.quality)));
@@ -456,6 +520,20 @@
         meta.appendChild(el('i', {class:'wl-supply-tag wl-supply-tag--' + offer.category}, conf.label));
         meta.appendChild(el('i', {}, '品质 ' + offer.quality + '/5'));
         meta.appendChild(el('i', {}, '剩 ' + offer.qty + ' 件'));
+        /* 缺陷 D63：违禁品在货架上要**自带标签**。
+         *
+         * 以前货架只打品类标签（违禁品 / 医药 / 食品……），
+         * 而 CSS 里只有 .wl-supply-tag--fake 一个变体 ——
+         * 违禁品那个变体根本不存在，于是「违禁品」三个字跟「医药」一样灰。
+         *
+         * 现在违禁品的标签是红的、带闪烁标记，
+         * 玩家一眼就能看出「这一箱不能摆在明面上」。
+         *
+         * 注意：这里判的是货本身（category/tags/contraband 标记），
+         * 不是玩家的鉴定结论 —— 违禁品不需要鉴，仿品才需要。 */
+        if (isContraband(offer)) {
+          meta.appendChild(el('i', {class:'wl-supply-tag wl-supply-tag--contraband'}, '⚡ 违禁'));
+        }
         /* 缺陷 D41：货架上**不标真伪**。
          * 以前这里写「来路可疑」，玩家在货架上就认出哪件是假的，
          * 买回来再鉴定也就没意义了。真伪要买回去、查过才知道。 */
@@ -1018,6 +1096,19 @@
         style: 'margin-left:4px;font-size:10px;padding:1px 6px;border:1px solid ' + badgeColor + ';color:' + badgeColor + ';',
       }, badgeText));
     }
+    /* 缺陷 D63：违禁品在详情面板上要有**自己的徽标**。
+     *
+     * 以前违禁品的详情跟普通货完全一样 —— 玩家点开炸药块，
+     * 看到的是「纯度 / 品质 / 来源 / 供货方」这些中性字段，
+     * 没有一行写着「这是违禁品」。
+     *
+     * 现在标题旁边挂一枚红底徽标，并且下面加一行属性说明后果：
+     * 执法人员拒收、黑市商人抬价 —— 玩家据此决定卖不卖、卖给谁。 */
+    if (isContraband(item)) {
+      titleWrap.appendChild(el('span', {
+        class: 'wl-detail-contraband-tag', 'aria-label': '违禁品'
+      }, '⚡ 违禁品'));
+    }
     hdr.appendChild(titleWrap);
     container.appendChild(hdr);
 
@@ -1040,6 +1131,10 @@
        * 以前 item.supplier 恒为 null —— 目录里没有一条 sku 定义了 supplier，
        * 订购和兜售两条路也都没写它，于是这个字段永远是死的。 */
       item.supplier != null && item.supplier ? ['供货方', item.supplier] : null,
+      /* 缺陷 D63：违禁品的后果要说清楚。
+       * 「违禁」两个字本身没信息量，玩家要知道的是：
+       * 谁会拒收、谁会抬价。 */
+      isContraband(item) ? ['违禁后果', '执法人员拒收 · 黑市商人抬价'] : null,
     ].filter(Boolean);
 
     if (attrs.length) {
@@ -1252,6 +1347,10 @@
       info.appendChild(el('b', { style: 'display:block;font-size:12px;color:' + PHOSPHOR + ';' },
         esc((loot.brand ? loot.brand + ' ' : '') + (loot.name || conf.label))));
       var sub = conf.label + (loot.qty > 1 ? ' ×' + loot.qty : '');
+      /* 缺陷 D63：违禁品在待领区也要标出来。
+       * 待领区是「领回来才知道」的货堆 ——
+       * 玩家领回一箱东西，之前完全不知道里面掺了违禁品。 */
+      if (isContraband(loot)) sub += ' · ⚡ 违禁品';
       /* 品牌溢价一并标出来：品牌货转手更值钱，这是订它的理由。
        *
        * 溢价倍率这里现算，不读 loot.brandPremium ——

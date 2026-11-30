@@ -273,6 +273,7 @@ const TEST_SUITES = [
   ['receivable-contract', 'tests/receivable-contract.cjs'],
   ['faction-decay-contract', 'tests/faction-decay-contract.cjs'],
   ['rep-consequence-contract', 'tests/rep-consequence-contract.cjs'],
+  ['contraband-visibility-contract', 'tests/contraband-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -3673,6 +3674,187 @@ ok('D62 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /rep-consequence-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * D63 / D64：违禁品是隐形品类 + 目录重复键擦掉 illegal 标签
+ *
+ * D63 的形状跟前面几章不同：
+ * 前面几章是「规则存在但看不见 / 没后果」，
+ * 这一章是「**后果存在**（执法人员拒收、黑市商人抬价），
+ * 但玩家在决策点上完全看不出这货跟普通货有什么区别」。
+ *
+ * 三个洞：
+ *   一、createItem 不下发 contraband 标记 → npc 侧第一条判据永远不命中
+ *   二、界面上违禁品没有任何视觉标记（blink 死字段 / keyframes 死定义 /
+ *      .wl-supply-tag--illegal 根本不存在）
+ *   三、prefers-reduced-motion 点的是不存在的 class .wl-crt-blink
+ *
+ * D64：ITEM_CATALOG 里 stimulant / painkiller 各被定义两遍，
+ * 后者覆盖前者 → 'illegal' 标签被静默擦掉。
+ * ═══════════════════════════════════════════════════════════ */
+const coreSrc63 = src('src/wasteland-core.js');
+const uiSrc63   = src('src/wasteland-ui.js');
+const shopSrc63 = src('src/wasteland-shop.js');
+const npcSrc63  = src('src/wasteland-npc.js');
+const cssSrc63  = src('src/wasteland-shop.css');
+
+/* ── D63：标记必须下发到物品实例 ─────────────────────────── */
+ok('D63 createItem 必须下发 contraband 标记',
+  /item\.contraband\s*=\s*\(sku\.contraband\s*===\s*true\)/.test(coreSrc63),
+  '不下发 = 实例上恒为 undefined，npc 侧第一条判据永远不命中');
+ok('D63 createItem 的违禁判据必须认 illegal 标签',
+  /item\.contraband[\s\S]{0,300}tags\.indexOf\('illegal'\)/.test(coreSrc63),
+  '只认目录标 = 管制药品和开锁工具这类货不算违禁');
+ok('D63 createItem 的违禁判据必须认 illegal 品类',
+  /item\.contraband[\s\S]{0,300}category\s*===\s*'illegal'/.test(coreSrc63),
+  '只认目录标和标签 = 品类为 illegal 但没标标签的货漏判');
+ok('D63 createItem 必须真给每件货赋值（不许只在注释里提）',
+  /item\.contraband\s*=/.test(coreSrc63) &&
+  !/item\.contraband\s*=\s*undefined/.test(coreSrc63),
+  '赋值成 undefined = 白写一行');
+ok('D63 目录里标 contraband 的 sku 至少 9 条',
+  (coreSrc63.match(/contraband\s*:\s*true/g) || []).length >= 9,
+  '条数对不上 = 目录被改过而文档没跟着改');
+
+/* ── D64：目录里不许有重复键 ─────────────────────────────── */
+ok('D64 ITEM_CATALOG 里不许有重复键（重复键会静默覆盖前面的条目）',
+  (() => {
+    /* 只看目录那一段 */
+    const i = coreSrc63.indexOf('ITEM_CATALOG');
+    if (i < 0) return false;
+    const j = coreSrc63.indexOf('var ITEM_CATALOG', i);
+    const start = j >= 0 ? j : i;
+    const body = coreSrc63.slice(start, start + 200000);
+    const re = /^\s{4}([a-z0-9_]+)\s*:\s*\{/gm;
+    const seen = new Set();
+    let m;
+    while ((m = re.exec(body))) {
+      if (seen.has(m[1])) return false;
+      seen.add(m[1]);
+    }
+    return seen.size > 100;
+  })(),
+  '重复键 = 后者覆盖前者，前者的 illegal 标签被无声擦掉');
+ok('D64 管制兴奋剂必须保住 illegal 标签',
+  /stimulant\s*:\s*\{[^}]*'illegal'/.test(coreSrc63),
+  'stimulant 唯一的违禁判据就是 illegal 标签 —— 擦掉它它就变成合法药品了');
+ok('D64 目录里没有同名不同 id 的扩展重复项',
+  !/strong_painkiller/.test(coreSrc63) && !/xianxia_stimulant/.test(coreSrc63),
+  '改名绕过重复键 = SKU 总数变 229/230，触发美术缺失和 README 数字自检两条 ERROR');
+ok('D64 SKU 总数仍然是 228',
+  /228/.test(report) && (coreSrc63.match(/contraband\s*:\s*true/g) || []).length >= 9,
+  'SKU 数变了 = 目录/美术/README 三处数字对不上');
+
+/* ── D63：界面四处都要标出来 ─────────────────────────────── */
+ok('D63 仓库格子必须挂违禁警示 class',
+  /wl-inventory-cell--contraband/.test(uiSrc63) &&
+  /cell\.classList\.add\('wl-inventory-cell--contraband'\)/.test(uiSrc63),
+  '不挂 class = 玩家扫一眼看不出这箱货不一样');
+ok('D63 必须画 ⚡ 违禁角标（且不能用 ⚠ —— 那是仿品）',
+  /wl-inventory-warning--contraband/.test(uiSrc63) &&
+  /aria-label'\s*:\s*'违禁品'/.test(uiSrc63),
+  '没有角标 = 违禁品跟普通货长得一模一样');
+ok('D63 货架必须打「⚡ 违禁」标签',
+  /wl-supply-tag--contraband/.test(uiSrc63) &&
+  /'⚡ 违禁'/.test(uiSrc63),
+  '货架上不标 = 玩家按下「收下」之前不知道这货不能摆明面');
+ok('D63 详情面板必须挂违禁徽标',
+  /wl-detail-contraband-tag/.test(uiSrc63),
+  '详情里不标 = 点开炸药块只看得到纯度品质来源');
+ok('D63 详情面板必须说明违禁**后果**（谁拒收 / 谁抬价）',
+  /'违禁后果'\s*,\s*'执法人员拒收/.test(uiSrc63),
+  '只写「违禁」两个字没信息量 —— 玩家要知道的是后果');
+ok('D63 待领区必须标出违禁品',
+  /isContraband\(loot\)/.test(uiSrc63),
+  '待领区不标 = 领回来才知道里面掺了违禁品');
+ok('D63 仿品与违禁品必须用不同符号',
+  /aria-label'\s*:\s*'仿品'/.test(uiSrc63) &&
+  /aria-label'\s*:\s*'违禁品'/.test(uiSrc63) &&
+  !/aria-label'\s*:\s*'仿品'[^}]{0,80}⚡/.test(uiSrc63),
+  '两个标记混用 = 玩家分不清「这货是违禁」和「这货是假的」');
+
+/* ── D63：判据三边一致 ───────────────────────────────────── */
+ok('D63 ui 侧必须读 item.contraband 字段',
+  /function isContraband[\s\S]{0,600}item\.contraband\s*===\s*true/.test(uiSrc63),
+  '不读 = createItem 的修复被架空，只能靠品类和标签凑合判');
+ok('D63 ui 侧必须读类型配置上的 blink 标志（不许再是死字段）',
+  /function isContraband[\s\S]{0,600}conf\s*&&\s*conf\.blink/.test(uiSrc63),
+  'blink 标了不读 = 死字段，类型配置说了不算');
+ok('D63 商店侧必须转发 contraband 给界面',
+  /contraband:\s*_isContrabandItem\(item\)/.test(shopSrc63),
+  '不转发 = 界面拿到格子却不知道它是违禁品');
+ok('D63 商店侧访客报价单必须带违禁标记',
+  /contraband:\s*sku\.contraband\s*===\s*true/.test(shopSrc63),
+  '报价单不标 = 玩家收下违禁品之前毫无提示');
+ok('D63 npc 侧必须认 illegal 标签（旧存档没有 contraband 字段）',
+  /function _isContraband[\s\S]{0,400}tags\.indexOf\('illegal'\)\s*!==\s*-1/.test(npcSrc63),
+  '只认字段 = 旧存档的货在 npc 侧不算违禁，与 ui 侧打架');
+
+/* ── D63：样式 ───────────────────────────────────────────── */
+ok('D63 CSS 必须有违禁品格子的样式',
+  /\.wl-inventory-cell--contraband\s*\{[^}]*\}/.test(cssSrc63),
+  '没样式 = 格子跟普通货一样');
+ok('D63 CSS 必须有违禁标签的样式',
+  /\.wl-supply-tag--contraband\s*\{[^}]*\}/.test(cssSrc63),
+  '没样式 = 「违禁」两个字跟「医药」一样灰');
+ok('D63 CSS 必须有详情违禁徽标的样式',
+  /\.wl-detail-contraband-tag\s*\{[^}]*\}/.test(cssSrc63),
+  '没样式 = 徽标跟普通标签没区别');
+ok('D63 违禁品样式必须真的用 animation 指向 wlContrabandBlink',
+  (() => {
+    const rules = cssSrc63.match(/\.wl-(?:inventory-cell--contraband|supply-tag--contraband|inventory-warning--contraband)[^{]*\{[^}]*\}/g) || [];
+    const withAnim = rules.filter(r => r.indexOf('animation') >= 0 && r.indexOf('wlContrabandBlink') >= 0);
+    return rules.length >= 3 && withAnim.length >= 2;
+  })(),
+  'keyframes 定义了但没被引用 = 定义了不生效，等于没有');
+ok('D63 wlContrabandBlink 只能有一处定义（在 CSS 里）',
+  (cssSrc63.match(/^\s*@keyframes wlContrabandBlink/gm) || []).length === 1 &&
+  !/^\s*'@keyframes wlContrabandBlink/m.test(uiSrc63),
+  '两处定义 = 以后改一处必然对不上');
+ok('D63 prefers-reduced-motion 必须点到违禁品那三个 class',
+  (() => {
+    const m = uiSrc63.match(/@media\(prefers-reduced-motion:reduce\)\{[^']*\}/);
+    if (!m) return false;
+    return m[0].indexOf('wl-inventory-cell--contraband') >= 0 &&
+      m[0].indexOf('wl-supply-tag--contraband') >= 0;
+  })(),
+  '点的是不存在的 class（以前的 .wl-crt-blink）= 「尊重减弱动效」是句空话');
+ok('D63 prefers-reduced-motion 里不许再留着没人用的 .wl-crt-blink',
+  !/@media\(prefers-reduced-motion:reduce\)\{[^']*wl-crt-blink/.test(uiSrc63),
+  '留着 = 又一条指向空 class 的假承诺');
+
+/* ── D63：变异套件必须真的在守门 ─────────────────────────── */
+const contraMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/contraband-visibility-contract-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const contraMutOut = (contraMut.stdout || '') + (contraMut.stderr || '');
+const contraMutTotal = (contraMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const contraMutCaught = Number(contraMutTotal[1] || 0);
+const contraMutAll = Number(contraMutTotal[2] || 0);
+const contraMutMissed = (contraMutOut.match(/^MISSED/gm) || []).length;
+const contraMutSkipped = (contraMutOut.match(/^SKIP/gm) || []).length;
+ok('D63 变异套件全部变异都被抓住',
+  contraMut.status === 0 && contraMutAll > 0 &&
+  contraMutCaught === contraMutAll && contraMutMissed === 0 && contraMutSkipped === 0,
+  '抓住 ' + contraMutCaught + '/' + contraMutAll + '，漏 ' + contraMutMissed + '，跳过 ' + contraMutSkipped);
+
+/* ── D63：测试文件必须存在并登记 ─────────────────────────── */
+ok('D63 违禁品可见性回归文件存在',
+  existsSync(resolve(root, 'tests/contraband-visibility-contract.cjs')));
+ok('D63 违禁品可见性变异测试文件存在',
+  existsSync(resolve(root, 'tests/contraband-visibility-contract-mutation.cjs')));
+ok('D63 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:contraband'] && pkg.scripts['test:contraband:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D63 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /contraband-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

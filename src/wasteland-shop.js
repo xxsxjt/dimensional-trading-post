@@ -71,6 +71,21 @@
       attempts: item.appraisalAttempts || 0
     };
   }
+  /* 缺陷 D63：违禁品判定（商店侧）。
+   *
+   * 判据跟 npc.js 的 _isContraband 和 ui.js 的 isContraband **完全一致** ——
+   * 三边判得不一样，玩家就会撞上「看不出是违禁品却被拒收」这种没法解释的事。
+   *
+   * item.contraband 是 createItem 现在下发的（目录标了 / 标签含 illegal / category 为 illegal）。
+   * 旧存档里的实例没有这个字段，所以还留着后两条兜底。 */
+  function _isContrabandItem(item) {
+    if (!item) return false;
+    if (item.contraband === true) return true;
+    if (item.category === 'illegal') return true;
+    var tags = item.tags || [];
+    return tags.indexOf('illegal') !== -1;
+  }
+
   function adaptItem(item) {
     var sku = Core.ITEM_CATALOG[item.skuId] || {};
     var rot = !!item.rotated;
@@ -128,7 +143,16 @@
         } : null,
         appraisalAttempts: auth.attempts,
         fake:    auth.appraised ? auth.verdict === 'fake' : false,        icon:    _itemIcon(item, sku),
-        color:   CATEGORY_COLOR[cat] || '#7a8fa8'
+        color:   CATEGORY_COLOR[cat] || '#7a8fa8',
+        /* 缺陷 D63：违禁标记要送到界面上。
+         *
+         * 以前 adaptGrid 只送 type / icon / color，
+         * 界面拿到一件炸药块，只知道「图标是 💣、颜色是红的」，
+         * 跟一件红色机械没有任何区别 ——
+         * 它不知道这货会被执法人员拒收。
+         *
+         * 现在把 contraband 一起送过去，界面才有依据画警示。 */
+        contraband: _isContrabandItem(item)
       };
     });
     return {
@@ -256,7 +280,14 @@
         _genuine: genuine,
         listPrice: listPrice,
         unitCost:  ask,
-        from:      npcName || '商旅'
+        from:      npcName || '商旅',
+        /* 缺陷 D63：报价单要带违禁标记。
+         *
+         * 报价单**不带真伪**（那是 D41 的规矩：玩家得自己查），
+         * 但违禁品不一样 —— 那是**货本身的属性**，不是需要鉴定的结论。
+         * 执法人员拒收、黑市商人抬价，玩家在按下「收下」之前就该知道。 */
+        contraband: sku.contraband === true || sku.category === 'illegal' ||
+          (Array.isArray(sku.tags) && sku.tags.indexOf('illegal') !== -1)
       });
     }
 
@@ -322,7 +353,10 @@
             _genuine:  true,
             listPrice: pick.listPrice,
             unitCost:  newAsk,
-            from:      npcName || '商旅'
+            from:      npcName || '商旅',
+            /* 缺陷 D63：同上，换货时也要带上违禁标记。 */
+            contraband: pick.sku.contraband === true || pick.sku.category === 'illegal' ||
+              (Array.isArray(pick.sku.tags) && pick.sku.tags.indexOf('illegal') !== -1)
           };
         }
       }

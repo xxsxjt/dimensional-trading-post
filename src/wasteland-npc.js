@@ -329,6 +329,16 @@
   function _isMedicine(item){
     return !!(item&&item.category==='medicine');
   }
+  /* 缺陷 D63：违禁品判定。
+   *
+   * 现在 item.contraband **真的**存在了 ——
+   * 以前 createItem 从不把目录里的 `contraband:true` 拷到实例上，
+   * 所以下面第一条判据恒为 undefined，是条死路。
+   * 真正干活的是后两条（category / tags）。
+   *
+   * 现在第一条活了，判据从「碰巧对」变成「本来就对」。
+   * 界面侧（ui.js 的 isContraband）用的是同一套判据，
+   * 两边判得不一样的话，玩家会撞上「看不出是违禁品却被拒收」。 */
   function _isContraband(item){
     if(!item)return false;
     if(item.contraband===true)return true;

@@ -723,6 +723,23 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-inventory-quality i { width: 3px; height: 3px; border-radius: 50%; background: #334957; }
 .wl-inventory-quality i.filled { background: var(--wl-item-color); }
 .wl-inventory-warning { position: absolute; right: 3px; top: 2px; font-size: 10px; color: var(--wl-danger); }
+/* ── 违禁品（缺陷 D63）──────────────────────────────────────
+ *
+ * 违禁品以前跟普通货长得一模一样：同样的图标、同样的格子。
+ * ITEM_TYPES.contraband.blink 标了却从没被读过，
+ * @keyframes wlContrabandBlink 定义了却从没被引用。
+ *
+ * 现在违禁品格子是**闪烁的红边** + ⚡ 角标：
+ *   · ⚠ 是「仿品」—— 玩家自己查出来的结论
+ *   · ⚡ 是「违禁品」—— 货本身就这样，不需要查
+ * 这两件事不能混。
+ */
+.wl-inventory-warning--contraband { color: #ff4d64; text-shadow: 0 0 6px rgba(255,32,64,.9); animation: wlContrabandBlink 1.4s ease-in-out infinite; }
+.wl-inventory-cell--contraband { border-color: #ff4d64 !important; animation: wlContrabandBlink 1.4s ease-in-out infinite; }
+@keyframes wlContrabandBlink {
+  0%, 100% { border-color: rgba(255,32,64,.85); box-shadow: 0 0 0 1px rgba(255,32,64,.35), 0 0 10px rgba(255,32,64,.28); }
+  50%      { border-color: rgba(255,32,64,.30); box-shadow: 0 0 0 1px rgba(255,32,64,.12), none; }
+}
 .wl-trade-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; font-size: 14px; font-weight: 650; color: #d7e2e7; }
 .wl-trade-title > span { font-size: 11px; font-weight: 400; color: var(--wl-muted); }
 .wl-visitor-heading { padding: 22px 20px 16px; }
@@ -857,6 +874,11 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-supply { display: flex; flex-direction: column; gap: 8px; }
 .wl-supply-tag { padding: 1px 6px; border: 1px solid var(--wl-rule); border-radius: 3px; }
 .wl-supply-tag--fake { border-color: #915864; color: var(--wl-danger); }
+/* 违禁品标签（缺陷 D63）：以前只有 --fake 一个变体，
+ * 违禁品那个变体根本不存在 —— 「违禁品」三个字跟「医药」一样灰。 */
+.wl-supply-tag--contraband { border-color: #ff4d64; color: #ff8ea0; font-weight: 700; animation: wlContrabandBlink 1.4s ease-in-out infinite; }
+/* 详情面板的违禁徽标（缺陷 D63） */
+.wl-detail-contraband-tag { margin-left: 4px; font-size: 10px; padding: 1px 6px; border: 1px solid #ff4d64; color: #ff8ea0; font-weight: 700; }
 .wl-supply-good { color: var(--wl-good) !important; }
 .wl-supply-mid { color: var(--wl-amber) !important; }
 .wl-supply-bad { color: var(--wl-danger) !important; }
