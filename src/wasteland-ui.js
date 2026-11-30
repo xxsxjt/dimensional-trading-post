@@ -1507,6 +1507,38 @@
        * 净水器悄悄变成摆设他也不知道（缺陷 D11）。 */
       if (def2.upkeep) card.appendChild(el('p', {class:'wl-facility-card__desc'}, '维护：' + def2.upkeep));
 
+      /* 缺陷 D71：安保这一级到底换来了什么，要写在脸上。
+       *
+       * 以前界面只给一个「累计失窃 N 次」的**事后**数字，
+       * 玩家没法知道自己当前这一级安保能挡下什么 ——
+       * 而 desc 里那句「降低失窃概率与损失」的后半截（损失）
+       * 在代码里根本就是空的，界面却在替它背书。
+       *
+       * 现在两件事都摆在脸上：
+       *   · 每日失窃概率（LV0 10% / LV1 7% / LV2 4% / LV3 1%）
+       *   · 被闯入时货会怎么样（整件搬走 / 掉 N 级 / 完好无损）
+       * 数字来自 shop 层的 _securityPosture() —— 单一真值源，
+       * 界面显示的和结算发生的不会走散。 */
+      if (def.key === 'security') {
+        var sec = opt.security || {};
+        var secLine;
+        if (!sec.installed) {
+          secLine = '未安装：每日失窃 10%，被闯入则整件被搬走。';
+        } else if (!sec.active) {
+          secLine = '待机·断电：安保不生效，每日失窃 10%，被闯入则整件被搬走。';
+        } else if (sec.wholeLoss) {
+          secLine = '每日失窃 ' + (sec.chance * 100).toFixed(0) +
+            '%，被闯入则整件被搬走（安保 LV' + (sec.level || 0) + ' 未生效）。';
+        } else if (sec.damage > 0) {
+          secLine = '每日失窃 ' + (sec.chance * 100).toFixed(0) +
+            '%，被闯入货还在、只掉 ' + sec.damage + ' 级品质/纯度。';
+        } else {
+          secLine = '每日失窃 ' + (sec.chance * 100).toFixed(0) +
+            '%，被闯入当场拦下、货物完好无损。';
+        }
+        card.appendChild(el('p', {class:'wl-facility-card__desc'}, '当前效果：' + secLine));
+      }
+
       var actions = el('div', {class:'wl-facility-card__actions'});
       if (!installed) {
         var installBtn = el('button', {type:'button',class:'wl-btn wl-btn--sm'},

@@ -282,6 +282,7 @@ const TEST_SUITES = [
   ['visitor-offer-price-band-contract', 'tests/visitor-offer-price-band-contract.cjs'],
   ['auction-settlement-record-contract', 'tests/auction-settlement-record-contract.cjs'],
   ['auction-crate-manifest-scope-contract', 'tests/auction-crate-manifest-scope-contract.cjs'],
+  ['security-facility-loss-contract', 'tests/security-facility-loss-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -4483,6 +4484,99 @@ ok('D70 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /auction-crate-manifest-scope-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * 6b-2. 缺陷 D71：安保设施「降低失窃概率与损失」
+ *
+ * FACILITY_DEFS.security.desc 承诺「降低失窃概率与损失」，
+ * 但修复前只有「概率」那一半是活的：
+ *   · 概率：theftChance = max(0.01, 0.10 - 0.03 * secLevel)  —— 按等级递减
+ *   · 损失：**无条件** Core.remove(...)  —— 整件搬走，跟等级无关
+ *
+ * 于是 LV0 和 LV3 一次失窃亏的市值一模一样，
+ * 而升到 LV3 要掏 ¤1380 外加每天的燃料。
+ *
+ * 修法：损失按安保等级递减（LV0 整件搬走 / LV1 掉 2 级 /
+ *       LV2 掉 1 级 / LV3 完好无损），口径只有 _securityPosture() 一处。
+ * ═══════════════════════════════════════════════════════════ */
+const shopSrc71 = stripComments(src('src/wasteland-shop.js'));
+const uiSrc71   = stripComments(src('src/wasteland-ui.js'));
+
+ok('D71 安保口径必须由单一函数给出',
+  /function\s+_securityPosture\s*\(/.test(shopSrc71),
+  '口径散在多处 = 界面和结算迟早走散');
+ok('D71 失窃概率必须按等级递减',
+  /chance:\s*Math\.max\(0\.01,\s*0\.10\s*-\s*0\.03\s*\*\s*level\)/.test(shopSrc71),
+  '概率那一半不能退化回固定值');
+ok('D71 失窃损失幅度必须由安保等级决定',
+  /damage:\s*damage/.test(shopSrc71) &&
+  /var\s+damage\s*=\s*Math\.max\(0,\s*3\s*-\s*level\)/.test(shopSrc71),
+  '「与损失」那一半必须真的随等级变');
+ok('D71 结算必须读安保口径而不是自己重算',
+  (() => {
+    const m = /function _settleFacilities[\s\S]*?\n  \}/.exec(shopSrc71);
+    if (!m) return false;
+    return /posture\.chance/.test(m[0]) && /posture\.damage/.test(m[0]) &&
+           !/theftChance\s*=\s*Math\.max\(0\.01/.test(m[0]);
+  })(),
+  '自己重算 = 口径分裂成两处');
+ok('D71 整件搬走必须受损失档位约束',
+  (() => {
+    const m = /function _settleFacilities[\s\S]*?\n  \}/.exec(shopSrc71);
+    if (!m) return false;
+    const i = m[0].indexOf('Core.remove(state.grid, victimId)');
+    if (i < 0) return false;
+    return /if\s*\(\s*damage\s*>=\s*3\s*\)/.test(m[0].slice(0, i));
+  })(),
+  '无条件搬走 = 「与损失」那一半又空了');
+ok('D71 失窃事件必须报出实际损失金额',
+  /var\s+lossAmount\s*=\s*Math\.max\(0,\s*valueBefore\s*-\s*valueAfter\)/.test(shopSrc71) &&
+  /损失\s*¤/.test(shopSrc71),
+  '事件不说损失 = 界面在说假账');
+ok('D71 受损必须留下看得见的痕迹',
+  /夜间失窃受损/.test(shopSrc71) && /夜间失窃：被安保拦下/.test(shopSrc71),
+  '货被打坏了玩家却看不到 = 白挨打');
+ok('D71 界面必须显示安保当前的效果',
+  /当前效果/.test(uiSrc71) && /opt\.security/.test(uiSrc71),
+  '玩家看不见自己这一级买了什么');
+ok('D71 安保契约文案必须写清具体数字',
+  (() => {
+    const m = /desc:\s*'[^']*失窃概率下降 3 个百分点[^']*'/.exec(shopSrc71);
+    if (!m) return false;
+    return /10%/.test(m[0]) && /7%/.test(m[0]) && /4%/.test(m[0]) && /1%/.test(m[0]);
+  })(),
+  '写「降低损失」这种空话 = 契约没法被验');
+ok('D71 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/security-facility-loss-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D71 契约测试文件存在',
+  existsSync(resolve(root, 'tests/security-facility-loss-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D71 变异测试文件存在',
+  existsSync(resolve(root, 'tests/security-facility-loss-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D71 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:security:loss'] && pkg.scripts['test:security:loss:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D71 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /security-facility-loss-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

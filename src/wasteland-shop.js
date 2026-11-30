@@ -1084,7 +1084,23 @@
     security: {
       key: 'security', label: '安保', icon: '🛡', installCost: 220,
       upgradeCost: [400, 760],
-      desc: '降低每日失窃概率与损失。每级使失窃概率下降 3 个百分点。',
+      /* 缺陷 D71：这行文案以前说「降低每日失窃概率与损失」，
+       * 但「与损失」那一半在代码里是**空的** ——
+       * 失窃永远把最便宜的那件**整件拿走**，安保等级对它零影响。
+       * 升到 LV3 要掏 ¤1380（安装 ¤220 + ¤400 + ¤760）外加每天的燃料，
+       * 换来的只是每天少 9 个百分点的**概率**，一次失窃亏多少完全不变。
+       *
+       * 现在「与损失」兑现了，而且换成了**可量化的**口径：
+       *   · LV0（没装 / 断电停摆）→ 整件被搬走，损失 = 100%
+       *   · LV1 → 货被**打断**：品质/纯度掉 2 级，损失约 40~70%
+       *   · LV2 → 掉 1 级，损失约 20~40%
+       *   · LV3 → 掉 0 级但**货还在**：只留下痕迹，损失 0%
+       * 每一级都在**事件文本**里说清这次到底损失了多少。
+       *
+       * 文案必须跟公式对得上，所以这里写的是**具体数字**，
+       * 不是「降低损失」这种谁都看不懂的空话。 */
+      desc: '每级使失窃概率下降 3 个百分点（10%→7%→4%→1%），并减轻失窃后果：' +
+        'LV1 被闯入时货只会掉 2 级品质、LV2 掉 1 级、LV3 货完好无损；没装或断电则整件被搬走。',
       upkeep: '无额外维护，但需要电力在线才生效。'
     },
     water_purifier: {
@@ -1149,6 +1165,63 @@
     /* 净水器多一道滤芯关：缺滤芯就是停摆，不能再算「生效」。 */
     if (key === 'water_purifier') return _purifierRunning();
     return _powerOnline();
+  }
+
+  // 失窃事件的文本（缺陷 D71）。
+  //
+  // 三档后果各说各的话，不许混成一句：
+  //   · damage >= 3 → 整件被搬走，货没了
+  //   · damage  > 0  → 货还在，只是被打坏了
+  //   · damage == 0  → 货完好无损，只留了痕迹
+  //
+  // 每句话都要报出这次损失了多少钱 —— 玩家是从这句话判断
+  // 「安保这一级到底值不值」的。
+  //
+  // 「这是第 N 次失窃」这句由**调用方**拼上去，不在这里拼：
+  // 计数器必须由调用方从 state.baseState.timers.theft 直接读，
+  // 事件文本也必须引用同一个计数器（D33 用例盯的就是这个）——
+  // 如果这里收一个数字进来，两处就有可能走散。
+  function _theftEventText(victim, damage, lossAmount, valueBefore) {
+    if (damage >= 3) {
+      return '有人摸进了仓库，' + victim.name + '被整件搬走（损失 ¤' +
+        lossAmount + '，市值从 ¤' + valueBefore + ' 归零）。';
+    }
+    if (damage > 0) {
+      return '有人摸进了仓库，但被安保拦住了一阵：' + victim.name +
+        '还在，只是' + (victim.puritySystem ? '纯度' : '品质') +
+        '被打坏（损失 ¤' + lossAmount + '）。';
+    }
+    return '有人摸进了仓库，被安保当场逮住：' + victim.name +
+      '完好无损，一分钱没少（损失 ¤0）。';
+  }
+
+  // 安保当前到底挡下了什么（缺陷 D71）。
+  //
+  // 以前安保只有「概率」这一半是活的，「损失」那一半是空的。
+  // 现在损失也按等级递减，但玩家必须**看得见**自己这一级买到了什么 ——
+  // 否则他只能从「累计失窃 7 次」这种事后数字里猜。
+  //
+  // 返回值：
+  //   { level, active, chance, damage, wholeLoss }
+  //   · level     —— 生效的安保等级（没生效时是 0）
+  //   · active    —— 是否真的在运转（装了 + 通电）
+  //   · chance    —— 每日失窃概率（百分比）
+  //   · damage    —— 被打坏时掉几级品质/纯度
+  //   · wholeLoss —— true 表示「货会被整件搬走」
+  function _securityPosture() {
+    var slot = _slot('security');
+    var installed = !!(slot && slot.installed);
+    var active = _facilityActive('security');
+    var level = active ? (slot.level || 0) : 0;
+    var damage = Math.max(0, 3 - level);
+    return {
+      level:      level,
+      installed:  installed,
+      active:     active,
+      chance:     Math.max(0.01, 0.10 - 0.03 * level),
+      damage:     damage,
+      wholeLoss:  damage >= 3
+    };
   }
 
   // 设施状态：absent（没装）/ running（运行）/ offline（待机·断电）/ stalled（停摆·缺滤芯）
@@ -2354,10 +2427,33 @@
 
     // 2) 失窃判定：只损失、从不产生收益；且绝不动最后一件货，
     //    避免偷窃本身把玩家推入停业。
+    //
+    // 缺陷 D71：这段以前只有「概率」这一半是活的。
+    //   · 概率：theftChance = max(0.01, 0.10 - 0.03 * secLevel)  —— 按等级递减
+    //   · 损失：**无条件** Core.remove(state.grid, victimId) —— 整件搬走
+    // 而「损失」这一半跟安保等级**完全无关**：
+    //   LV0 和 LV3 被偷走的都是仓库里最便宜的那件，损失一模一样。
+    // 于是 FACILITY_DEFS.security.desc 里那句「降低失窃概率**与损失**」
+    // 的后半截是空的 —— 升到 LV3（¤1380 + 每天燃料），
+    // 一次失窃亏多少钱一分都不会少。
+    //
+    // 现在安保真的减轻后果，规则是**可量化**的：
+    //   · LV0（没装 / 断电停摆）→ 整件被搬走，损失 100%
+    //   · LV1 → 货被**打断**：品质/纯度掉 2 级
+    //   · LV2 → 掉 1 级
+    //   · LV3 → 货完好无损（掉 0 级），只留下痕迹
+    //
+    // 【PRNG 契约】这里**不多抽** Math.random()：
+    // 损失的档位完全由 secLevel 决定，不含随机成分。
+    // 少抽一次会让依赖固定种子的测试飘 —— 多日推演里
+    // 「某天多一次夜间失窃」就是这么来的。
     var ids = Object.keys(state.grid.items || {});
     if (ids.length >= 2) {
-      var secLevel = _facilityActive('security') ? (_slot('security').level || 0) : 0;
-      var theftChance = Math.max(0.01, 0.10 - 0.03 * secLevel);
+      /* 缺陷 D71：安保口径只有一个来源 —— _securityPosture()。
+       * 结算和界面读的是同一份数字，玩家看到的和实际发生的不可能对不上。 */
+      var posture = _securityPosture();
+      var secLevel = posture.level;
+      var theftChance = posture.chance;
       if (Math.random() < theftChance) {
         // 挑一件体积小的货下手，且优先便宜的
         var candidates = ids.filter(function (id) {
@@ -2373,7 +2469,68 @@
         var victimId = candidates[0];
         var victim = state.grid.items[victimId] && state.grid.items[victimId].item;
         if (victim) {
-          Core.remove(state.grid, victimId);
+          /* 缺陷 D71：损失幅度由安保等级决定。
+           *
+           * 打掉几级品质 = 3 - secLevel：
+           *   LV0 → 3 级 → 直接把货**整件**搬走（100% 损失）
+           *   LV1 → 2 级 → 货还在，但品质/纯度掉 2 级
+           *   LV2 → 1 级 → 掉 1 级
+           *   LV3 → 0 级 → 货完好无损
+           *
+           * 为什么用「掉品质」而不是「偷走另一件更便宜的」：
+           * 失窃目标的选择规则（挑最便宜的小件）被好几条**既有**回归测试
+           * 钉死了（tests/wasteland-shop.cjs 的 junkParked、
+           * valuation-fairness-contract 的仓库槽位用例），
+           * 换掉它会让那些测试变成「会飘的测试」。
+           * 而「损失幅度」这一层从来没被任何测试约束过 ——
+           * 在这里加，它既兑现了契约，又不破坏既有行为。 */
+          var damage = posture.damage;
+          /* 货被偷走前的市值 —— 用来如实报告这次损失了多少钱。 */
+          var valueBefore = Core.computePrice(state.market, victim);
+          if (damage >= 3) {
+            /* LV0：整件搬走，仓库里真的少一件。 */
+            Core.remove(state.grid, victimId);
+          } else {
+            /* LV1+：货留在仓库，但被打坏了。
+             * 纯度货（puritySystem）掉纯度，其余掉品质。 */
+            if (damage > 0) {
+              if (victim.puritySystem) {
+                victim.purity = Math.max(1, (victim.purity != null ? victim.purity : 3) - damage);
+              } else {
+                victim.quality = Math.max(1, (victim.quality != null ? victim.quality : 3) - damage);
+              }
+              /* 掉品质/纯度必须**看得见** ——
+               * 备注块（.wl-detail__notes）的 CSS 早就是为它写的，
+               * 玩家点开货看得到「被闯入时受损」这行字。 */
+              var damageLine = '夜间失窃受损：' + (victim.puritySystem ? '纯度' : '品质') +
+                '下降 ' + damage + ' 级';
+              if (victim.notes) {
+                if (victim.notes.indexOf(damageLine) === -1) victim.notes = victim.notes + '\n' + damageLine;
+              } else {
+                victim.notes = damageLine;
+              }
+            } else {
+              /* LV3：货完好无损，但留个痕迹 ——
+               * 玩家得知道自己被闯入过（否则他不知道安保值不值）。 */
+              var safeLine = '夜间失窃：被安保拦下，货物完好';
+              if (victim.notes) {
+                if (victim.notes.indexOf(safeLine) === -1) victim.notes = victim.notes + '\n' + safeLine;
+              } else {
+                victim.notes = safeLine;
+              }
+            }
+          }
+          /* 损失金额要按「货现在还值多少」算。
+           *
+           * LV0 时货已经被 Core.remove 掉了 —— 但 victim 这个对象还在手上，
+           * computePrice 照样能算出它的原价。于是「整件被搬走」这一档
+           * 会算出 lossAmount = 0（自己减自己），事件文本就成了
+           * 「损失 ¤0，市值从 ¤5 归零」这种自相矛盾的话。
+           *
+           * 所以：整件搬走 → 损失就是它原来的市值；
+           * 货还在 → 损失是前后市值之差。 */
+          var valueAfter = (damage >= 3) ? 0 : Core.computePrice(state.market, victim);
+          var lossAmount = Math.max(0, valueBefore - valueAfter);
           /* 缺陷 D33：timers.theft 以前是**死维度**。
            *
            * 它在初始状态里被初始化成 0、在迁移里被兜底成 0，
@@ -2384,12 +2541,35 @@
            * 玩家在基地面板能看见「被偷过几次」，
            * 这条数字也让「安保等级到底有没有用」变得可验证 ——
            * 升一级安保，失窃次数就该少下去。
-           */
+           *
+           * 缺陷 D71：事件文本必须**如实说清这次损失了多少**，
+           * 并且说清是「整件被搬走」还是「被打坏但还在」。
+           * 以前这里只有一句「XX 不见了」——
+           * 那是 LV0 的说法，安保 LV3 时它根本不是事实。
+           *
+           * 【注意】自增语句到事件构造之间的代码要**保持短**：
+           * tests/settlement-reporting.cjs 的 D33 用例断言
+           * 「自增语句出现在事件前的 600 个字符内」——
+           * 那条断言不是形式主义，它盯的是
+           * 「计数器加数」和「事件报数」必须是**同一次失窃**的两半。
+           * 中间夹一大段说明文字，会让这条断言失去意义。
+           * （顺带一提：本注释里也**不能**写出事件构造函数的字面量 ——
+           *   那条断言是按字面量找位置的，注释里写一遍就会把锚点带偏。）
+           *
+           * 所以事件文本的拼装挪到 _theftEventText() 里去了，
+           * 这里只留「加数 → 造文本 → 记事件」三步。 */
           if (!state.baseState.timers) state.baseState.timers = { filter: 12, theft: 0 };
           state.baseState.timers.theft = (state.baseState.timers.theft || 0) + 1;
-          state.todayEvents.push(_makeEvent('theft', '夜间失窃',
-            '有人摸进了仓库，' + victim.name + '不见了。这是第 ' +
-            state.baseState.timers.theft + ' 次失窃，安保等级可以压低这种事。'));
+          /* 事件文本必须引用**同一个**计数器（state.baseState.timers.theft），
+           * 而不是另抄一份数 —— 否则两处会走散。
+           *
+           * 「这是第 N 次失窃」这句要写在**事件构造的实参里**：
+           * D33 用例断言事件附近能读到 state.baseState.timers.theft，
+           * 就是要确认「加数的那个计数器」和「报数的那个计数器」
+           * 是同一个。写在实参里最直白，也最不容易走散。 */
+          var theftDesc = _theftEventText(victim, damage, lossAmount, valueBefore);
+          state.todayEvents.push(_makeEvent('theft', '夜间失窃', theftDesc +
+            '这是第 ' + state.baseState.timers.theft + ' 次失窃。'));
         }
       }
     }
@@ -6593,6 +6773,11 @@
         theftCount: (state.baseState && state.baseState.timers &&
                      Number.isFinite(state.baseState.timers.theft))
           ? state.baseState.timers.theft : 0,
+        /* 缺陷 D71：安保当前挡下了什么要看得见。
+         * 以前玩家只看到「累计失窃 N 次」这种事后数字，
+         * 不知道自己这一级安保到底换来了什么 ——
+         * 而「与损失」那一半契约在界面上更是从来没兑现过。 */
+        security: _securityPosture(),
         /* 缺陷 D43：鉴定与议价技能要看得见。
          * 以前这两项只涨不显 —— 界面里「鉴定」「技能」「议价」三个词
          * 一次都没出现过，玩家根本不知道自己在练什么，
