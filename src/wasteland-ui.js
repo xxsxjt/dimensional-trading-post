@@ -105,10 +105,23 @@
    */
   function isContraband(item) {
     if (!item) return false;
-    if (item.contraband === true) return true;
-    if (item.category === 'illegal') return true;
-    var tags = item.tags || [];
-    if (tags.indexOf('illegal') !== -1) return true;
+    /* 缺陷 D66：判据只有一份 —— Core.isContraband。
+     *
+     * 以前这里自己抄了一份三判据，跟 core / npc / shop 各写各的，
+     * 而拍卖箱子的那份（D65）更窄 —— 于是 low 档的开锁工具套装
+     * 在仓库里闪红边挂 ⚡，拍卖那会儿却说是「干净箱」。
+     *
+     * 第 4 条（类型配置说「这一类要闪」）保留在下面：
+     * 它不是「是不是违禁品」的判据，而是「要不要闪」的判据。 */
+    var core = window.WastelandCore;
+    if (core && typeof core.isContraband === 'function') {
+      if (core.isContraband(item)) return true;
+    } else {
+      if (item.contraband === true) return true;
+      if (item.category === 'illegal') return true;
+      var tags = item.tags || [];
+      if (tags.indexOf('illegal') !== -1) return true;
+    }
     var conf = typeConf(item.type || item.category);
     return !!(conf && conf.blink);
   }
@@ -1976,9 +1989,22 @@
      */
     var crate = s.crate || null;
     if (crate && crate.contraband) {
+      /* 缺陷 D66：不但说「有违禁品」，还要说**是哪几件**。
+       *
+       * D65 只写了一句「箱里有违禁品」，判据只认 illegal 品类 ——
+       * 于是 low 档的开锁工具套装（品类是 equipment、违禁写在标签上）
+       * 被整档漏掉：界面不警告、执法人员照拍，
+       * 玩家付了钱才发现拿回一件 ⚡。
+       *
+       * 现在判据跟游戏其他地方统一，那 low 档也成了「有违禁品」的一档。
+       * 但光有一句「有违禁品」还不够 ——
+       * 玩家要能对上号：到底是哪几件？
+       * 所以把名字写出来，跟箱底清单上那条线索对得上。 */
+      var names = Array.isArray(crate.contrabandNames) ? crate.contrabandNames : [];
+      var tail = names.length ? ('：' + names.join('、')) : '';
       container.appendChild(el('p', {
         style: 'margin:6px 0 0;font-size:12px;color:#ff8ea0;',
-      }, '⚡ 箱里有违禁品：执法人员不会跟价，黑市商人会加价。'));
+      }, '⚡ 箱里有违禁品' + tail + '。执法人员不会跟价，黑市商人会加价。'));
     }
 
     if (s.ended) {

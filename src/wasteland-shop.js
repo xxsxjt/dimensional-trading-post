@@ -80,10 +80,15 @@
    * 旧存档里的实例没有这个字段，所以还留着后两条兜底。 */
   function _isContrabandItem(item) {
     if (!item) return false;
-    if (item.contraband === true) return true;
-    if (item.category === 'illegal') return true;
-    var tags = item.tags || [];
-    return tags.indexOf('illegal') !== -1;
+    /* 缺陷 D66：判据只有一份 —— Core.isContraband。
+     *
+     * 以前这里自己抄了一份三判据，跟 core / npc 各写各的。
+     * 抄一份就多一处可能抄漏的地方，而抄漏的代价是
+     * 「柜台拒收、拍卖照收」这种自相矛盾。
+     *
+     * 旧存档里的实例没有 contraband 字段，Core.isContraband
+     * 本来就按 category / tags 兜底，所以这里不用再补。 */
+    return Core.isContraband(item);
   }
 
   function adaptItem(item) {
@@ -285,9 +290,14 @@
          *
          * 报价单**不带真伪**（那是 D41 的规矩：玩家得自己查），
          * 但违禁品不一样 —— 那是**货本身的属性**，不是需要鉴定的结论。
-         * 执法人员拒收、黑市商人抬价，玩家在按下「收下」之前就该知道。 */
-        contraband: sku.contraband === true || sku.category === 'illegal' ||
-          (Array.isArray(sku.tags) && sku.tags.indexOf('illegal') !== -1)
+         * 执法人员拒收、黑市商人抬价，玩家在按下「收下」之前就该知道。
+         *
+         * 缺陷 D66：判据统一走 Core.isContraband，不再自己抄一份。 */
+        contraband: _isContrabandItem({
+          contraband: sku.contraband === true,
+          category: sku.category,
+          tags: sku.tags
+        })
       });
     }
 
@@ -354,9 +364,13 @@
             listPrice: pick.listPrice,
             unitCost:  newAsk,
             from:      npcName || '商旅',
-            /* 缺陷 D63：同上，换货时也要带上违禁标记。 */
-            contraband: pick.sku.contraband === true || pick.sku.category === 'illegal' ||
-              (Array.isArray(pick.sku.tags) && pick.sku.tags.indexOf('illegal') !== -1)
+            /* 缺陷 D63：同上，换货时也要带上违禁标记。
+             * 缺陷 D66：判据统一走 Core.isContraband。 */
+            contraband: _isContrabandItem({
+              contraband: pick.sku.contraband === true,
+              category: pick.sku.category,
+              tags: pick.sku.tags
+            })
           };
         }
       }
@@ -4838,25 +4852,82 @@
    * 那正是线索分组的输入 —— 所以「玩家看到的清单」和「NPC 知道的品类」
    * 必然一致。
    *
-   * crate.contraband **只按 categories 里有没有 illegal 来定**，
-   * 不按奖池里某件货的 illegal 标签来定。理由：
-   *   奖池里 morphine（category=medicine，tags 含 illegal）
-   *   和 lockpick_set（category=equipment，tags 含 illegal）
-   *   的「违禁」只体现在**标签**上，而线索只讲品类 ——
-   *   玩家从清单上**看不出**这一箱里有管制药品。
-   *   如果 NPC 按标签判，玩家就会撞上「对面没人跟价，但我看不出为什么」，
-   *   那跟 D63 之前「看不出是违禁品却被拒收」是同一种毛病。
+   * ── 缺陷 D66：违禁判据必须跟游戏其他地方**完全一致** ──────────
    *
-   * 所以判据是：**NPC 知道的 = 玩家能看到的**。
-   * 玩家看得见 illegal 品类 → 执法人员拒拍、黑市商人抬价；
-   * 玩家看不见的 → NPC 也不该知道。
+   * D65 立判据的时候，crate.contraband 只按 categories 里有没有 illegal 品类来定，
+   * 理由是「线索只讲品类，玩家从清单上看不出管制药品，
+   * 所以 NPC 也不该知道」——
+   *
+   * 这个理由本身没错，但它只覆盖了**一半**的违禁品。
+   * 游戏的违禁判据是三选一：
+   *   1. 目录标 contraband:true
+   *   2. 标签含 'illegal'      ← 管制药品、开锁工具走这条
+   *   3. 品类是 'illegal'
+   *
+   * 而箱子的判据只认第 3 条。于是：
+   *
+   *   low 档奖池 = 地图碎片 / 净水滤芯 / 多功能刀 / **开锁工具套装**
+   *   开锁工具套装的 category=equipment，但 tags 含 'illegal'
+   *   → 游戏自己认它是违禁品（仓库里会闪红边挂 ⚡，柜台执法人员拒收）
+   *   → 箱子说「这箱里没有违禁品」（categories 里没有 illegal 品类）
+   *
+   * 后果（实测 400 局 low 档拍卖）：
+   *   · 界面**不写**违禁警告
+   *   · 执法人员**照拍**（他"看见"的箱子是干净的）
+   *   · 玩家付了 ¤80~180 拍回来，才发现是一件 ⚡ 违禁品
+   *   · 而且这件货在**柜台**侧执法人员是拒收的 ——
+   *     同一件货，拍卖能买到、柜台卖不掉
+   *
+   * 这正是 D63 立下的规矩被打破的那一处：
+   * 「违禁品是货本身的属性，玩家在按下『收下』之前就该知道」。
+   * 柜台那条路做到了（报价单带违禁标记），拍卖这条路没做到。
+   *
+   * ── 修法：判据统一 + 把新知道的信息**也**告诉玩家 ──────────────
+   *
+   * 1. crate.contraband 改用 Core.isContraband —— 与游戏其他所有地方同一套判据。
+   *
+   * 2. 【知识契约必须对称】NPC 知道的 = 玩家能看到的。
+   *    只改判据是不够的：NPC 突然知道 low 档箱里有管制药品，
+   *    而玩家的清单上只写着「杂项、装备」——
+   *    玩家就会撞上「对面没人跟价，但我看不出为什么」。
+   *
+   *    所以箱底清单必须**列出违禁的那几件货**。
+   *    新增 crate.contrabandSkus —— 这一档里哪些货是违禁品。
+   *    线索里多一条专门写这个（见 _buildAuctionClues）。
+   *
+   *    这样玩家的清单上明明白白写着「开锁工具套装」，
+   *    他就知道为什么执法人员不跟价、黑市商人为什么加价。
    */
+  function _auctionTierContrabandSkus(tier) {
+    var pool = AUCTION_POOL[tier] || AUCTION_POOL.low;
+    var out = [];
+    for (var i = 0; i < pool.length; i++) {
+      var skuId = pool[i];
+      var def = Core.ITEM_CATALOG[skuId];
+      if (!def) continue;
+      /* 判据只有一个来源：Core.isContraband。 */
+      if (Core.isContraband(def) && out.indexOf(skuId) === -1) out.push(skuId);
+    }
+    return out;
+  }
+
   function _auctionCrate(tier) {
     var cats = _auctionTierCategories(tier);
+    var contraSkus = _auctionTierContrabandSkus(tier);
     return {
       tier: tier,
       categories: cats,
-      contraband: cats.indexOf('illegal') !== -1
+      /* 缺陷 D66：判据跟游戏其他地方统一（Core.isContraband）。
+       * 以前只看 categories 里有没有 illegal 品类 ——
+       * 于是 low 档的开锁工具套装（标签违禁、品类不违禁）被漏掉了。 */
+      contraband: contraSkus.length > 0,
+      /* 箱子里哪几件是违禁品 —— 玩家从清单上能看到，NPC 才知道得合理。 */
+      contrabandSkus: contraSkus,
+      /* 违禁品的**显示名** —— 清单上写的是名字，不是 skuId。 */
+      contrabandNames: contraSkus.map(function (skuId) {
+        var def = Core.ITEM_CATALOG[skuId];
+        return def ? (def.name || skuId) : skuId;
+      })
     };
   }
 
@@ -4878,7 +4949,22 @@
   /* 生成本周的线索。
    *
    * 循环次数是**固定的**（按品类数切分），不靠「抽到没用过的就重抽」——
-   * 随机源退化时也不会挂死（缺陷 D45 顺手保住了 D17 那条性质）。 */
+   * 随机源退化时也不会挂死（缺陷 D45 顺手保住了 D17 那条性质）。
+   *
+   * ── 缺陷 D66：违禁品必须**单独一条线索** ──────────────────────
+   *
+   * 违禁品信息不能只混在品类线索里。
+   * 以前违禁品完全靠 crate.contraband 一个标志，
+   * 而那个标志只认 illegal 品类 —— low 档的开锁工具套装就漏了。
+   *
+   * 现在清单上**明写**哪几件是违禁品：
+   *   「箱底夹层：开锁工具套装（无票据）」
+   *
+   * 这一条是知识契约的对称面：
+   *   NPC 现在知道 low 档箱里有违禁品（因为判据统一了），
+   *   玩家也必须能从清单上看到同一件事 ——
+   *   否则玩家会撞上「对面没人跟价，但我看不出为什么」。
+   */
   function _buildAuctionClues(tier) {
     var groups = _auctionClueGroups(tier);
     var clues = [];
@@ -4896,6 +4982,26 @@
         label:      head + parts.join('、'),
         /* 结构化字段：测试据此核对「线索覆盖的品类 == 奖池的品类」。 */
         categories: cats.slice(),
+        revealed:   true
+      });
+    }
+    /* 缺陷 D66：违禁品单独一条线索。
+     *
+     * 它**不**带 categories —— 它讲的是「哪几件」而不是「哪些品类」，
+     * 所以品类线索的并集仍然精确等于奖池品类（D45 的契约不受影响）。 */
+    var contraSkus = _auctionTierContrabandSkus(tier);
+    if (contraSkus.length) {
+      var names = [];
+      for (var k = 0; k < contraSkus.length; k++) {
+        var def = Core.ITEM_CATALOG[contraSkus[k]];
+        names.push(def ? (def.name || contraSkus[k]) : contraSkus[k]);
+      }
+      clues.push({
+        id:         'c' + clues.length,
+        label:      '箱底夹层：' + names.join('、') + '（无票据）',
+        /* 结构化字段：测试据此核对「线索点名的违禁品 == 箱里的违禁品」。 */
+        contrabandSkus: contraSkus.slice(),
+        categories: [],
         revealed:   true
       });
     }

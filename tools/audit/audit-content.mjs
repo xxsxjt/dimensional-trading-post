@@ -40,39 +40,15 @@ const html = src('wasteland.html');
 // 直接对原文做正则会把说明文字当成真实代码，报出并不存在的问题。
 // 注意：字符串字面量里的内容不能剥（那可能真是数据），
 // 所以这里只处理行注释与块注释，且跳过字符串内部。
-function stripComments(text) {
-  let out = '';
-  let i = 0;
-  const n = text.length;
-  let quote = null;
-  while (i < n) {
-    const ch = text[i];
-    if (quote) {
-      out += ch;
-      if (ch === '\\') { out += text[i + 1] || ''; i += 2; continue; }
-      if (ch === quote) quote = null;
-      i++;
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; out += ch; i++; continue; }
-    if (ch === '/' && text[i + 1] === '/') {
-      while (i < n && text[i] !== '\n') i++;
-      continue;
-    }
-    if (ch === '/' && text[i + 1] === '*') {
-      i += 2;
-      while (i < n && !(text[i] === '*' && text[i + 1] === '/')) {
-        if (text[i] === '\n') out += '\n';
-        i++;
-      }
-      i += 2;
-      continue;
-    }
-    out += ch;
-    i++;
-  }
-  return out;
-}
+//
+// 剥法抽到 tools/audit/strip-comments.cjs —— 那里还认得**正则字面量**。
+// 本文件原来的扫描器一看到 `"` 就进字符串状态，
+// 而 src/wasteland-ui.js 第 74 行有 `.replace(/"/g, '&quot;')` ——
+// 于是它后面所有真注释都被当成字符串原样留下，
+// 注释里一句「Core.isContraband」就能把「界面里出现裸 Core」这条审计项打红。
+import {createRequire} from 'node:module';
+const require2 = createRequire(import.meta.url);
+const { stripComments } = require2('./strip-comments.cjs');
 const shopCode = stripComments(shopSrc);
 const coreCode = stripComments(coreSrc);
 const uiCode = stripComments(uiSrc);

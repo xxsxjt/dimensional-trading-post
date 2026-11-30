@@ -362,6 +362,51 @@
     compass:             {name:'指南针',               category:'misc',     subtype:'instrument',basePrice:40, w:1,h:1,puritySystem:false,expiryDays:null, icon:'🧭',tags:['instrument','navigation','survival']}
   };
 
+  /* ─── 违禁品判定（缺陷 D66）─────────────────────────────────────
+   *
+   * 违禁品在游戏里**必须只有一个定义**。
+   *
+   * 以前这个定义被抄成了四份：
+   *   core.createItem       （写死）
+   *   shop._isContrabandItem（写死）
+   *   npc._isContraband      （写死）
+   *   shop 的报价单          （写死）
+   * 而 D65 又给拍卖箱子造了**第五份**，而且是最窄的一份：
+   *   crate.contraband = categories 里有没有 illegal 品类
+   *
+   * 五份判据宽度不同，就会出现「柜台拒收、拍卖照收」这种自相矛盾。
+   * D66 就是把它们收到一处。
+   *
+   * 判据本体（三选一，任何一条命中即算违禁）：
+   *   1. 目录里标了 contraband:true
+   *   2. 标签里含 'illegal'      ← 管制药品、开锁工具走这条
+   *   3. 品类是 'illegal'
+   *
+   * 第 2 条最容易被漏：lockpick_set（category=equipment）
+   * 和 morphine（category=medicine）的违禁**只写在标签上**。
+   * 只按品类判的箱子会说「这箱里没有违禁品」，
+   * 而游戏自己认它是违禁品 —— 于是玩家付了钱才发现拿回一件 ⚡。
+   *
+   * 现在这个判据只有一份，其它地方全部来问它。
+   *
+   * 接受三种入参：
+   *   · 物品实例   {category, tags, contraband}
+   *   · 目录条目   {category, tags, contraband}
+   *   · 字符串     skuId
+   */
+  function isContraband(thing){
+    if(!thing) return false;
+    /* 字符串 = skuId */
+    if(typeof thing === 'string'){
+      var def = ITEM_CATALOG[thing];
+      if(!def) return false;
+      return isContraband(def);
+    }
+    if(thing.contraband === true) return true;
+    if(thing.category === 'illegal') return true;
+    return Array.isArray(thing.tags) && thing.tags.indexOf('illegal') !== -1;
+  }
+
   /* ─── 物品模型 ─────────────────────────────────────────────────── */
   // createItem(skuId, overrides) → item instance
   function createItem(skuId, overrides){
@@ -446,13 +491,10 @@
      *   标签里含 'illegal' 但目录没标的（管制药品、开锁工具）
      *   → 也算违禁（那条判据本来就管这个，只是以前只在 npc 侧生效、界面侧不知道）。
      */
-    item.contraband = (sku.contraband === true) ||
-      (Array.isArray(item.tags) && item.tags.indexOf('illegal') !== -1) ||
-      (item.category === 'illegal');
+    item.contraband = isContraband(item);
     if(sku.puritySystem){
       item.purity=overrides.purity||3;
-    }
-    if(agedDays!==undefined){
+    }    if(agedDays!==undefined){
       item.agedDays=agedDays;
     }
     return item;
@@ -1707,6 +1749,10 @@
     BRAND_MULT_DEFAULT: BRAND_MULT_DEFAULT,
     brandMultiplier: brandMultiplier,
     categoryName: categoryName,
+    /* 缺陷 D66：违禁品的**唯一**判据。
+     * 其它模块（shop / npc / ui）必须来问它，不许自己抄一份 ——
+     * 抄出来的判据宽度会不一样，于是出现「柜台拒收、拍卖照收」。 */
+    isContraband: isContraband,
     createItem: createItem,
     createGrid: createGrid,
     canPlace: canPlace,

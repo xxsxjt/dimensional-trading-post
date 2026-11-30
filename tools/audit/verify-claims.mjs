@@ -12,8 +12,10 @@ import {resolve, dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import vm from 'node:vm';
+import {createRequire} from 'node:module';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const require2 = createRequire(import.meta.url);
 const src = p => readFileSync(resolve(root, p), 'utf8');
 const checks = [];
 const ok = (name, cond, detail) => checks.push({name, pass: !!cond, detail: detail || ''});
@@ -275,6 +277,7 @@ const TEST_SUITES = [
   ['rep-consequence-contract', 'tests/rep-consequence-contract.cjs'],
   ['contraband-visibility-contract', 'tests/contraband-visibility-contract.cjs'],
   ['auction-crate-awareness-contract', 'tests/auction-crate-awareness-contract.cjs'],
+  ['contraband-rule-unification-contract', 'tests/contraband-rule-unification-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -427,9 +430,7 @@ ok('构建孤儿产物捞回回归文件存在', existsSync(resolve(root, 'tests
  * 修复说明里本身就会写「以前这里是 `state.orders = []`」这种话，
  * 直接正则匹配源码会命中注释里的字面量，
  * 于是「明明已经修好了」却被判成没修 —— 假红。 */
-const stripComments = text => text
-  .replace(/\/\*[\s\S]*?\*\//g, '')
-  .replace(/^\s*\/\/.*$/gm, '');
+const stripComments = text => require2('./strip-comments.cjs').stripComments(text);
 const shopCode = stripComments(shop);
 
 const incomeBody = (() => {
@@ -1799,7 +1800,7 @@ ok('D19 待领区界面不能直接读 loot.brandPremium',
   !/loot\.brandPremium/.test(d22UiSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')),
   '原始 item 上没有 brandPremium = 读到 undefined');
 ok('D19 待领区界面不能引用未定义的 Core 标识符',
-  !/(^|[^.\w])Core\s*\./.test(d22UiSrc),
+  !/(^|[^.\w])Core\s*\./.test(stripComments(d22UiSrc)),
   'Core 不是全局量 = ReferenceError 崩掉整个界面');
 
 /* 6b5. 待领区入库契约（缺陷 D24 / D25） ──────────────────────
@@ -3700,16 +3701,26 @@ const uiSrc63   = src('src/wasteland-ui.js');
 const shopSrc63 = src('src/wasteland-shop.js');
 const npcSrc63  = src('src/wasteland-npc.js');
 const cssSrc63  = src('src/wasteland-shop.css');
+/* 剥掉注释的版本 —— 断言必须看**代码**。
+ * 修复说明里本身就会写「判据只有一份 —— Core.isContraband」这种话，
+ * 直接对原文匹配源码就会命中注释里的字面量。 */
+const coreCode63 = stripComments(coreSrc63);
+const uiCode63   = stripComments(uiSrc63);
+const shopCode63 = stripComments(shopSrc63);
+const npcCode63  = stripComments(npcSrc63);
 
 /* ── D63：标记必须下发到物品实例 ─────────────────────────── */
+/* 缺陷 D66 之后，createItem 走的是共享判据 isContraband，
+ * 不再自己抄那三路或。所以这几条断言改成盯**共享判据**本身 ——
+ * D63 想守的「三路或一条不许少」依然成立，只是住进了 core 的判据函数里。 */
 ok('D63 createItem 必须下发 contraband 标记',
-  /item\.contraband\s*=\s*\(sku\.contraband\s*===\s*true\)/.test(coreSrc63),
+  /item\.contraband\s*=\s*isContraband\s*\(\s*item\s*\)/.test(coreSrc63),
   '不下发 = 实例上恒为 undefined，npc 侧第一条判据永远不命中');
-ok('D63 createItem 的违禁判据必须认 illegal 标签',
-  /item\.contraband[\s\S]{0,300}tags\.indexOf\('illegal'\)/.test(coreSrc63),
+ok('D63 共享判据必须认 illegal 标签',
+  /function isContraband[\s\S]{0,600}tags\.indexOf\('illegal'\)/.test(coreSrc63),
   '只认目录标 = 管制药品和开锁工具这类货不算违禁');
-ok('D63 createItem 的违禁判据必须认 illegal 品类',
-  /item\.contraband[\s\S]{0,300}category\s*===\s*'illegal'/.test(coreSrc63),
+ok('D63 共享判据必须认 illegal 品类',
+  /function isContraband[\s\S]{0,600}category\s*===\s*'illegal'/.test(coreSrc63),
   '只认目录标和标签 = 品类为 illegal 但没标标签的货漏判');
 ok('D63 createItem 必须真给每件货赋值（不许只在注释里提）',
   /item\.contraband\s*=/.test(coreSrc63) &&
@@ -3778,19 +3789,19 @@ ok('D63 仿品与违禁品必须用不同符号',
 
 /* ── D63：判据三边一致 ───────────────────────────────────── */
 ok('D63 ui 侧必须读 item.contraband 字段',
-  /function isContraband[\s\S]{0,600}item\.contraband\s*===\s*true/.test(uiSrc63),
+  /function isContraband[\s\S]{0,900}item\.contraband\s*===\s*true/.test(uiCode63),
   '不读 = createItem 的修复被架空，只能靠品类和标签凑合判');
 ok('D63 ui 侧必须读类型配置上的 blink 标志（不许再是死字段）',
-  /function isContraband[\s\S]{0,600}conf\s*&&\s*conf\.blink/.test(uiSrc63),
+  /function isContraband[\s\S]{0,900}conf\s*&&\s*conf\.blink/.test(uiCode63),
   'blink 标了不读 = 死字段，类型配置说了不算');
 ok('D63 商店侧必须转发 contraband 给界面',
-  /contraband:\s*_isContrabandItem\(item\)/.test(shopSrc63),
+  /contraband:\s*_isContrabandItem\(item\)/.test(shopCode63),
   '不转发 = 界面拿到格子却不知道它是违禁品');
 ok('D63 商店侧访客报价单必须带违禁标记',
-  /contraband:\s*sku\.contraband\s*===\s*true/.test(shopSrc63),
+  /contraband:\s*_isContrabandItem\(/.test(shopCode63),
   '报价单不标 = 玩家收下违禁品之前毫无提示');
 ok('D63 npc 侧必须认 illegal 标签（旧存档没有 contraband 字段）',
-  /function _isContraband[\s\S]{0,400}tags\.indexOf\('illegal'\)\s*!==\s*-1/.test(npcSrc63),
+  /function _isContraband[\s\S]{0,600}tags\.indexOf\('illegal'\)\s*!==\s*-1/.test(npcCode63),
   '只认字段 = 旧存档的货在 npc 侧不算违禁，与 ui 侧打架');
 
 /* ── D63：样式 ───────────────────────────────────────────── */
@@ -3887,10 +3898,10 @@ ok('D65 crate 的品类必须与线索同源（_auctionTierCategories）',
     return !!m && /_auctionTierCategories\s*\(\s*tier\s*\)/.test(m[0]);
   })(),
   '另起炉灶自己算一份 = NPC 和玩家各说各话');
-ok('D65 crate.contraband 只由 categories 里有 illegal 决定',
+ok('D65 crate.contraband 必须由货品判据决定（不能只看 categories）',
   /function _auctionCrate[\s\S]*?\n  \}/.test(shopSrc63) &&
-  /contraband:\s*cats\.indexOf\('illegal'\)\s*!==\s*-1/.test(shopSrc63),
-  '按奖池里某件货的 illegal 标签判 = NPC 比玩家多知道，玩家看不懂对面为什么不出手');
+  /contraband:\s*contraSkus\.length\s*>\s*0/.test(shopSrc63),
+  '只看 categories = 标签违禁的货品（low 档开锁工具套装）被漏判，NPC 比玩家多知道');
 ok('D65 商店必须把 crate 交给竞拍者',
   /crate\s*:\s*auc\.crate\s*\|\|\s*null/.test(shopSrc63),
   '不传 = 商店这一层就把箱子内容吃掉了');
@@ -3946,6 +3957,105 @@ ok('D65 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /auction-crate-awareness-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * D66：拍卖箱子的违禁判据比游戏自己的判据**窄**
+ *
+ * D63 定了游戏里的违禁判据（catalog.contraband / category==='illegal' /
+ * tags 含 'illegal' 三路或）。但 _auctionCrate 只看 categories 里有没有
+ * illegal 品类 —— 于是 low 档的开锁工具套装（category='equipment',
+ * tags=['tool','lockpick','illegal']）被漏判：
+ *   · 界面上箱子不标违禁
+ *   · 执法人员照拍不误
+ *   · 但 29% 的 low 档成交里会真的开出一件 lockpick_set，
+ *     在仓库里闪 ⚡，到柜台被执法人员拒收
+ * 也就是说 NPC 判得比游戏宽（拍走了），柜台判得比游戏严（拒收了），
+ * 箱子自己成了瞎子。
+ *
+ * 修法：判据统一到 Core.isContraband（唯一真值源），
+ *       箱子点名违禁品（contrabandSkus / contrabandNames），
+ *       箱底清单写出违禁线索，界面写明是哪几件。
+ * ═══════════════════════════════════════════════════════════ */
+const coreSrc66 = stripComments(src('src/wasteland-core.js'));
+const shopSrc66 = stripComments(src('src/wasteland-shop.js'));
+const npcSrc66  = stripComments(src('src/wasteland-npc.js'));
+const uiSrc66   = stripComments(src('src/wasteland-ui.js'));
+
+ok('D66 Core 必须导出 isContraband（违禁品的唯一判据）',
+  /isContraband\s*:\s*isContraband/.test(coreSrc66) &&
+  /function isContraband\s*\(/.test(coreSrc66),
+  '判据抄在四个文件里 = 迟早抄歪，D66 就是抄歪的下场');
+ok('D66 判据必须三路或（标志 / illegal 品类 / illegal 标签）',
+  (() => {
+    const m = /function isContraband\s*\([\s\S]*?\n  \}/.exec(coreSrc66);
+    if (!m) return false;
+    const b = m[0];
+    return /contraband\s*===\s*true/.test(b) &&
+           /category\s*===\s*'illegal'/.test(b) &&
+           /tags[\s\S]{0,120}indexOf\('illegal'\)\s*!==\s*-1/.test(b);
+  })(),
+  '少一路 = 又一次把某类违禁品漏出判据');
+ok('D66 createItem 必须用共享判据',
+  /item\.contraband\s*=\s*isContraband\s*\(\s*item\s*\)/.test(coreSrc66),
+  'createItem 自己判 = 同一件货在仓库和柜台可能判出两种结果');
+ok('D66 shop 不许自己抄判据',
+  /function _isContrabandItem[\s\S]{0,400}?Core\.isContraband\s*\(\s*item\s*\)/.test(shopSrc66),
+  'shop 抄一份 = 迟早和 Core 不同步');
+ok('D66 npc 不许自己抄判据',
+  /function _isContraband[\s\S]{0,500}?Core\.isContraband\s*\(\s*item\s*\)/.test(npcSrc66),
+  'npc 抄一份 = 迟早和 Core 不同步');
+ok('D66 ui 不许自己抄判据',
+  /function isContraband[\s\S]{0,500}?core\.isContraband\s*\(\s*item\s*\)/.test(uiSrc66) &&
+  /typeof\s+core\.isContraband/.test(uiSrc66),
+  'ui 抄一份 = 迟早和 Core 不同步');
+ok('D66 箱子必须点名哪几件是违禁',
+  /contrabandSkus\s*:/.test(shopSrc66) && /contrabandNames\s*:/.test(shopSrc66),
+  '只给一个布尔 = 玩家知道「有违禁」却不知道是哪几件，依然是瞎子');
+ok('D66 箱子的违禁判定必须由货品判据算出',
+  /function _auctionTierContrabandSkus[\s\S]{0,900}?Core\.isContraband\s*\(\s*def\s*\)/.test(shopSrc66),
+  '自己另算 = 又抄一份判据，D66 复发');
+ok('D66 箱底清单必须写违禁品线索',
+  /function _buildAuctionClues[\s\S]{0,1800}?contrabandSkus/.test(shopSrc66),
+  'NPC 知道箱里有违禁、玩家看不到 = 单向知情');
+ok('D66 拍卖界面必须写明是哪几件违禁',
+  /箱里有违禁品/.test(uiSrc66) && /contrabandNames/.test(uiSrc66),
+  '不点名 = 玩家看不懂对面为什么不出手');
+ok('D66 违禁品线索不许混进品类线',
+  /function _buildAuctionClues[\s\S]{0,1800}?categories:\s*\[\]/.test(shopSrc66),
+  '混进品类线 = 线索分组算法会把违禁品当普通品类分掉');
+
+/* ── D66：变异套件必须真的在守门 ─────────────────────────── */
+const d66ContraMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/contraband-rule-unification-contract-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const d66ContraMutOut = (d66ContraMut.stdout || '') + (d66ContraMut.stderr || '');
+const d66ContraMutTotal = (d66ContraMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const d66ContraMutCaught = Number(d66ContraMutTotal[1] || 0);
+const d66ContraMutAll = Number(d66ContraMutTotal[2] || 0);
+const d66ContraMutMissed = (d66ContraMutOut.match(/^MISSED/gm) || []).length;
+const d66ContraMutSkipped = (d66ContraMutOut.match(/^SKIP/gm) || []).length;
+ok('D66 变异套件全部变异都被抓住',
+  d66ContraMut.status === 0 && d66ContraMutAll > 0 &&
+  d66ContraMutCaught === d66ContraMutAll && d66ContraMutMissed === 0 && d66ContraMutSkipped === 0,
+  '抓住 ' + d66ContraMutCaught + '/' + d66ContraMutAll + '，漏 ' + d66ContraMutMissed + '，跳过 ' + d66ContraMutSkipped);
+
+/* ── D66：测试文件必须存在并登记 ─────────────────────────── */
+ok('D66 判据统一回归文件存在',
+  existsSync(resolve(root, 'tests/contraband-rule-unification-contract.cjs')));
+ok('D66 判据统一变异测试文件存在',
+  existsSync(resolve(root, 'tests/contraband-rule-unification-contract-mutation.cjs')));
+ok('D66 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:contraband:unify'] && pkg.scripts['test:contraband:unify:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D66 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /contraband-rule-unification-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

@@ -33,26 +33,26 @@ const MUTATIONS = [
     /* D63：createItem 不再下发 contraband → 判据第一条彻底死掉 */
     name: 'M1 createItem 不再下发 contraband 标记',
     file: CORE,
-    from: `    item.contraband = (sku.contraband === true) ||
-      (Array.isArray(item.tags) && item.tags.indexOf('illegal') !== -1) ||
-      (item.category === 'illegal');`,
+    from: `    item.contraband = isContraband(item);`,
     to: `    item.contraband = false;`
   },
   {
     /* D63：createItem 只认目录标，不认标签里的 illegal */
     name: 'M2 createItem 只认目录标，不认 illegal 标签',
     file: CORE,
-    from: `    item.contraband = (sku.contraband === true) ||
-      (Array.isArray(item.tags) && item.tags.indexOf('illegal') !== -1) ||
-      (item.category === 'illegal');`,
+    from: `    item.contraband = isContraband(item);`,
     to: `    item.contraband = (sku.contraband === true);`
   },
   {
-    /* D63：UI 侧不读 item.contraband → 目录标的那批货界面认不出来 */
-    name: 'M3 UI 侧不读 item.contraband 字段',
-    file: UI,
-    from: `    if (item.contraband === true) return true;`,
-    to: `    /* mutated: the ui side no longer reads the contraband flag */`
+    /* D63：共享判据漏掉 illegal 标签 → 目录标的那批货界面认不出来 */
+    name: 'M3 共享判据漏掉 illegal 标签',
+    file: CORE,
+    from: `    if(thing.contraband === true) return true;
+    if(thing.category === 'illegal') return true;
+    return Array.isArray(thing.tags) && thing.tags.indexOf('illegal') !== -1;`,
+    to: `    if(thing.contraband === true) return true;
+    if(thing.category === 'illegal') return true;
+    return false;`
   },
   {
     /* D63：UI 侧不读 ITEM_TYPES 的 blink 标志 → 死字段复活 */
@@ -158,17 +158,34 @@ const MUTATIONS = [
     /* D63：商店侧访客带货不标违禁 */
     name: 'M17 商店侧访客带货不再标违禁',
     file: SHOP,
-    from: `        contraband: sku.contraband === true || sku.category === 'illegal' ||
-          (Array.isArray(sku.tags) && sku.tags.indexOf('illegal') !== -1)`,
+    from: `        contraband: _isContrabandItem({
+          contraband: sku.contraband === true,
+          category: sku.category,
+          tags: sku.tags
+        })`,
     to: `        contraband: false`
   },
   {
-    /* D63：NPC 侧不认 illegal 标签 → 三边判据打架 */
-    name: 'M18 NPC 侧不认 illegal 标签（三边判据打架）',
+    /* D63：NPC 侧的兜底判据漏掉 illegal 标签 → 三边判据打架
+     *
+     * D66 之后 npc 侧的判据走 Core.isContraband，
+     * 本地兜底只在 Core 不在时才生效。
+     * 所以这条变异必须**先让守卫失效**（走兜底），
+     * 再把兜底里的标签那条去掉 ——
+     * 否则改兜底根本不影响到判定，测的就不是这条缺陷了。 */
+    name: 'M18 NPC 侧的兜底判据漏掉 illegal 标签（三边判据打架）',
     file: NPC,
-    from: `    var tags=item.tags||[];
+    from: `    var Core = root.WastelandCore;
+    if(Core && typeof Core.isContraband === 'function') return Core.isContraband(item);
+    if(item.contraband===true)return true;
+    if(item.category==='illegal')return true;
+    var tags=item.tags||[];
     return tags.indexOf('illegal')!==-1;`,
-    to: `    return false;`
+    to: `    var Core = root.WastelandCore;
+    if(false) return Core.isContraband(item);
+    if(item.contraband===true)return true;
+    if(item.category==='illegal')return true;
+    return false;`
   },
   {
     /* D64：合并后的定义被挪到目录末尾 → 键顺序变了 → D58 的按件计价契约破 */

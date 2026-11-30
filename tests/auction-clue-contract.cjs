@@ -382,8 +382,27 @@ test('D45: the clues cover exactly the categories of their tier pool', function 
 
     const covered = [];
     for (const clue of found.clues) {
+      /* 缺陷 D66：线索分两类 ——
+       *   · 品类线索：讲「这箱覆盖哪些品类」，带 categories
+       *   · 违禁品线索：讲「箱底夹层里是哪几件违禁品」，带 contrabandSkus
+       *
+       * 品类线索的并集必须精确等于奖池品类（D45 的契约，不变）。
+       * 违禁品线索不带品类 —— 它讲的是「哪几件」，混进品类里会重复计数。 */
+      if (Array.isArray(clue.contrabandSkus)) {
+        assert.ok(clue.contrabandSkus.length,
+          'a contraband clue must name at least one item: ' + JSON.stringify(clue));
+        assert.ok(!clue.categories || clue.categories.length === 0,
+          'a contraband clue must not carry categories: ' + JSON.stringify(clue));
+        for (const skuId of clue.contrabandSkus) {
+          assert.ok(POOL[tier].indexOf(skuId) !== -1,
+            'a contraband clue names an item that is NOT in the ' + tier + ' pool: ' + skuId);
+          assert.ok(core.isContraband(core.ITEM_CATALOG[skuId]),
+            'a contraband clue names an item that is NOT contraband: ' + skuId);
+        }
+        continue;
+      }
       assert.ok(Array.isArray(clue.categories) && clue.categories.length,
-        'every clue must carry the categories it covers: ' + JSON.stringify(clue));
+        'every category clue must carry the categories it covers: ' + JSON.stringify(clue));
       for (const c of clue.categories) {
         assert.ok(poolCategories(core, tier).indexOf(c) !== -1,
           'a clue mentions a category that is NOT in the ' + tier + ' pool: ' + c);
@@ -407,8 +426,23 @@ test('D45: the clue count matches the tier', function () {
       }
     }
     assert.ok(found, 'the sample must contain a ' + tier + '-tier auction');
-    assert.equal(found.clues.length, TIER_CLUES[tier],
-      'the ' + tier + ' tier must carry ' + TIER_CLUES[tier] + ' clue(s)');
+    /* 缺陷 D66：品类线索的条数仍然由档位决定；
+     * 违禁品线索是**额外**的一条（有违禁品才有）。 */
+    const categoryClues = found.clues.filter(function (c) {
+      return !Array.isArray(c.contrabandSkus);
+    });
+    assert.equal(categoryClues.length, TIER_CLUES[tier],
+      'the ' + tier + ' tier must carry ' + TIER_CLUES[tier] + ' category clue(s)');
+    /* 违禁品线索：有违禁品就必须在，且必须点名。 */
+    const contraClues = found.clues.filter(function (c) {
+      return Array.isArray(c.contrabandSkus);
+    });
+    const expectContra = POOL[tier].some(function (skuId) {
+      const def = createSession().core().ITEM_CATALOG[skuId];
+      return def && createSession().core().isContraband(def);
+    });
+    assert.equal(contraClues.length, expectContra ? 1 : 0,
+      'the ' + tier + ' tier must carry exactly ' + (expectContra ? 1 : 0) + ' contraband clue(s)');
   }
 });
 
@@ -513,6 +547,8 @@ test('D45: old saves with the legacy clues get them rebuilt', function () {
   assert.ok(!/核爆废土|灵霄宗门/.test(text),
     'the legacy world-flavoured clues must be rebuilt on load: ' + text);
   for (const clue of auc.clues) {
+    /* 缺陷 D66：违禁品线索不带 categories（它讲的是「哪几件」）。 */
+    if (Array.isArray(clue.contrabandSkus)) continue;
     assert.ok(Array.isArray(clue.categories) && clue.categories.length,
       'the rebuilt clue must carry its categories: ' + JSON.stringify(clue));
   }

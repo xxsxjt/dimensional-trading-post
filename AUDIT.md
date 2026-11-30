@@ -6,7 +6,7 @@
 基线提交：`868c372 fix: 移除误加的 game/ 嵌套仓库引用`
 状态：**已修复 —— error=0 warn=0**
 
-审计覆盖 31 个维度：目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减、总体声誉后果、违禁品可见性、拍卖箱内容知情权、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS）。
+审计覆盖 32 个维度：目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减、总体声誉后果、违禁品可见性、拍卖箱内容知情权、违禁判据归一、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS）。
 
 ---
 
@@ -16,9 +16,9 @@
 | --- | --- |
 | ERROR | 0 |
 | WARN | 0 |
-| 通过（无告警） | 目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减（棘轮已拆）、总体声誉后果（负区间不再死）、违禁品可见性（隐形品类已拆）、拍卖箱内容知情权（竞拍者不再瞎猜）、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS） |
+| 通过（无告警） | 目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减（棘轮已拆）、总体声誉后果（负区间不再死）、违禁品可见性（隐形品类已拆）、拍卖箱内容知情权（竞拍者不再瞎猜）、违禁判据归一（判据只有一份）、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS） |
 
-  自动化测试 `npm test` **708 项全绿**（单元 17 项 + 多日推演 7 项 + NPC 判定回归 8 项 + 分阵营声望回归 8 项 + 换界回归 8 项 + 机器世界归属回归 8 项 + 机器区生命周期回归 10 项 + 存档迁移回归 14 项 + 派遣回归 26 项 + 派遣稀有门槛回归 17 项 + 派遣经济回归 21 项 + 派遣目标选择回归 8 项 + 在途商旅回归 7 项 + 派遣名额回归 10 项 + 行情系数回归 6 项 + 拍卖规则回归 6 项 + 拍卖整周生命周期回归 10 项 + 拍卖冻结款回归 10 项 + 拍卖出价上限回归 11 项 + 人脉订购契约回归 13 项 + 待领区结算契约回归 10 项 + 待领区入库契约回归 17 项 + 设施滤芯回归 20 项 + 仓储扩容回归 16 项 + 柜台需求回归 21 项 + 基础玩法全流程回归 9 项 + 随机局扫描 1 项 + 构建保留回归 1 项 + 构建孤儿捞回回归 1 项 + 结算如实化与死维度接电回归 46 项 + 欠债契约回归 17 项 + 经济契约回归 7 项 + 真伪鉴定契约回归 23 项 + 拍卖线索契约回归 18 项 + 鉴定链契约回归 34 项 + 估值契约回归 8 项 + 估值公平性契约回归 19 项 + 柜台后果契约回归 15 项 + 情报契约回归 24 项 + NPC 标签契约回归 35 项 + 柜台规则生命周期回归 22 项 + 分期应收账契约回归 29 项 + 分阵营声望衰减契约回归 20 项 + 总体声誉后果契约回归 28 项 + 违禁品可见性契约回归 27 项 + 拍卖箱内容知情权契约回归 15 项）；`npm run audit` **error=0 warn=0**；`npm run audit:verify` **743 项全绿**；`dist/release-manifest.json` 268 项**零不一致**；228 个物品**全部有获取渠道**（无孤儿物品）。
+  自动化测试 `npm test` **722 项全绿**（单元 17 项 + 多日推演 7 项 + NPC 判定回归 8 项 + 分阵营声望回归 8 项 + 换界回归 8 项 + 机器世界归属回归 8 项 + 机器区生命周期回归 10 项 + 存档迁移回归 14 项 + 派遣回归 26 项 + 派遣稀有门槛回归 17 项 + 派遣经济回归 21 项 + 派遣目标选择回归 8 项 + 在途商旅回归 7 项 + 派遣名额回归 10 项 + 行情系数回归 6 项 + 拍卖规则回归 6 项 + 拍卖整周生命周期回归 10 项 + 拍卖冻结款回归 10 项 + 拍卖出价上限回归 11 项 + 人脉订购契约回归 13 项 + 待领区结算契约回归 10 项 + 待领区入库契约回归 17 项 + 设施滤芯回归 20 项 + 仓储扩容回归 16 项 + 柜台需求回归 21 项 + 基础玩法全流程回归 9 项 + 随机局扫描 1 项 + 构建保留回归 1 项 + 构建孤儿捞回回归 1 项 + 结算如实化与死维度接电回归 46 项 + 欠债契约回归 17 项 + 经济契约回归 7 项 + 真伪鉴定契约回归 23 项 + 拍卖线索契约回归 18 项 + 鉴定链契约回归 34 项 + 估值契约回归 8 项 + 估值公平性契约回归 19 项 + 柜台后果契约回归 15 项 + 情报契约回归 24 项 + NPC 标签契约回归 35 项 + 柜台规则生命周期回归 22 项 + 分期应收账契约回归 29 项 + 分阵营声望衰减契约回归 20 项 + 总体声誉后果契约回归 28 项 + 违禁品可见性契约回归 27 项 + 拍卖箱内容知情权契约回归 16 项 + 违禁判据归一契约回归 13 项）；`npm run audit` **error=0 warn=0**；`npm run audit:verify` **759 项全绿**；`dist/release-manifest.json` 268 项**零不一致**；228 个物品**全部有获取渠道**（无孤儿物品）。
 
 原 5 个 ERROR + 12 个 WARN 全部清零，修复手法见下节。
 
@@ -8140,19 +8140,19 @@ if (crate && crate.contraband) {
 写的是**后果**（谁不跟、谁加价），不是「违禁」两个字本身 ——
 跟 D63 那条详情面板的行一个道理。
 
-### 契约测试 `tests/auction-crate-awareness-contract.cjs`（**15 项全绿**）
+### 契约测试 `tests/auction-crate-awareness-contract.cjs`（**16 项全绿**）
 
 | 节 | 项数 | 查什么 |
 | --- | --- | --- |
 | 一、拍卖状态有 crate | 1 | 源码里 `_auctionCrate(tier)` + 迁移里的补齐 |
 | 二、crate 品类 = 奖池品类 | 1 | `_auctionCrate` 必须取自 `_auctionTierCategories`；crate 从**真实拍卖状态**里读 |
-| 三、违禁只由 categories 决定 | 1 | 逐个 sku 验「标签违禁但品类不违禁」的货存在 |
+| 三、违禁判据 = 游戏自己的判据 | 1 | `crate.contraband` 必须与 `Core.isContraband` 对每个 sku 一致（含**标签违禁但品类不违禁**的货，见 D66） |
 | 四、执法人员拒拍违禁箱 | 1 | `negotiatePrice` 返回 0 |
-| 五、执法人员照拍干净箱 | 1 | `low` / `mid` 两档都必须 > 0 |
+| 五、执法人员照拍干净箱 | 1 | `mid` 档必须 > 0（`low` 档含标签违禁品，已不是干净箱，见 D66） |
 | 六、黑市商人对违禁箱抬价 | 1 | 同一黑市商人，违禁箱出价 > 干净箱出价 |
 | 七、清醒主义者对含酒箱拒拍 | 1 | `mid` 档含 `alcohol`，出价 0 |
 | 八、界面写明违禁警告 | 2 | 有「违禁品」+ 说明谁不跟谁加价；干净箱**不**出现警告 |
-| 九、真实链路 | 6 | 空壳调用必须不在；**真跑 `endDay → _npcAuctionBid`** 时执法人员不举牌、黑市商人举牌并抬价、干净箱上执法人员照样举牌；只看 categories 也算知情；旧存档没 crate 时行为不变 |
+| 九、真实链路 | 7 | 空壳调用必须不在；**真跑 `endDay → _npcAuctionBid`** 时执法人员不举牌、黑市商人举牌并抬价、干净箱上执法人员照样举牌；只看 categories 也算知情；旧存档没 crate 时行为不变；**D66：`low` 档（标签违禁）执法人员也不举牌** |
 
 > 第九节是这套测试的**核心**，也是第一版漏了三条变异的地方。
 > 直接调 `negotiatePrice` 的测试**根本碰不到商店那一层** ——
@@ -8174,7 +8174,7 @@ if (crate && crate.contraband) {
 | M2 | 旧存档迁移不再补 `crate` |
 | M3 | **抬价时不把 crate 传给 npc（回到空壳 item）** |
 | M4 | crate 的品类不再与线索同源 |
-| M5 | crate.contraband 不再只由 categories 决定 |
+| M5 | crate.contraband 不再由货品判据决定 |
 | M6 | npc 侧的拍卖分支不读 crate |
 | M7 | 执法人员不再拒拍违禁品 |
 | M8 | **黑市商人不再对违禁品抬价** |
@@ -8206,6 +8206,257 @@ if (crate && crate.contraband) {
 
 ---
 
+## 四之四十二、拍卖箱子的违禁判据比游戏自己的判据窄（缺陷 D66）
+
+### 缺陷 D66：箱子自己瞎了一只眼
+
+D63 定下游戏里的违禁判据是**三路或**：
+
+```javascript
+// src/wasteland-core.js
+if(thing.contraband === true) return true;          // 目录显式标记
+if(thing.category === 'illegal') return true;          // 品类非法
+if(thing.tags.indexOf('illegal') !== -1) return true; // 标签非法
+```
+
+柜台（`shop`）、NPC 判定（`npc`）、界面（`ui`）三处都照这条判。
+但 D65 修的 `_auctionCrate` **没照这条判**：
+
+```javascript
+// 缺陷 D65 的写法
+var cats = _auctionTierCategories(tier);
+return {
+  tier: tier,
+  categories: cats,
+  contraband: cats.indexOf('illegal') !== -1   // ← 只看品类
+};
+```
+
+判据比游戏**窄**：只看 `illegal` **品类**，不看 `illegal` **标签**。
+
+而 `low` 档奖池里正好有一件这样的货：
+
+```javascript
+// src/wasteland-core.js
+lockpick_set: {name:'开锁工具套装', category:'equipment', subtype:'tool',
+                basePrice:90, tags:['tool','lockpick','illegal']}
+```
+
+`category` 是 `equipment`（合法品类），`tags` 里带着 `illegal`。
+**货本身是违禁品，但箱子说它不是。**
+
+后果链条：
+
+| 环节 | 应该 | 实际（缺陷 D66） |
+| --- | --- | --- |
+| 界面 | 标出箱里有违禁品 | **不标** —— 玩家看不到任何提示 |
+| 执法人员 | 拒拍 | **照拍**（箱子说干净） |
+| 黑市商人 | 抬价 1.2~1.5× | **不抬价** |
+| 开箱 | — | **30% 的 low 档成交真开出一件 `lockpick_set`**（探针 `tools/probe/auction-prize-contraband-rate.cjs` 实测 2000 次抽样） |
+| 仓库 | 闪烁红边 + ⚡ | 开出来才闪 ⚡ —— 玩家此刻才第一次知道 |
+| 柜台 | 执法人员拒收 | **拒收** |
+
+最后两行是整件事最荒唐的地方：
+**箱子把货拍走了，柜台又把货拒了。**
+玩家花 30% 的概率赌出一件违禁品，
+界面一个字没提、执法人员还帮着拍下了，
+然后游戏自己在柜台上把这件货退回来。
+
+这不是「信息不对称」，是**判据分叉**：
+同一个游戏里有两套违禁定义，
+一套（柜台）比另一套（拍卖）**严**，
+结果拍卖变成了一条违禁品的洗白通道。
+
+### 修法一：判据归一（唯一真值源）
+
+`src/wasteland-core.js` 导出 `isContraband`：
+
+```javascript
+function isContraband(thing){
+  if(!thing) return false;
+  if(typeof thing === 'string'){
+    var def = ITEM_CATALOG[thing];
+    if(!def) return false;
+    return isContraband(def);
+  }
+  if(thing.contraband === true) return true;
+  if(thing.category === 'illegal') return true;
+  return Array.isArray(thing.tags) && thing.tags.indexOf('illegal') !== -1;
+}
+```
+
+它同时吃**物品实例**、**目录定义**和**skuId 字符串**三种形态 ——
+这样四层调用方都能直接喂自己手上有的东西，不必各自转换。
+
+`createItem` 改成用它：
+
+```javascript
+item.contraband = isContraband(item);
+```
+
+`shop` / `npc` / `ui` 三处改成**委托**而不是各抄一份：
+
+```javascript
+// src/wasteland-shop.js
+function _isContrabandItem(item) {
+  if (!item) return false;
+  return Core.isContraband(item);
+}
+
+// src/wasteland-npc.js
+function _isContraband(item) {
+  if (!item) return false;
+  if (root.WastelandCore && typeof root.WastelandCore.isContraband === 'function') {
+    return root.WastelandCore.isContraband(item);
+  }
+  // ...同样的三路或，作为独立环境下的兜底
+}
+
+// src/wasteland-ui.js
+function isContraband(item) {
+  if (!item) return false;
+  if (window.WastelandCore && typeof window.WastelandCore.isContraband === 'function') {
+    return window.WastelandCore.isContraband(item);
+  }
+  // ...同样的三路或，作为独立环境下的兜底
+}
+```
+
+> 兜底分支看着像「又抄了一份」，
+> 但它是给**单独加载 shop / npc / ui 的独立环境**用的 —— 那时 `WastelandCore` 不在。
+> 兜底逻辑与主干一致，且变异测试 M9 / M10 / M11 会盯住它不许漂移。
+
+### 修法二：箱子点名违禁品（知识对称）
+
+判据统一之后，`low` 档成了违禁箱。
+那就必须回答 D65 立的那条契约：**NPC 知道的，玩家也得知道。**
+
+箱子从「一个布尔」升级成「一个清单」：
+
+```javascript
+// src/wasteland-shop.js
+function _auctionTierContrabandSkus(tier) {
+  var pool = AUCTION_POOL[tier] || AUCTION_POOL.low;
+  var out = [];
+  for (var i = 0; i < pool.length; i++) {
+    var skuId = pool[i];
+    var def = Core.ITEM_CATALOG[skuId];
+    if (!def) continue;
+    /* 判据只有一个来源：Core.isContraband。 */
+    if (Core.isContraband(def) && out.indexOf(skuId) === -1) out.push(skuId);
+  }
+  return out;
+}
+
+function _auctionCrate(tier) {
+  var cats = _auctionTierCategories(tier);
+  var contraSkus = _auctionTierContrabandSkus(tier);
+  return {
+    tier: tier,
+    categories: cats,
+    contraband: contraSkus.length > 0,
+    contrabandSkus: contraSkus,
+    contrabandNames: contraSkus.map(function (skuId) {
+      var def = Core.ITEM_CATALOG[skuId];
+      return def ? (def.name || skuId) : skuId;
+    })
+  };
+}
+```
+
+### 修法三：箱底清单写明
+
+`_buildAuctionClues` 多发一张**专门的违禁线索卡**：
+
+```javascript
+{
+  text: '箱底夹层：开锁工具套装（无票据）',
+  contrabandSkus: ['lockpick_set'],
+  categories: []
+}
+```
+
+`categories: []` 是有意为之 ——
+违禁品**不许混进品类线**。
+品类线是给线索分组算法用的（`_auctionClueGroups` 按品类并集分组），
+违禁品混进去会被当普通品类分掉，
+「说谎」的不是某一组，而是整张清单的可信度。
+
+### 修法四：界面上写明是哪几件
+
+```javascript
+// src/wasteland-ui.js · renderAuction
+var crate = s.crate || null;
+if (crate && crate.contraband) {
+  var names = Array.isArray(crate.contrabandNames) ? crate.contrabandNames : [];
+  var tail = names.length ? ('：' + names.join('、')) : '';
+  container.appendChild(el('p', {
+    style: 'margin:6px 0 0;font-size:12px;color:#ff8ea0;',
+  }, '⚡ 箱里有违禁品' + tail + '。执法人员不会跟价，黑市商人会加价。'));
+}
+```
+
+写的是**哪几件** + **后果** ——
+跟 D63 那条详情面板的行一个道理：
+玩家看懂了「为什么对面不出手」，也知道「这一箱开出来我可能惹上什么」。
+
+### 契约测试 `tests/contraband-rule-unification-contract.cjs`（**13 项全绿**）
+
+| 节 | 项数 | 查什么 |
+| --- | --- | --- |
+| 一、判据唯一 | 2 | `Core` 必须导出 `isContraband`；判据不许被抄成多份 |
+| 二、箱子判据 = 游戏判据 | 2 | `crate.contraband` 与 `Core.isContraband` 逐 sku 一致；`low` 档含标签违禁品，必须算成违禁箱 |
+| 三、箱子点名 | 1 | `contrabandSkus` / `contrabandNames` 必须有 |
+| 四、知识对称 | 2 | 箱底清单必须点名违禁品；违禁品线索不许混进品类线 |
+| 五、界面 | 2 | 必须写明是哪几件违禁；干净的箱子不写违禁警告 |
+| 六、真实链路 | 3 | 真实拍卖局里执法人员不拍 `low` 档、黑市商人抬价；**同一件货，柜台与拍卖必须判得一样** |
+| 七、柜台不回归 | 1 | 柜台侧执法人员拒收 `lockpick_set`（不许被拍卖侧的修复带坏） |
+
+**「同一件货，柜台与拍卖必须判得一样」是这套测试的**核心**。**
+它直接对比 `Core.isContraband` 的两份用法 ——
+一旦两边有一处抄歪，这条立刻红。
+
+### 变异套件 `tests/contraband-rule-unification-contract-mutation.cjs`（**11/11 全部被抓住**）
+
+| 变异 | 注入的缺陷 |
+| --- | --- |
+| M1 | Core 不再导出 `isContraband` |
+| M2 | `createItem` 不再用共享判据 |
+| M3 | 共享判据漏掉 `illegal` 标签 |
+| M4 | 箱子退回只看 `illegal` 品类 |
+| M5 | 箱子不再点名违禁品 |
+| M6 | 箱底清单不再写违禁品线索 |
+| M7 | 界面不再写箱里有违禁品 |
+| M8 | **界面警告不点名违禁品** |
+| M9 | shop 自己抄判据 |
+| M10 | npc 自己抄判据 |
+| M11 | ui 自己抄判据 |
+
+**第一版有 4 条漏网（M8 / M9 / M10 / M11）。**
+
+| 漏网的变异 | 为什么漏 | 改法 |
+| --- | --- | --- |
+| M8 | 断言搜的是「界面上出现违禁品名字」，但**箱底清单里也有这个名字** —— 界面被改坏了照样搜得到 | 造一份**不含违禁品名字**的线索数据，名字只能由警告行提供 |
+| M9 | 源码正则匹配到了**注释里**的 `Core.isContraband` —— 注释不是代码 | 加 `stripComments()`，只对真代码断言 |
+| M10 | 同上 | 同上 |
+| M11 | 同上 | 同上 |
+
+> 教训：**源码级断言必须剥掉注释。**
+> 一条写着「统一到 `Core.isContraband`」的注释，
+> 能让「判据已经统一」的断言假绿三年。
+
+### `audit:verify` 新增 16 项
+
+逐条核对：Core 导出 `isContraband`、判据三路或齐全、`createItem` 用共享判据、
+shop / npc / ui 三处都委托不抄、箱子点名违禁品、箱子判据由货品判据算出、
+箱底清单写违禁线索、违禁线索不混品类线、界面点名违禁品、
+D65 那条 `crate.contraband` 判据已改成货品判据、
+变异套件 11/11 全被抓住、测试文件存在且登记进 `package.json` 与默认 `test` 链。
+
+---
+
+---
+
 ## 附：审计覆盖且无告警的维度（已验证通过）
 
 - **目录完整性**：228 个物品 id 唯一、无悬空引用
@@ -8224,7 +8475,8 @@ if (crate && crate.contraband) {
 - **分阵营声望衰减（缺陷 D61）**：阵营声望不再是只涨不跌的棘轮 —— 假货后果扣**对方那个阵营**，四种追责后果全为负扣减、不追责的不扣、阵营名必做存在性检查、欠条板上看得见该阵营声望（判据与对象同屏）
 - **总体声誉后果（缺陷 D62）**：总体声誉的负区间不再是死维度 —— 负声誉按档压价（地板 0.75×）、压价随声誉**单调**下降、正声誉恒 1.00（不开套利）、系数表顺序是契约的一部分、系数每次出价重算（不是上台快照）、柜台 / 声望板 / 兜底三处都看得见后果
 - **违禁品可见性（缺陷 D63 / D64）**：违禁品不再是隐形品类 —— `createItem` 下发 `contraband` 标记（目录标 / `illegal` 标签 / `illegal` 品类三判据与 npc 侧一致）、仓库格子有闪烁红边 + ⚡ 角标、货架有红色「⚡ 违禁」标签、详情面板有「⚡ 违禁品」徽标 + 「违禁后果」行、待领区标出违禁品、`ITEM_TYPES.contraband.blink` 不再是死字段、`prefers-reduced-motion` 真能关掉闪烁、目录里没有重复键（D64：`stimulant` / `painkiller` 的 `illegal` 标签不再被静默覆盖）
-- **拍卖箱内容知情权（缺陷 D65）**：竞拍者不再对箱内一无所知 —— 拍卖状态带 `crate`（品类 + 有没有违禁品）、旧存档迁移补齐、crate 与线索同源（`_auctionTierCategories`）所以 **NPC 知道的 = 玩家能看到的**、`contraband` 只由 categories 里有 `illegal` 决定（不按标签，NPC 不比玩家多知道）、空壳 `item` 调用已除、执法人员真拒拍违禁箱 / 黑市商人真抬价 / 清醒主义者真拒酒箱（这五条拍卖标签规则不再是死分支）、界面上写明「箱里有违禁品：执法人员不会跟价，黑市商人会加价」
+- **拍卖箱内容知情权（缺陷 D65）**：竞拍者不再对箱内一无所知 —— 拍卖状态带 `crate`（品类 + 有没有违禁品）、旧存档迁移补齐、crate 与线索同源（`_auctionTierCategories`）所以 **NPC 知道的 = 玩家能看到的**、空壳 `item` 调用已除、执法人员真拒拍违禁箱 / 黑市商人真抬价 / 清醒主义者真拒酒箱（这五条拍卖标签规则不再是死分支）、界面上写明「箱里有违禁品：执法人员不会跟价，黑市商人会加价」
+- **违禁判据归一（缺陷 D66）**：箱子的违禁判据不再比游戏自己的判据**窄** —— 判据统一到 `Core.isContraband`（目录标记 / `illegal` 品类 / `illegal` 标签三路或，**唯一真值源**），`createItem` / `shop` / `npc` / `ui` 四处都委托它而不是各抄一份、`low` 档的开锁工具套装（标签违禁、品类合法）不再被漏判、箱子点名违禁品（`contrabandSkus` / `contrabandNames`）、箱底清单写出违禁线索卡（不混进品类线）、界面写明是哪几件违禁、**同一件货柜台与拍卖判得一样**
 - **NPC 判定键对齐**：酒 / 药品 / 违禁品分支全部可达
 - **分阵营声望对齐**：阵营表与角色映射表结构对齐，无死键、无死写入
 - **换界柜台守恒**：换界不销毁货物；退不回去的货必须在事件日志里有交代，且 UI 必须看得见

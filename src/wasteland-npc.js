@@ -341,6 +341,16 @@
    * 两边判得不一样的话，玩家会撞上「看不出是违禁品却被拒收」。 */
   function _isContraband(item){
     if(!item)return false;
+    /* 缺陷 D66：判据只有一份 —— Core.isContraband。
+     *
+     * 以前这里自己抄了一份三判据（标志 / 品类 / 标签），
+     * core、shop、npc 各写各的，拍卖箱子的那份（D65）还更窄。
+     * 抄出来的判据宽度不一样，于是「柜台拒收、拍卖照收」。
+     *
+     * Core 不在的时候（单独加载 npc.js 的场景）退回本地判据，
+     * 保证这个模块永远能独立工作。 */
+    var Core = root.WastelandCore;
+    if(Core && typeof Core.isContraband === 'function') return Core.isContraband(item);
     if(item.contraband===true)return true;
     if(item.category==='illegal')return true;
     var tags=item.tags||[];
@@ -374,9 +384,23 @@
    * 判据跟柜台侧共用同一套 _isContraband / _isAlcohol / _isMedicine，
    * 不另立一套 —— 两边判得不一样就会出现「柜台拒收、拍卖照收」。
    */
+  /* 缺陷 D66：箱子的违禁判据。
+   *
+   * 现在 crate.contraband 是用 Core.isContraband 算出来的 ——
+   * 与柜台侧、界面侧**同一套**判据。
+   * 所以这里不需要自己再判一次，只需要把箱子自带的结论读出来，
+   * 外加一条兜底：categories 里有 illegal 品类也算。
+   *
+   * 【知识契约】NPC 知道的必须是玩家看得见的：
+   *   玩家现在能从箱底清单上看到「箱底夹层：开锁工具套装（无票据）」，
+   *   所以 NPC 知道 low 档箱里有违禁品是**合理的** ——
+   *   以前玩家看不见、NPC 也不知道，两边一致但都错；
+   *   现在玩家看得见、NPC 也知道，两边一致且都对。 */
   function _crateHasContraband(crate){
     if(!crate)return false;
     if(crate.contraband===true)return true;
+    /* 兜底：categories 里有 illegal 品类（清单上写着违禁品品类）。
+     * 即使 contraband 标志丢了，也仍然拒拍 —— 那是玩家看得见的信息。 */
     if(Array.isArray(crate.categories)&&crate.categories.indexOf('illegal')!==-1)return true;
     return false;
   }

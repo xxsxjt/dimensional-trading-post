@@ -57,11 +57,11 @@ const MUTATIONS = [
     var cats = [];`
   },
   {
-    /* D65：crate.contraband 不再由 categories 决定 —— NPC 开始「知道」玩家看不见的东西 */
-    name: 'M5 crate.contraband 不再只由 categories 决定',
+    /* D65：crate.contraband 不再由货品判据决定 —— NPC 开始「知道」玩家看不见的东西 */
+    name: 'M5 crate.contraband 不再只由货品判据决定',
     file: SHOP,
-    from: `      contraband: cats.indexOf('illegal') !== -1`,
-    to: `      contraband: true`
+    from: `    var contraSkus = _auctionTierContrabandSkus(tier);`,
+    to: `    var contraSkus = [];`
   },
   {
     /* D65：npc 侧不读 crate —— 拍卖分支退回「瞎猜」 */

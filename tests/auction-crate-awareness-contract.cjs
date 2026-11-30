@@ -307,23 +307,27 @@ test('D65 crate 的品类与奖池品类完全一致（玩家看到的 = NPC 知
 });
 
 /* ══════════════════════════════════════════════════════════
- * 三、crate.contraband 只由 categories 决定（NPC 不比玩家多知道）
+ * 三、crate.contraband 必须与游戏自己的违禁判据一致（缺陷 D66 修订）
  * ══════════════════════════════════════════════════════════*/
-test('D65 crate.contraband 只由 categories 里有 illegal 决定', function () {
+test('D65/D66 crate.contraband 与游戏自己的违禁判据完全一致', function () {
   const core = createSession().core();
   for (const tier of ['low','mid','high']) {
-    const cats = tierCategories(core, tier);
     const crate = realCrate(tier);
-    assert.equal(crate.contraband, cats.indexOf('illegal') !== -1,
-      tier + ' tier: contraband must follow the categories exactly');
+    /* 独立实现一遍「这一档里有没有违禁品」—— 不能复用被测代码，
+     * 否则测的是测试自己的算式。判据取游戏的**唯一**那套：Core.isContraband。 */
+    const expected = POOL[tier].some(function (skuId) {
+      const def = core.ITEM_CATALOG[skuId];
+      return !!(def && core.isContraband(def));
+    });
+    assert.equal(crate.contraband, expected,
+      tier + ' tier: the crate must agree with the game-wide contraband rule');
   }
-  /* 反面：奖池里有 tags 含 illegal 但品类不是 illegal 的货，
-   * NPC 不能因此知道 —— 玩家从清单上看不出来。
+  /* 缺陷 D66 的核心：low 档奖池里有**标签违禁**的货（开锁工具套装），
+   * 它的品类不是 illegal —— 所以只看 categories 会整档漏掉。
    *
-   * 注意：判据是「**这一件**货的违禁只写在标签上」。
-   * high 档既有 morphine（标签违禁）又有 fake_id（品类就是 illegal），
-   * 那一档整体仍然是「玩家看得见 illegal」，
-   * 所以要逐个 sku 检查，不能按整档下结论。 */
+   * 这一条守的是「箱子不许比游戏自己更宽松」：
+   * 以前 low 档箱子说「干净」，而游戏认开锁工具套装是违禁品，
+   * 于是玩家付了钱才发现拿回一件 ⚡，而柜台侧执法人员是拒收它的。 */
   let sawTagOnly = false;
   for (const tier of ['low','mid','high']) {
     for (const skuId of POOL[tier]) {
@@ -331,9 +335,6 @@ test('D65 crate.contraband 只由 categories 里有 illegal 决定', function ()
       if (!def || def.category === 'illegal') continue;
       if (Array.isArray(def.tags) && def.tags.indexOf('illegal') !== -1) {
         sawTagOnly = true;
-        /* 这一件货的违禁只写在标签上：
-         * 线索讲的是**品类**，玩家从清单上看不出这一件是违禁的。
-         * NPC 如果按标签判，就会出现「对面没人跟价，但我看不出为什么」。 */
         assert.notEqual(def.category, 'illegal',
           skuId + ' must be a tag-only illegal item for this rule to apply');
       }
@@ -342,6 +343,15 @@ test('D65 crate.contraband 只由 categories 里有 illegal 决定', function ()
   assert.ok(sawTagOnly,
     'the pool should contain at least one tag-only illegal item — ' +
     'otherwise this rule is never exercised');
+  /* 而 low 档确实含标签违禁品 —— 所以它**必须**被算成违禁箱。 */
+  const low = realCrate('low');
+  assert.equal(low.contraband, true,
+    'the low tier carries a tag-only illegal item (lockpick_set) and must be flagged');
+  /* 箱子里要点名是哪几件 —— 知识契约的对称面。 */
+  assert.ok(Array.isArray(low.contrabandSkus) && low.contrabandSkus.length > 0,
+    'the crate must name the contraband items it carries');
+  assert.ok(low.contrabandSkus.indexOf('lockpick_set') !== -1,
+    'the low tier crate must name lockpick_set as contraband');
 });
 
 /* ══════════════════════════════════════════════════════════
@@ -365,15 +375,16 @@ test('D65 执法人员对含违禁品的箱子拒拍（出价 0）', function ()
 test('D65 执法人员对不含违禁品的箱子照拍', function () {
   const s = createSession();
   const npc = s.npc();
-  for (const tier of ['low','mid']) {
-    const crate = realCrate(tier);
-    assert.equal(crate.contraband, false, tier + ' tier must not contain the illegal category');
-    const price = npc.negotiatePrice(
-      {tags:['执法人员'], funds:100000},
-      {basePrice:500, auctionBid:true, crate}, 500);
-    assert.ok(price > 0,
-      'the law-enforcement bidder must still bid on a clean crate (' + tier + ', got ' + price + ')');
-  }
+  /* 缺陷 D66：mid 档是唯一真正「干净」的一档 ——
+   * low 档含开锁工具套装（标签违禁），以前被判成干净，
+   * 现在必须算违禁箱（见第三条）。 */
+  const crate = realCrate('mid');
+  assert.equal(crate.contraband, false, 'the mid tier must be a clean crate');
+  const price = npc.negotiatePrice(
+    {tags:['执法人员'], funds:100000},
+    {basePrice:500, auctionBid:true, crate}, 500);
+  assert.ok(price > 0,
+    'the law-enforcement bidder must still bid on a clean crate (got ' + price + ')');
 });
 
 /* ══════════════════════════════════════════════════════════
@@ -383,7 +394,10 @@ test('D65 黑市商人对含违禁品的箱子抬价', function () {
   const s = fixedSession(0.5);
   const npc = s.npc();
   const high = realCrate('high');
-  const low = realCrate('low');
+  /* 缺陷 D66：对照的「干净箱」必须用 **mid** 档 ——
+   * low 档含开锁工具套装，现在也算违禁箱了，拿它当对照会两边都抬价。 */
+  const mid = realCrate('mid');
+  assert.equal(mid.contraband, false, 'the mid tier must be a clean crate');
   /* 同一个黑市商人，对违禁箱出价必须高于对普通箱的出价。
    * 用同一个基准价，排除起拍价的干扰；
    * 用固定随机源，两条路落在互不相交的区间上，断言才是硬的。 */
@@ -392,7 +406,7 @@ test('D65 黑市商人对含违禁品的箱子抬价', function () {
     {basePrice:500, auctionBid:true, crate: high}, 500);
   const onClean = npc.negotiatePrice(
     {tags:['黑市商人'], funds:100000},
-    {basePrice:500, auctionBid:true, crate: low}, 500);
+    {basePrice:500, auctionBid:true, crate: mid}, 500);
   assert.ok(onContraband > 0, 'the black-market dealer must bid on a contraband crate');
   assert.ok(onContraband > onClean,
     'the black-market dealer must pay more for contraband (' + onContraband + ' vs ' + onClean + ')');
@@ -490,13 +504,36 @@ test('D65 真实拍卖局里黑市商人举牌并抬价（空壳 item 就抓不�
 });
 
 test('D65 真实拍卖局里执法人员对干净的箱子照样举牌', function () {
-  const crate = realCrate('low');
-  assert.equal(crate.contraband, false, 'the low tier crate must be clean');
+  /* 缺陷 D66：干净的对照箱改用 **mid** 档 ——
+   * low 档含开锁工具套装，现在也算违禁箱了。 */
+  const crate = realCrate('mid');
+  assert.equal(crate.contraband, false, 'the mid tier crate must be clean');
   const s = liveAuction([bidder('铁面', ['执法人员'])], crate);
   s.endDay();
   const auc = s.state().auction;
   assert.equal(auc.currentLeader, '铁面',
     'the law-enforcement bidder must still bid on a clean crate');
+});
+
+test('D66 真实拍卖局里执法人员不拍 low 档（标签违禁的箱子也拒拍）', function () {
+  /* 这一条是 D66 的**端到端**验证：
+   * low 档箱里装着开锁工具套装（category=equipment、tags 含 illegal），
+   * 以前箱子说「干净」→ 执法人员照拍 → 玩家拍回一件 ⚡ 违禁品。
+   *
+   * 走的是整条真实链路：
+   *   存档 → mount → endDay → _advanceAuctionDaily → _npcAuctionBid
+   *        → NPC.negotiatePrice
+   */
+  const crate = realCrate('low');
+  assert.equal(crate.contraband, true,
+    'the low tier crate carries lockpick_set and must be flagged as contraband');
+  const s = liveAuction([bidder('铁面', ['执法人员'])], crate);
+  s.endDay();
+  const auc = s.state().auction;
+  assert.equal(auc.currentLeader, null,
+    'the law-enforcement bidder must not take the lead on the low tier crate');
+  assert.equal(auc.currentBid, 500,
+    'the law-enforcement bidder must not raise the price on the low tier crate');
 });
 
 test('D65 crate 判据退化时执法人员仍会拒拍（只看 categories 也算知情）', function () {
