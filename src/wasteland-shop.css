@@ -807,6 +807,10 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-receivable-rep { font-weight: 600; }
 .wl-receivable-rep--ok { color: var(--wl-good); }
 .wl-receivable-rep--bad { color: var(--wl-danger); }
+/* 缺陷 D62：总声誉为负时的压价提示（柜台与声望板共用）。
+ * 它必须显眼 —— 玩家要能一眼看出「这个价低是因为我的名声」。 */
+.wl-counter-hint--bad { color: #ff9fb0; font-weight: 600; }
+.wl-reputation-note { margin: 10px 0 0; font-size: 12px; line-height: 1.8; color: #ff9fb0; }
 .wl-reference-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .wl-reference-table th { padding: 0 0 10px; color: var(--wl-muted); font-size: 11px; font-weight: 400; }
 .wl-reference-table td { padding: 10px 0; border-top: 1px solid var(--wl-rule); color: #c7d7e1; }

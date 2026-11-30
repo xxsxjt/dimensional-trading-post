@@ -45,9 +45,9 @@ const MUTATIONS = [
     name: 'M2 折价既按件又塞回乘数链（双重折价）',
     file: SHOP,
     from: `    var multiplier = npc.premium * cs.attitude * wantBonus * bulkBonus *
-                     agedBonus * negotiateBonus * tagBonus.multiplier;`,
+                     agedBonus * negotiateBonus * tagBonus.multiplier * repFactor;`,
     to: `    var multiplier = npc.premium * cs.attitude * wantBonus * bulkBonus *
-                     agedBonus * negotiateBonus * tagBonus.multiplier *
+                     agedBonus * negotiateBonus * tagBonus.multiplier * repFactor *
                      (items.reduce(function (acc, it) {
                        return Math.min(acc, _counterItemPenalty(it));
                      }, 1.0));`

@@ -409,6 +409,20 @@
     tagNotes.forEach(function (text) {
       container.appendChild(el('p', {class:'wl-counter-hint'}, text));
     });
+    /* 缺陷 D62：名声不好，对方压价 —— 界面必须说清楚。
+     *
+     * 以前总体声誉被四处扣分，却对出价毫无影响（缺陷 D62）。
+     * 现在它压价了，但玩家必须**看得见因果**：
+     * 顶栏那个「声誉 -35」离柜台很远，而「出价为什么低」是
+     * 决定他要不要继续谈的关键信息。
+     *
+     * 所以把系数写出来，并且说明是**谁的名声**在压价 ——
+     * 玩家才知道该去哪个阵营挽回。 */
+    if (Number.isFinite(s.repFactor) && s.repFactor < 1) {
+      container.appendChild(el('p', {class:'wl-counter-hint wl-counter-hint--bad'},
+        '你的名声不好（总体声誉为负），对方压价 ×' +
+        s.repFactor.toFixed(2) + '。'));
+    }
     container.appendChild(el('p', {class:'wl-counter-hint'}, '点击仓库货物上柜台，再次点击台面货物可取回。'));
     /* 他不收的货要看得见。
      * 缺陷 D13 的另一半：evaluateCounterOffer 一直把「他不收的货有几件」
@@ -791,6 +805,20 @@
       list.appendChild(row);
     });
     container.appendChild(list);
+    /* 缺陷 D62：总体声誉为负时，说清楚它**会怎么压价**。
+     *
+     * 以前这里只显示一个数字，玩家看着它掉，却不知道掉了会怎样 ——
+     * 而它其实什么都不会发生（那一版是缺陷 D62）。
+     * 现在它真的压价了，就必须把这条因果写在声望板上，
+     * 否则玩家还是只能看到一个孤零零的负数。 */
+    if (overall < 0) {
+      var factor = 1.0;
+      if (window.WastelandNPC && window.WastelandNPC.reputationFactor) {
+        factor = window.WastelandNPC.reputationFactor(overall);
+      }
+      container.appendChild(el('p', {class:'wl-reputation-note'},
+        '声誉为负：对方压价 ×' + factor.toFixed(2) + '。多跟人做生意把名声做回来。'));
+    }
   }
 
   function renderMarketBoard(container, marketState) {

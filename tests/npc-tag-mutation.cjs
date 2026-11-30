@@ -40,8 +40,8 @@ const MUTATIONS = [
     /* D58：标签系数不乘进出价 —— 标签只剩「只买套装」那几条规则。 */
     name: 'M2 标签系数不乘进出价',
     file: SHOP,
-    from: `                     agedBonus * negotiateBonus * tagBonus.multiplier;`,
-    to: `                     agedBonus * negotiateBonus;`
+    from: `                     agedBonus * negotiateBonus * tagBonus.multiplier * repFactor;`,
+    to: `                     agedBonus * negotiateBonus * repFactor;`
   },
   {
     /* D58：「指定规格」的品质门槛被无视。 */
@@ -128,6 +128,8 @@ const MUTATIONS = [
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
     cs.tagInstallment  = false;
+    /* 缺陷 D62：声誉系数跟着柜台一起清空。 */
+    cs.repFactor       = 1.0;
     state._counterItems = {};`,
     to: `    state._counterItems = {};`
   },

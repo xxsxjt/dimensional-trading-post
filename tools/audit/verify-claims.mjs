@@ -272,6 +272,7 @@ const TEST_SUITES = [
   ['counter-rule-lifecycle', 'tests/counter-rule-lifecycle.cjs'],
   ['receivable-contract', 'tests/receivable-contract.cjs'],
   ['faction-decay-contract', 'tests/faction-decay-contract.cjs'],
+  ['rep-consequence-contract', 'tests/rep-consequence-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -3527,6 +3528,151 @@ ok('D61 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /faction-decay-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * D62：总体声誉的负区间是死维度
+ *
+ * reputation.overall 被**五个地方**写（其中四条是负的），
+ * 但只被**一个地方**读 —— 人脉解锁的门槛 `rep >= def.minRep`，
+ * 而那道门槛全是**正数**（10/15/20/25），而且解锁是一次性的。
+ *
+ * 于是负声誉完全没后果：那些 -5 / -10 / -risk 全是「白扣」——
+ * 玩家只丢了一个屏幕上的数字，出价、态度、需求、租金、欠条、
+ * 结局判定，一样都不动。
+ *
+ * 这一节逐条核对「负声誉真的有后果」：
+ *   · 系数表存在、导出、每档 factor ∈ (0, 1]
+ *   · 表按 min **从大到小**排（查表取第一个命中档，排反了静默取错档）
+ *   · 负区间真的压价，且随声誉**单调**下降
+ *   · 正声誉**不加价**（不许开套利链）
+ *   · 系数每次出价都重算（不是上台那一刻的快照）
+ *   · 柜台 / 声望板 / 兜底三处都看得见后果
+ * ═══════════════════════════════════════════════════════════ */
+const npcSrc62 = src('src/wasteland-npc.js');
+const css62 = src('src/wasteland-shop.css');
+ok('D62 NPC 层必须导出 REP_FACTOR_TABLE 与 reputationFactor',
+  /REP_FACTOR_TABLE\s*:\s*REP_FACTOR_TABLE/.test(npcSrc62) &&
+  /reputationFactor\s*:\s*reputationFactor/.test(npcSrc62),
+  '不导出 = 静态审计没法核对「系数表的顺序和区间」');
+ok('D62 系数表每档 factor 必须落在 (0, 1]（不许压到 0，不许超过 1）',
+  (() => {
+    const i = npcSrc62.indexOf('var REP_FACTOR_TABLE');
+    if (i < 0) return false;
+    const tbl = npcSrc62.slice(i, i + 600);
+    const re = /factor\s*:\s*([\d.]+)/g;
+    let m, n = 0;
+    while ((m = re.exec(tbl))) {
+      const f = Number(m[1]);
+      if (!(f > 0 && f <= 1)) return false;
+      n++;
+    }
+    return n >= 5;
+  })(),
+  'factor ≤ 0 = 玩家直接归零；factor > 1 = 成了加价');
+ok('D62 系数表必须按 min 从大到小排（查表取第一个命中档，排反了静默取错档）',
+  (() => {
+    const i = npcSrc62.indexOf('var REP_FACTOR_TABLE');
+    if (i < 0) return false;
+    const tbl = npcSrc62.slice(i, i + 600);
+    const re = /min\s*:\s*(-?\d+)/g;
+    let m, prev = null, n = 0;
+    while ((m = re.exec(tbl))) {
+      const v = Number(m[1]);
+      if (prev !== null && !(prev > v)) return false;
+      prev = v; n++;
+    }
+    return n >= 5;
+  })(),
+  '表排反了 = 「掉一点点名声」和「掉到底」压得一样狠，而这种错测不出来');
+ok('D62 系数表必须覆盖到 -100 以下（负声誉不能有查不到档的死区）',
+  (() => {
+    const i = npcSrc62.indexOf('var REP_FACTOR_TABLE');
+    if (i < 0) return false;
+    const tbl = npcSrc62.slice(i, i + 600);
+    const re = /min\s*:\s*(-?\d+)/g;
+    let m, min = 0;
+    while ((m = re.exec(tbl))) min = Math.min(min, Number(m[1]));
+    return min <= -100;
+  })(),
+  '覆盖不到 = 名声烂到某个点之后系数突然失效');
+ok('D62 系数读法必须是纯查表（不许抽随机数）',
+  (() => {
+    const i = npcSrc62.indexOf('function reputationFactor');
+    if (i < 0) return false;
+    let depth = 0, end = i;
+    for (let k = i; k < npcSrc62.length; k++) {
+      if (npcSrc62[k] === '{') depth++;
+      else if (npcSrc62[k] === '}') { depth--; if (depth === 0) { end = k; break; } }
+    }
+    return npcSrc62.slice(i, end).indexOf('Math.random') === -1;
+  })(),
+  '抽随机 = 玩家无法预判会压多少，且会把 PRNG 流往后推');
+ok('D62 系数必须真的乘进出价公式（否则表还在算但没接上）',
+  /tagBonus\.multiplier\s*\*\s*repFactor/.test(src('src/wasteland-shop.js')),
+  '不乘进去 = 白写一张表，负声誉依然没有后果');
+ok('D62 系数必须每次出价都重算（不许只是上台那一刻的快照）',
+  /cs\.repFactor\s*=\s*repFactor/.test(src('src/wasteland-shop.js')),
+  '只在 activateNpc 赋值 = 上台后掉声誉不会反映到出价上');
+ok('D62 柜台清空时系数必须复位（下一位商旅不继承上一位的系数）',
+  /cs\.repFactor\s*=\s*1\.0/.test(src('src/wasteland-shop.js')),
+  '不复位 = 换人之后还挂着上一位的压价');
+ok('D62 旧存档迁移必须补上系数（旧档也要被压价）',
+  /counterState\.repFactor/.test(src('src/wasteland-shop.js')) &&
+  /state\.counterState\.repFactor\s*=\s*_repFactor\(\)/.test(src('src/wasteland-shop.js')),
+  '不补 = 旧档读出来系数是 undefined，等于没修');
+ok('D62 柜台界面必须显示压价后果',
+  /wl-counter-hint--bad/.test(src('src/wasteland-ui.js')) &&
+  /repFactor/.test(src('src/wasteland-ui.js')),
+  '玩家看到价格低却找不到原因 = 白压');
+ok('D62 声望板必须说明总体声誉为负会压价',
+  /wl-reputation-note/.test(src('src/wasteland-ui.js')) &&
+  /压价/.test(src('src/wasteland-ui.js')),
+  '判据摆在别的面板上 = 不算判据');
+ok('D62 兜底渲染也必须显示压价后果（两条路显示的东西必须一样）',
+  (() => {
+    const s = src('src/wasteland-shop.js');
+    const i = s.indexOf('function _renderCounterFallback');
+    if (i < 0) return false;
+    const fn = s.slice(i, i + 4000);
+    return /repFactor/.test(fn) && /压价|声誉/.test(fn);
+  })(),
+  '载入方式不同就看不到原因 = 后果不完整');
+ok('D62 压价提示和声望说明都必须有样式',
+  /\.wl-counter-hint--bad/.test(css62) && /\.wl-reputation-note/.test(css62),
+  '没样式的提示跟普通提示长得一样，玩家扫不出来');
+
+/* ── D62：变异套件必须真的在守门 ─────────────────────────── */
+const repMut = spawnSync(process.execPath,
+  [resolve(root, 'tests/rep-consequence-contract-mutation.cjs')],
+  {cwd: root, encoding: 'utf8'});
+const repMutOut = (repMut.stdout || '') + (repMut.stderr || '');
+const repMutTotal = (repMutOut.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || []);
+const repMutCaught = Number(repMutTotal[1] || 0);
+const repMutAll = Number(repMutTotal[2] || 0);
+const repMutMissed = (repMutOut.match(/^MISSED/gm) || []).length;
+const repMutSkipped = (repMutOut.match(/^SKIP/gm) || []).length;
+ok('D62 变异套件全部变异都被抓住',
+  repMut.status === 0 && repMutAll > 0 &&
+  repMutCaught === repMutAll && repMutMissed === 0 && repMutSkipped === 0,
+  '抓住 ' + repMutCaught + '/' + repMutAll + '，漏 ' + repMutMissed + '，跳过 ' + repMutSkipped);
+
+/* ── D62：测试文件必须存在并登记 ─────────────────────────── */
+ok('D62 声誉后果回归文件存在',
+  existsSync(resolve(root, 'tests/rep-consequence-contract.cjs')));
+ok('D62 声誉后果变异测试文件存在',
+  existsSync(resolve(root, 'tests/rep-consequence-contract-mutation.cjs')));
+ok('D62 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:rep:consequence'] && pkg.scripts['test:rep:consequence:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D62 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /rep-consequence-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

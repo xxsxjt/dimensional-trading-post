@@ -2901,7 +2901,11 @@
         tagMultiplier:   1.0,
         tagRequiresSet:  false,
         tagQualityFloor: 0,
-        tagInstallment:  false
+        tagInstallment:  false,
+        /* 缺陷 D62：声誉系数。与标签规则一样**一开始就存在** ——
+         * 以前这里没有它，商旅刚上台时它是 undefined，
+         * 界面读到 undefined 就把「为什么这个价低」整条咽下去了。 */
+        repFactor:       1.0
       },
       /* 缺陷 D36：连续欠债天数（欠债缓冲期的计数）。 */
       debtDays:    0,
@@ -3583,6 +3587,9 @@
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
     cs.tagInstallment  = false;
+    /* 缺陷 D62：声誉系数也得跟着柜台一起清 ——
+     * 留着的话，下一位商旅上台时会带着上一位的声誉系数。 */
+    cs.repFactor       = 1.0;
     return {returned: returned, stranded: stranded};
   }
 
@@ -3664,6 +3671,21 @@
     cs.tagQualityFloor = bonus.qualityFloor || 0;
     cs.tagInstallment  = !!bonus.installment;
     return bonus;
+  }
+
+  /* 缺陷 D62：总体声誉 → 议价系数。纯查表，不抽随机数。
+   *
+   * 规则本身在 NPC 层（NPC.reputationFactor），
+   * 这里只负责取当前声望并兜底 —— 两处各写一份系数表，
+   * 早晚会对不上。 */
+  function _repFactor() {
+    var f = 1.0;
+    if (NPC.reputationFactor) {
+      f = NPC.reputationFactor(
+        (state.reputation && state.reputation.overall) || 0);
+    }
+    if (!isFinite(f) || f <= 0) f = 1.0;
+    return f;
   }
 
   /* 缺陷 D61：取一个商旅**真实存在**的阵营键。
@@ -3922,6 +3944,23 @@
     var negotiateSkill = (state.playerSkill && state.playerSkill.negotiate) || 0;
     var negotiateBonus = 1 + 0.06 * (negotiateSkill / 100);
 
+    /* 缺陷 D62：总体声誉 → 议价系数。
+     *
+     * 以前总体声誉只被**写**、从不被**读**：
+     * 卖假货扣 -5、欠租扣 -10、烂账扣 -risk，四处都在扣，
+     * 顶栏还挂着一个「声誉 N」让玩家看着它掉 ——
+     * 可它对游戏没有任何影响。探针实测：声誉从 0 到 -100，
+     * 出价一模一样。
+     *
+     * 现在接进出价公式：没人愿意跟名声臭了的人做生意，
+     * 他的出价压得低。纯查表，不抽随机数。
+     *
+     * 正声望**不加价** —— 见 NPC.reputationFactor 的注释：
+     * 加价会让「刷声望」变成套利。 */
+    var repFactor = _repFactor();
+    /* 记在柜台上：界面要告诉玩家「为什么这个价低」。 */
+    cs.repFactor = repFactor;
+
     // 求总市场价并做 NPC 鉴定
     var totalValue  = 0;
     /* 缺陷 D41：假货压价必须建立在**玩家的鉴定结论**上。
@@ -4066,14 +4105,14 @@
     }
 
     // 最终出价 = totalValue × premium × attitude × wantBonus × bulkBonus
-    //            × agedBonus × 议价技能 × 标签系数
+    //            × agedBonus × 议价技能 × 标签系数 × 声誉系数
     //
     /* 缺陷 D52：这里原来还有一项 fakePenalty（假货折价）。
      * 它被拿掉了 —— 假货折价现在**按件**乘进 totalValue 里，
      * 不再是整笔交易一个系数。
      * 一件仿品只压它自己那件，不会把同柜的真货连坐打折。 */
     var multiplier = npc.premium * cs.attitude * wantBonus * bulkBonus *
-                     agedBonus * negotiateBonus * tagBonus.multiplier;
+                     agedBonus * negotiateBonus * tagBonus.multiplier * repFactor;
     cs.offer = Math.max(1, Math.min(
       npc.budget,
       Math.round(totalValue * multiplier)
@@ -4112,6 +4151,8 @@
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
     cs.tagInstallment  = false;
+    /* 缺陷 D62：声誉系数跟着柜台一起清空。 */
+    cs.repFactor       = 1.0;
     state._counterItems = {};
   }
 
@@ -4507,6 +4548,11 @@
      * 所以摆货前显示的 multiplier 是「不打折基准」，
      * 摆上货之后会按达成率重新算。 */
     _applyCounterTagRules(npc, 1.0);
+    /* 缺陷 D62：声誉系数也要在商旅**上台那一刻**就摆到柜台上。
+     *
+     * 否则玩家在**摆货之前**看不到自己名声差多少 ——
+     * 而「为什么这个价低」正是决定他要不要继续谈的关键信息。 */
+    state.counterState.repFactor = _repFactor();
 
     state.todayEvents.push(_makeEvent('npc_activated', npc.name + ' 上柜台',
       '等待出价，需求：' + (npc.wants.length
@@ -6379,6 +6425,16 @@
         offerRow.style.cssText = 'font-size:16px;color:#ffc867;font-weight:800;margin:0 0 10px;';
         offerRow.textContent   = 'NPC 出价：¤' + cs.offer;
         wrap.appendChild(offerRow);
+        /* 缺陷 D62：压价原因也要说清楚 ——
+         * 内嵌 fallback 是 UI 模块缺失时走的路，
+         * 两条路显示的东西必须一样。 */
+        if (Number.isFinite(cs.repFactor) && cs.repFactor < 1) {
+          var repNote = document.createElement('p');
+          repNote.style.cssText = 'font-size:12px;color:#ff9fb0;font-weight:600;margin:0 0 10px;';
+          repNote.textContent = '你的名声不好（总体声誉为负），对方压价 ×' +
+            cs.repFactor.toFixed(2) + '。';
+          wrap.appendChild(repNote);
+        }
         var confirmBtn = document.createElement('button');
         confirmBtn.className   = 'wl-btn wl-btn--primary wl-btn--sm';
         confirmBtn.type        = 'button';
@@ -6742,6 +6798,11 @@
     if (typeof state.counterState.bulkMet !== 'boolean') state.counterState.bulkMet = false;
     if (!Number.isFinite(state.counterState.excludedCount)) state.counterState.excludedCount = 0;
     if (!Number.isFinite(state.counterState.wantRatio)) state.counterState.wantRatio = 1.0;
+    /* 缺陷 D62：旧存档没有声誉系数这个字段，补成 1.0。
+     * 读档后 evaluateCounterOffer 会按当前声望重算它。 */
+    if (!Number.isFinite(state.counterState.repFactor) || state.counterState.repFactor <= 0) {
+      state.counterState.repFactor = _repFactor();
+    }
     if (!Number.isFinite(state.gold)) state.gold = 0;
     if (!state.baseState) {
       state.baseState = {

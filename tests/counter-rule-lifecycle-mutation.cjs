@@ -33,12 +33,17 @@ const MUTATIONS = [
     from: `        tagMultiplier:   1.0,
         tagRequiresSet:  false,
         tagQualityFloor: 0,
-        tagInstallment:  false
+        tagInstallment:  false,
+        /* 缺陷 D62：声誉系数。与标签规则一样**一开始就存在** ——
+         * 以前这里没有它，商旅刚上台时它是 undefined，
+         * 界面读到 undefined 就把「为什么这个价低」整条咽下去了。 */
+        repFactor:       1.0
       },`,
     to: `        tagMultiplier:   undefined,
         tagRequiresSet:  undefined,
         tagQualityFloor: undefined,
-        tagInstallment:  undefined
+        tagInstallment:  undefined,
+        repFactor:       undefined
       },`
   },
   {
@@ -69,6 +74,9 @@ const MUTATIONS = [
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
     cs.tagInstallment  = false;
+    /* 缺陷 D62：声誉系数也得跟着柜台一起清 ——
+     * 留着的话，下一位商旅上台时会带着上一位的声誉系数。 */
+    cs.repFactor       = 1.0;
     return {returned: returned, stranded: stranded};`,
     to: `    return {returned: returned, stranded: stranded};`
   },
@@ -80,6 +88,8 @@ const MUTATIONS = [
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
     cs.tagInstallment  = false;
+    /* 缺陷 D62：声誉系数跟着柜台一起清空。 */
+    cs.repFactor       = 1.0;
     state._counterItems = {};`,
     to: `    state._counterItems = {};`
   },
