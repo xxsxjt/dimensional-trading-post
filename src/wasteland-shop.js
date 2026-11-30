@@ -5057,7 +5057,22 @@
       contrabandNames: contraSkus.map(function (skuId) {
         var def = Core.ITEM_CATALOG[skuId];
         return def ? (def.name || skuId) : skuId;
-      })
+      }),
+      /* 缺陷 D70：这批货是**一批**，不是一件。
+       *
+       * 以前清单与界面把整批货说成「这只箱里有违禁品：开锁工具套装」，
+       * 而实际交付的是**整批里随机的一件**（low 档 4 件里只有 1 件违禁）。
+       * 实测（tools/probe/auction-manifest-scope.cjs，low 档起拍价 ¤80）：
+       * 只有 127/400 的局真的交到违禁品。
+       *
+       * scope:'lot' 把这层语义写进**数据**，
+       * 不再靠界面文案自觉 —— 界面、清单、测试都从这一个字段取口径。
+       *
+       * 'lot'（一批）：清单列的是**这批货里有哪些**，
+       *   本箱实际装哪一件，结算时才知道。
+       * 'item'（单件）：清单列的就是本箱唯一那件货。
+       */
+      scope: 'lot'
     };
   }
 
@@ -5128,7 +5143,18 @@
       }
       clues.push({
         id:         'c' + clues.length,
-        label:      '箱底夹层：' + names.join('、') + '（无票据）',
+        /* 缺陷 D70：措辞从「箱底夹层」改成「箱单另注」。
+         *
+         * 「箱底夹层：开锁工具套装（无票据）」断言的是
+         * **这只箱的某个夹层里确实有开锁工具套装** ——
+         * 而实际交付的是整批货里随机的一件。
+         * low 档 4 件货里只有 1 件是开锁工具套装，
+         * 起拍价上实测只有 127/400 的局真的交到它。
+         *
+         * 「箱单另注」说的是**清单上列了这一件**（清单是按批写的），
+         * 不再断言本箱实际装着它 —— 口径跟 crate.scope='lot' 对齐。
+         */
+        label:      '箱单另注：' + names.join('、') + '（无票据，本箱未必含）',
         /* 结构化字段：测试据此核对「线索点名的违禁品 == 箱里的违禁品」。 */
         contrabandSkus: contraSkus.slice(),
         categories: [],
@@ -5571,8 +5597,30 @@
       if (placed) {
         // 先入库，再扣钱。顺序反过来的话，玩家会「付了钱货却没了」。
         state.gold -= charge;
+        /* 缺陷 D70：结算时必须**点明实际到手的是哪一件**。
+         *
+         * 以前事件只写「拍得维度货箱」—— 一个没有内容的箱子。
+         * 玩家付了钱，却不知道自己拿到的究竟是什么：
+         *   · 清单说「箱单另注：开锁工具套装」，他不知道自己有没有拿到那一件；
+         *   · 货入仓库时会闪 ⚡，但**那时候他才发现自己拿的是违禁品**。
+         *
+         * 现在事件直接报出货名，违禁的那一件还额外挂 ⚡ ——
+         * 玩家当场就能对着箱单核账：
+         *   「拿到的是多功能刀，箱单上那件开锁工具套装这箱没有。」
+         * 这也把「清单是按批写的」这件事落到了实处：
+         * 清单说「本箱未必含」，结算说「到底含没含」。
+         */
+        var prizeIsContra = Core.isContraband(prize);
+        /* 缺陷 D70：实际到手的是哪一件，必须落进拍卖对象本身 ——
+         * 快照（_recordAuctionResult）和界面都要读它。 */
+        auc.prizeName = prize.name || null;
+        auc.prizeQuality = prize.quality;
+        auc.prizeContraband = prizeIsContra;
         state.todayEvents.push(_makeEvent('auction_won', '拍卖成功',
-          '花费 ¤' + charge + ' 拍得维度货箱，货物已入库。' +
+          '花费 ¤' + charge + ' 拍得' + (prize.name || '维度货箱') +
+          '（品质 ' + prize.quality + '）' +
+          (prizeIsContra ? ' ⚡ 违禁品' : '') +
+          '，货物已入库。' +
           (charge < auc.currentBid
             ? '（成交时行情下跌，货只值 ¤' + prizeValue + '，多收的 ¤' +
               (auc.currentBid - charge) + ' 已退回。）'
@@ -5631,7 +5679,18 @@
       outcome:   outcome,
       round:     auc.round,
       maxRounds: auc.maxRounds,
-      currentBid: auc.currentBid
+      currentBid: auc.currentBid,
+      /* 缺陷 D70：快照必须带**实际到手的是哪一件**。
+       *
+       * 以前快照只有「你拍到了」和一个价 —— 玩家不知道拿到了什么，
+       * 也就没法对着箱单核账（箱单是按批写的）。
+       *
+       * 货名、品质、是不是违禁品都写进快照，
+       * 界面「上一局」那行就能直接报出来。
+       * 没拍到时这三个字段是 null（确实什么都没拿到）。 */
+      prizeName:   won && auc.prizeName ? auc.prizeName : null,
+      prizeQuality: won && auc.prizeQuality ? auc.prizeQuality : null,
+      prizeContraband: won ? !!auc.prizeContraband : false
     };
     return state.lastAuctionResult;
   }
@@ -6364,6 +6423,11 @@
         UI.renderAuction(aucEl, {
           containerName: auc.containerName, tier: auc.tier, clues: auc.clues,
           currentBid: auc.currentBid, ended: true, won: auc.playerWon,
+          /* 缺陷 D70：结算后仍然要显示箱单 ——
+           * 玩家要拿「实际到手的那件」对着「箱单列的那几件」核账，
+           * 箱单不在了就核不了。
+           * crate 是 tier 的纯函数，这里直接重算，不用额外存。 */
+          crate: auc.crate || _auctionCrate(auc.tier),
           /* 缺陷 D69：结局要按**实际到手**说。
            * auc.playerWon 现在就是「真的拿到货了」，
            * outcome 再补一句「为什么没拍到」（仓库放不下 / 兜底收场）。 */

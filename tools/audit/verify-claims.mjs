@@ -281,6 +281,7 @@ const TEST_SUITES = [
   ['auction-crate-migration-contract', 'tests/auction-crate-migration-contract.cjs'],
   ['visitor-offer-price-band-contract', 'tests/visitor-offer-price-band-contract.cjs'],
   ['auction-settlement-record-contract', 'tests/auction-settlement-record-contract.cjs'],
+  ['auction-crate-manifest-scope-contract', 'tests/auction-crate-manifest-scope-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -3940,8 +3941,11 @@ ok('D65 清醒主义者必须按箱内酒类拒拍',
 ok('D65 违禁判据不许只看 contraband 标志（categories 也算）',
   /function _crateHasContraband[\s\S]{0,600}?crate\.categories\.indexOf\('illegal'\)\s*!==\s*-1/.test(npcSrc63),
   '只看标志 = 标志一丢又开始乱拍；categories 才是玩家看得见的那份信息');
-ok('D65 拍卖界面必须写明「箱里有违禁品」',
-  /crate\s*&&\s*crate\.contraband/.test(uiSrc63) && /箱里有违禁品/.test(uiSrc63),
+ok('D65 拍卖界面必须写明「箱单列着违禁品」',
+  /* 缺陷 D70：文案从「箱里有违禁品」改成「箱单列着违禁品」——
+   * 前者断言本箱确定有违禁品（那是谎话），后者是批次口径。
+   * D65 想守的「界面上必须写出这件事」不受影响。 */
+  /crate\s*&&\s*crate\.contraband/.test(uiSrc63) && /箱单列着违禁品/.test(uiSrc63),
   '不写 = 玩家不知道对面为什么不跟价');
 
 /* ── D65：变异套件必须真的在守门 ─────────────────────────── */
@@ -4037,7 +4041,11 @@ ok('D66 箱底清单必须写违禁品线索',
   /function _buildAuctionClues[\s\S]{0,1800}?contrabandSkus/.test(shopSrc66),
   'NPC 知道箱里有违禁、玩家看不到 = 单向知情');
 ok('D66 拍卖界面必须写明是哪几件违禁',
-  /箱里有违禁品/.test(uiSrc66) && /contrabandNames/.test(uiSrc66),
+  /* 缺陷 D70：这行文案从「箱里有违禁品」改成了「箱单列着违禁品」——
+   * 前者断言本箱确定有（那是谎话），后者是批次口径。
+   * D66 想守的「必须点名是哪几件」不受影响，所以判据跟着换成
+   * 「点名的那一行 + 点名字段」两样都在。 */
+  /箱单列着违禁品/.test(uiSrc66) && /contrabandNames/.test(uiSrc66),
   '不点名 = 玩家看不懂对面为什么不出手');
 ok('D66 违禁品线索不许混进品类线',
   /function _buildAuctionClues[\s\S]{0,1800}?categories:\s*\[\]/.test(shopSrc66),
@@ -4373,6 +4381,108 @@ ok('D69 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /auction-settlement-record-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * 缺陷 D70：拍卖箱单把「这一批」写成「这只箱里有」
+ *
+ * 拍卖卖的是**一批货**，结算时交付的是**这一批里的一件**。
+ * D65/D66 把整批货的信息写成了本箱确定有：
+ *   界面「⚡ 箱里有违禁品：开锁工具套装」
+ *   清单「箱底夹层：开锁工具套装（无票据）」
+ *
+ * 实测（tools/probe/auction-manifest-scope.cjs，400 次/档）：
+ *   low 档（4 件货，1 件违禁）出价 ¤80 → 只有 127/400 交到违禁品；
+ *   出价 ¤120 → 162/400；high 档出价 ¤500 → 361/400。
+ * 也就是说 low 档近七成的局，玩家按「箱里有违禁品」决策，
+ * 拿回来的却是完全合法的货。
+ *
+ * 【注意：这不是「玩家被多收了钱」】
+ * D17 的封顶保证 charge = min(成交价, 货值)，
+ * 而 _buildAuctionPrize 只从「值 >= 成交价」的组合里挑 ——
+ * 货永远值他付的那个价，实测每一档都是 400/400「扣款 <= 货值」。
+ * 毛病在**信息**：玩家拿到的信息不足以支撑他的出价决策。
+ *
+ * 修法：把批次口径写进数据（crate.scope='lot'），
+ *       文案改成批次口径，结算时点明实际到手的是哪一件。
+ * ═══════════════════════════════════════════════════════════ */
+const shopSrc70 = stripComments(src('src/wasteland-shop.js'));
+const uiSrc70   = stripComments(src('src/wasteland-ui.js'));
+
+ok('D70 crate 必须声明 scope=\'lot\'（批次口径写进数据）',
+  /scope\s*:\s*'lot'/.test(shopSrc70),
+  '口径只写在文案里 = 别的消费者拿不到，迟早走偏');
+ok('D70 界面不许再断言「箱里有违禁品」',
+  !/箱里有违禁品/.test(uiSrc70),
+  '那是在断言本箱确定有违禁品，而实际交付的是整批里的一件');
+ok('D70 界面必须用批次口径（箱单列着…本箱未必含）',
+  /箱单列着违禁品/.test(uiSrc70) && /本箱未必含/.test(uiSrc70),
+  '改口径是为了不多说，不是不说 —— 但要说清是按批写的');
+ok('D70 清单不许再断言「箱底夹层」',
+  !/箱底夹层/.test(shopSrc70),
+  '「箱底夹层」断言的是本箱某个隔层里确实有那件货');
+ok('D70 清单必须用批次口径（箱单另注…本箱未必含）',
+  /箱单另注/.test(shopSrc70) && /本箱未必含/.test(shopSrc70),
+  '清单要跟 crate.scope 口径一致');
+ok('D70 结算事件必须点明实际到手的是哪一件',
+  (() => {
+    const m = /function _advanceAuctionRound[\s\S]*?\n  \}/.exec(shopSrc70);
+    if (!m) return false;
+    return /prize\.name/.test(m[0]) && /auction_won/.test(m[0]);
+  })(),
+  '只写「拍得维度货箱」= 玩家不知道拿到了什么货');
+ok('D70 交到违禁品时事件必须挂 ⚡',
+  /prizeIsContra\s*\?\s*' ⚡ 违禁品'/.test(shopSrc70),
+  '违禁品必须在事件里当场标出来');
+ok('D70 收场快照必须带货名/品质/违禁标记',
+  (() => {
+    const m = /function _recordAuctionResult[\s\S]*?\n  \}/.exec(shopSrc70);
+    if (!m) return false;
+    return /prizeName\s*:/.test(m[0]) &&
+           /prizeQuality\s*:/.test(m[0]) &&
+           /prizeContraband\s*:/.test(m[0]);
+  })(),
+  '快照要能照实报出「到手的是哪一件」');
+ok('D70 拍卖对象必须落下实际到手的货名',
+  /auc\.prizeName\s*=\s*prize\.name/.test(shopSrc70),
+  '货名不落到拍卖对象上，快照就读不到');
+ok('D70 「上一局」必须报出实际到手的是哪一件',
+  (() => {
+    const m = /function renderAuction[\s\S]*?\n  \}/.exec(uiSrc70);
+    if (!m) return false;
+    return /last\.prizeName/.test(m[0]) && /last\.prizeContraband/.test(m[0]);
+  })(),
+  '「上一局」是玩家核对账目那一行');
+ok('D70 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/auction-crate-manifest-scope-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D70 契约测试文件存在',
+  existsSync(resolve(root, 'tests/auction-crate-manifest-scope-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D70 变异测试文件存在',
+  existsSync(resolve(root, 'tests/auction-crate-manifest-scope-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D70 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:auction:manifest'] && pkg.scripts['test:auction:manifest:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D70 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /auction-crate-manifest-scope-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

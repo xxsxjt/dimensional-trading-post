@@ -2002,9 +2002,24 @@
        * 所以把名字写出来，跟箱底清单上那条线索对得上。 */
       var names = Array.isArray(crate.contrabandNames) ? crate.contrabandNames : [];
       var tail = names.length ? ('：' + names.join('、')) : '';
+      /* 缺陷 D70：这行字以前在断言**这只箱里有**违禁品 ——
+       * 「箱里有违禁品：开锁工具套装」。
+       *
+       * 而实际交付的是**整批货里随机的一件**（low 档 4 件里只有 1 件违禁）。
+       * 实测（tools/probe/auction-manifest-scope.cjs，low 档起拍价 ¤80）：
+       * 只有 127/400 的局真的交到违禁品，
+       * 其余 273 次交到的是完全合法的货（多功能刀 / 碎裂地图 / 滤芯）。
+       *
+       * 措辞必须改成**批次口径**：箱单列着哪些货是违禁品，
+       * 但这只箱实际装哪一件，结算时才知道。
+       * （顺带说明：这里不是「玩家被多收了钱」——
+       *   D17 的封顶保证 charge <= 货值，实测 400/400 从没多收。
+       *   毛病在**信息**：玩家按「箱里一定有违禁品」在做决策。）
+       */
       container.appendChild(el('p', {
         style: 'margin:6px 0 0;font-size:12px;color:#ff8ea0;',
-      }, '⚡ 箱里有违禁品' + tail + '。执法人员不会跟价，黑市商人会加价。'));
+      }, '⚡ 箱单列着违禁品' + tail +
+         '（本箱未必含，结算时才知道装哪一件）。执法人员不会跟价，黑市商人会加价。'));
     }
 
     if (s.ended) {
@@ -2115,8 +2130,23 @@
       }
       var lastBox = el('div', {class:'wl-auction__last'});
       lastBox.appendChild(el('span', {class:'wl-auction__last-label'}, '上一局'));
+      /* 缺陷 D70：「上一局」必须报出**实际到手的是哪一件**。
+       *
+       * 以前这里只写「你拍到了 · 成交 ¤X」—— 玩家不知道拿到了什么货，
+       * 也就没法对着箱单核账（箱单列的是**这一批**里有哪些违禁品，
+       * 本箱实际装哪一件要结算时才知道）。
+       *
+       * 现在把货名、品质、违禁标记一起报出来，
+       * 玩家当场就能对账：「拿到的是多功能刀 —— 箱单上那件开锁工具套装这箱没有。」 */
+      var prizeTail = '';
+      if (lastOutcome === 'won' && last.prizeName) {
+        prizeTail = ' · 拍到：' + last.prizeName +
+          (last.prizeQuality ? '（品质 ' + last.prizeQuality + '）' : '') +
+          (last.prizeContraband ? ' ⚡ 违禁品' : '');
+      }
       lastBox.appendChild(el('p', {class:'wl-auction__last-body'},
         wonLabel +
+        prizeTail +
         ' · 成交 ¤' + Number(last.currentBid || 0).toLocaleString() +
         ' · 第 ' + (last.round || 0) + '/' + (last.maxRounds || 0) + ' 拍 · ' + settledLabel));
       container.appendChild(lastBox);
