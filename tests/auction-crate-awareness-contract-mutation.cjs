@@ -32,11 +32,15 @@ const MUTATIONS = [
     to: `      /* mutated: the auction state carries no crate */`
   },
   {
-    /* D65：迁移里不再给旧存档补 crate */
-    name: 'M2 旧存档迁移不再补 crate',
+    /* D65 / D67：迁移里不再给旧存档补 crate。
+     *
+     * D67 把「没有才补」改成了「每次重建」——
+     * 老判据算出来的 crate 必须被换掉，
+     * 否则判据改过之后存量档不会跟着改。 */
+    name: 'M2 旧存档迁移不再重建 crate',
     file: SHOP,
-    from: `    if (!auc.crate) auc.crate = _auctionCrate(auc.tier);`,
-    to: `    /* mutated: existing auctions never get a crate */`
+    from: `    auc.crate = _auctionCrate(auc.tier);`,
+    to: `    /* mutated: existing auctions never get a rebuilt crate */`
   },
   {
     /* D65：抬价时不把 crate 传给 npc —— 回到空壳调用 */

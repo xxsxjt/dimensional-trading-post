@@ -846,8 +846,11 @@ test('D58: 急于出手 and 批发卖家 discount the visitor offers', function 
   /* 借用商店侧的实现：它不导出，但可以通过改标签重跑 generateDailyNPCs 量。
    * 更直接的办法：静态确认调用点存在 + 行为用下面的边界测试。 */
   const shop = fs.readFileSync(path.join(root,'src','wasteland-shop.js'), 'utf8');
-  assert.ok(/_applyVisitorTagDiscounts\(carried, dailyTags\.tags\)/.test(shop),
-    'the visitor offers must be discounted by the daily tags');
+  /* 缺陷 D68：调用点多传了一个参数 ——
+   * 角色带（conf.sellFactor）必须一起传进去，
+   * 否则标签折扣会夹回全局带、把角色带冲破。 */
+  assert.ok(/_applyVisitorTagDiscounts\(carried, dailyTags\.tags,\s*conf\.sellFactor\)/.test(shop),
+    'the visitor offers must be discounted by the daily tags, with the role band');
 });
 
 test('D58: the visitor discount stays inside the fair-price band', function () {

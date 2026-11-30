@@ -186,10 +186,11 @@ const MUTATIONS = [
       }`
   },
   {
-    /* D58：访客报价不再按标签打折。 */
+    /* D58：访客报价不再按标签打折。
+     * 缺陷 D68：调用点多传了角色带（conf.sellFactor）。 */
     name: 'M17 访客报价不再按标签打折',
     file: SHOP,
-    from: `      _applyVisitorTagDiscounts(carried, dailyTags.tags);`,
+    from: `      _applyVisitorTagDiscounts(carried, dailyTags.tags, conf.sellFactor);`,
     to: `      /* mutated: no visitor discount */`
   },
   {

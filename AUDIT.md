@@ -6,7 +6,7 @@
 基线提交：`868c372 fix: 移除误加的 game/ 嵌套仓库引用`
 状态：**已修复 —— error=0 warn=0**
 
-审计覆盖 32 个维度：目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减、总体声誉后果、违禁品可见性、拍卖箱内容知情权、违禁判据归一、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS）。
+审计覆盖 34 个维度：目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减、总体声誉后果、违禁品可见性、拍卖箱内容知情权、违禁判据归一、存量档跟着判据改、访客报价不飘出角色带、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS）。
 
 ---
 
@@ -16,9 +16,9 @@
 | --- | --- |
 | ERROR | 0 |
 | WARN | 0 |
-| 通过（无告警） | 目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减（棘轮已拆）、总体声誉后果（负区间不再死）、违禁品可见性（隐形品类已拆）、拍卖箱内容知情权（竞拍者不再瞎猜）、违禁判据归一（判据只有一份）、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS） |
+| 通过（无告警） | 目录完整性、配方链、可玩世界覆盖、获取渠道覆盖、派遣档位一致性、派遣世界门与定价、派遣稀有门槛与经济对标、NPC 标签系统接入、NPC 标签全覆盖、标签效果按件不连坐、柜台标签规则生命周期、分期付款应收账与信用违约、分阵营声望衰减（棘轮已拆）、总体声誉后果（负区间不再死）、违禁品可见性（隐形品类已拆）、拍卖箱内容知情权（竞拍者不再瞎猜）、违禁判据归一（判据只有一份）、存量档跟着判据改（修复不只对新局生效）、访客报价不飘出角色带（取整不再挤出定价区间）、NPC 判定键与目录对齐、分阵营声望对齐、换界柜台守恒、机器世界归属、死代码、过期机制、纯度系统、DOM id 契约、构建↔HTML 一致性、美术索引、README/HANDOFF 数字自检、存档键、dist 新鲜度、状态字段来源、DOM 注入面（XSS） |
 
-  自动化测试 `npm test` **722 项全绿**（单元 17 项 + 多日推演 7 项 + NPC 判定回归 8 项 + 分阵营声望回归 8 项 + 换界回归 8 项 + 机器世界归属回归 8 项 + 机器区生命周期回归 10 项 + 存档迁移回归 14 项 + 派遣回归 26 项 + 派遣稀有门槛回归 17 项 + 派遣经济回归 21 项 + 派遣目标选择回归 8 项 + 在途商旅回归 7 项 + 派遣名额回归 10 项 + 行情系数回归 6 项 + 拍卖规则回归 6 项 + 拍卖整周生命周期回归 10 项 + 拍卖冻结款回归 10 项 + 拍卖出价上限回归 11 项 + 人脉订购契约回归 13 项 + 待领区结算契约回归 10 项 + 待领区入库契约回归 17 项 + 设施滤芯回归 20 项 + 仓储扩容回归 16 项 + 柜台需求回归 21 项 + 基础玩法全流程回归 9 项 + 随机局扫描 1 项 + 构建保留回归 1 项 + 构建孤儿捞回回归 1 项 + 结算如实化与死维度接电回归 46 项 + 欠债契约回归 17 项 + 经济契约回归 7 项 + 真伪鉴定契约回归 23 项 + 拍卖线索契约回归 18 项 + 鉴定链契约回归 34 项 + 估值契约回归 8 项 + 估值公平性契约回归 19 项 + 柜台后果契约回归 15 项 + 情报契约回归 24 项 + NPC 标签契约回归 35 项 + 柜台规则生命周期回归 22 项 + 分期应收账契约回归 29 项 + 分阵营声望衰减契约回归 20 项 + 总体声誉后果契约回归 28 项 + 违禁品可见性契约回归 27 项 + 拍卖箱内容知情权契约回归 16 项 + 违禁判据归一契约回归 13 项）；`npm run audit` **error=0 warn=0**；`npm run audit:verify` **759 项全绿**；`dist/release-manifest.json` 268 项**零不一致**；228 个物品**全部有获取渠道**（无孤儿物品）。
+  自动化测试 `npm test` **743 项全绿**（单元 17 项 + 多日推演 7 项 + NPC 判定回归 8 项 + 分阵营声望回归 8 项 + 换界回归 8 项 + 机器世界归属回归 8 项 + 机器区生命周期回归 10 项 + 存档迁移回归 14 项 + 派遣回归 26 项 + 派遣稀有门槛回归 17 项 + 派遣经济回归 21 项 + 派遣目标选择回归 8 项 + 在途商旅回归 7 项 + 派遣名额回归 10 项 + 行情系数回归 6 项 + 拍卖规则回归 6 项 + 拍卖整周生命周期回归 10 项 + 拍卖冻结款回归 10 项 + 拍卖出价上限回归 11 项 + 人脉订购契约回归 13 项 + 待领区结算契约回归 10 项 + 待领区入库契约回归 17 项 + 设施滤芯回归 20 项 + 仓储扩容回归 16 项 + 柜台需求回归 21 项 + 基础玩法全流程回归 9 项 + 随机局扫描 1 项 + 构建保留回归 1 项 + 构建孤儿捞回回归 1 项 + 结算如实化与死维度接电回归 46 项 + 欠债契约回归 17 项 + 经济契约回归 7 项 + 真伪鉴定契约回归 23 项 + 拍卖线索契约回归 18 项 + 鉴定链契约回归 34 项 + 估值契约回归 8 项 + 估值公平性契约回归 19 项 + 柜台后果契约回归 15 项 + 情报契约回归 24 项 + NPC 标签契约回归 35 项 + 柜台规则生命周期回归 22 项 + 分期应收账契约回归 29 项 + 分阵营声望衰减契约回归 20 项 + 总体声誉后果契约回归 28 项 + 违禁品可见性契约回归 27 项 + 拍卖箱内容知情权契约回归 16 项 + 违禁判据归一契约回归 13 项 + 存量档迁移契约回归 10 项 + 访客报价区间契约回归 11 项）；`npm run audit` **error=0 warn=0**；`npm run audit:verify` **778 项全绿**；`dist/release-manifest.json` 268 项**零不一致**；228 个物品**全部有获取渠道**（无孤儿物品）。
 
 原 5 个 ERROR + 12 个 WARN 全部清零，修复手法见下节。
 
@@ -8457,6 +8457,441 @@ D65 那条 `crate.contraband` 判据已改成货品判据、
 
 ---
 
+## 四之四十三、判据改过之后，旧存档的箱子不会跟着改（缺陷 D67）
+
+### 缺陷 D67：修复只对新开的局生效
+
+D66 把 `crate.contraband` 的判据从「只看 `illegal` 品类」换成了 `Core.isContraband`，
+还给箱子加了 `contrabandSkus` / `contrabandNames`，
+给箱底清单加了一张违禁线索卡。
+
+这些都是**数据层**的改动。而数据层的改动有一个前提：
+**读旧存档的那条路径也得跟着改。**
+
+而迁移函数原来长这样：
+
+```javascript
+// src/wasteland-shop.js（缺陷 D66 修完时）
+if (!auc.crate) auc.crate = _auctionCrate(auc.tier);   // ← 只在「没有」时补
+var clues = Array.isArray(auc.clues) ? auc.clues : [];
+var needRebuild = clues.length === 0;
+for (var i = 0; !needRebuild && i < clues.length; i++) {
+  if (!clues[i] || !Array.isArray(clues[i].categories)) needRebuild = true;
+}
+if (!needRebuild) return;
+auc.clues = _buildAuctionClues(auc.tier);
+```
+
+「只在**没有**时补」这六个字，就是 D67 的全部根因：
+
+| 存档 | 有 `crate` 吗 | 迁移会重建吗 | D66 的修复生效吗 |
+| --- | --- | --- | --- |
+| D65 之前的老存档 | 没有 | **会** | **是** |
+| **D65 时代的存档** | **有**（按老判据算的） | **不会** | **否** |
+| D66 之后新开的局 | 有（按新判据算的） | 不需要 | 是 |
+
+D65 时代的存档**已经有 crate 了** ——
+而且是按**老判据**算出来的：`low` 档 `contraband: false`（老判据只认 `illegal` 品类，
+看不见开锁工具套装的 `illegal` 标签），而且没有 `contrabandSkus` / `contrabandNames`。
+
+于是那份存档上的结果是：
+
+```
+crate.contraband        = false      ← D66 要求 true
+crate.contrabandNames   = undefined  ← D66 要求点名「开锁工具套装」
+清单里有违禁线索卡      = false      ← D66 要求有
+```
+
+**新开的一局是对的，玩家存了档再打开的那一局还是错的。**
+
+这不是「边界情况」——
+拍卖局是**每周**开的，玩家存档里的那一局就是**这一周**正在开的那一局。
+D66 上线后，**所有在 D66 之前玩过一轮的玩家**，这一周开的拍卖仍然是漏洞的。
+
+探针 `tools/probe/d66-migration-drift.cjs`（造一份 D65 时代的存档再读回来）实测：
+
+```
+迁移后 crate：{"tier":"low","categories":["misc","equipment"],"contraband":false}
+crate.contraband = false（D66 要求 low 档为 true）
+crate.contrabandNames = undefined（D66 要求点名开锁工具套装）
+清单里有违禁线索卡 = false（D66 要求有）
+```
+
+### 修法：crate 是 tier 的纯函数，所以每次重建
+
+`_auctionCrate(tier)` 里**没有任何随机成分** ——
+它只读 `AUCTION_POOL[tier]` 和 `ITEM_CATALOG`，
+输出完全由 `tier` 决定。
+
+所以「什么时候重建」这个问题根本不需要回答：**每次重建，代价是零。**
+
+```javascript
+// src/wasteland-shop.js
+/* 缺陷 D67：crate 是 tier 的**纯函数**，所以**每次都重建** ——
+ * 判据改过（D66）之后，老判据算出来的 crate 是错的，
+ * 留着它等于让存量档继续犯 D66。
+ * 重建没有代价：crate 里没有随机成分。 */
+auc.crate = _auctionCrate(auc.tier);
+```
+
+线索那边还要多判一条：
+
+```javascript
+/* 缺陷 D67：这一档有违禁品，清单上却一条违禁线索都没有 → 重建。
+ * D65 时代的清单全是品类线索（有 categories），
+ * 光看「有没有 categories」判断不出它缺了违禁卡。 */
+if (!needRebuild) {
+  var contraSkus = _auctionTierContrabandSkus(auc.tier);
+  if (contraSkus.length) {
+    var hasContraClue = false;
+    for (var j = 0; j < clues.length; j++) {
+      if (clues[j] && Array.isArray(clues[j].contrabandSkus) && clues[j].contrabandSkus.length) {
+        hasContraClue = true;
+        break;
+      }
+    }
+    if (!hasContraClue) needRebuild = true;
+  }
+}
+```
+
+> 注意这一步**必须**单独判：
+> D65 时代的清单**有** `categories` 字段（D45 加的），
+> 所以「线索格式对不对」那条检查**放行**了它 ——
+> 它格式是对的，只是**少了一张违禁卡**。
+> 迁移要判断的是「内容全不全」，不是「格式对不对」。
+
+### 契约测试 `tests/auction-crate-migration-contract.cjs`（**10 项全绿**）
+
+| 节 | 项数 | 查什么 |
+| --- | --- | --- |
+| 一、判据必须被重建 | 3 | 旧存档的 `crate.contraband` 必须按当前判据重建；必须点名违禁品；重建后必须与当前判据**完全一致**（不能只修一个字段） |
+| 二、清单必须补卡 | 2 | 旧存档必须补上违禁线索卡；违禁卡不许混进品类线 |
+| 三、干净档不许被污染 | 1 | `mid` 档（真干净）的旧存档不许被塞进违禁卡 |
+| 四、迁移必须幂等 | 1 | 已经有违禁卡的存档不许被重复加卡 |
+| 五、新局不受影响 | 1 | 迁移没把对的搞坏 |
+| 六、迁移不是死路 | 2 | 迁移函数必须真的跑在加载路径上；`crate` 必须**无条件**重建（不许再写成「没有才补」） |
+
+### 变异套件 `tests/auction-crate-migration-contract-mutation.cjs`（**8/8 全部被抓住**）
+
+| 变异 | 注入的缺陷 |
+| --- | --- |
+| M1 | `crate` 退回「没有才补」（老判据的 crate 留着） |
+| M2 | `crate` 完全不重建 |
+| M3 | `crate` 只重建 `contraband` 一个字段（点名那半丢了） |
+| M4 | 清单不补违禁线索卡 |
+| M5 | 违禁卡被塞进品类线 |
+| M6 | 重建的 `crate` 不带点名字段 |
+| M7 | 迁移不再被调用（修复变死代码） |
+| M8 | 重建的 `crate` 退回老判据（只看 `illegal` 品类） |
+
+### 顺带揪出的一条测试谎言
+
+D67 修完之后，D65 契约测试**红了两条** ——
+但不是 D67 改坏了 D65，而是 **D65 的测试夹具在撒谎**：
+
+```javascript
+// 缺陷 D65 的测试夹具
+function liveAuction(competitors, crate) {
+  st.auction = {
+    containerName: '裂隙漂流物 #999', tier: 'high',   // ← 写死 high
+    crate: crate,                                       // ← 却传进来一个 mid 档的箱子
+    basePrice: 500, currentBid: 500, ...
+  };
+}
+```
+
+**档位写死 `high`，箱子却是 `mid` 的** —— 两者根本对不上。
+
+D67 之前迁移只在「没有 crate」时补，所以这份矛盾被原样留着，测试照样绿；
+D67 之后迁移每次按 `tier` 重建 crate，矛盾立刻被抹平 ——
+「mid 档的干净箱」被换成了 high 档的违禁箱，执法人员当然不举牌。
+
+修法是让夹具**说真话**：
+
+```javascript
+/* 缺陷 D67：档位必须跟 crate 对得上。
+ * 以前这里写死了 tier:'high'，而调用方传进来的 crate 可能是 mid 档的 ——
+ * 也就是**档位和箱子对不上**。 */
+function liveAuction(competitors, crate) {
+  const tier = crate.tier;
+  const base = tier === 'low' ? 80 : tier === 'mid' ? 200 : 500;
+  ...
+}
+```
+
+连带发现另一处同源的谎言：
+D66 那条断言写的是 `assert.equal(auc.currentBid, 500)`，
+但 `low` 档的起拍价是 **¤80** —— 断言自己跟档位对不上。
+它之所以一直绿，是因为前面那条 `currentLeader === null` 已经先红/先绿了。
+
+> 教训：**夹具里的常量必须跟被测对象的世界对得上。**
+> 一个写死的 `500` 能让一条断言在错误的档位上假装通过，
+> 直到别的改动把矛盾暴露出来 —— 而那时它已经骗了人很久。
+
+### `audit:verify` 新增 8 项
+
+逐条核对：`crate` 必须每次重建（不许再写成「没有才补」）、
+迁移必须要求清单上有违禁线索卡、迁移函数必须真的跑在加载路径上、
+变异套件 8/8 全被抓住、测试文件存在、脚本登记进 `package.json` 与默认 `test` 链。
+
+---
+
+---
+
+## 四之四十四、访客报价会飘出角色自己的定价区间（缺陷 D68）
+
+### 这条缺陷是怎么被发现的
+
+D67 修完之后跑四道闸门，`npm run audit:verify` 报了一条：
+
+```
+FAIL 报告声明的测试项数与真实 PASS 条数一致 [报告=732 实际=722]
+```
+
+「实际 722」比声明少了 10 条 —— 说明有一个套件**中途抛异常死了**。
+那个套件是 `tests/wasteland-shop.cjs`，它挂在一条断言上：
+
+```javascript
+// tests/wasteland-shop.cjs
+// 收货价锚定市场均价：不应出现白捡（远低于市价）的情况
+for(const npc of carriers) for(const offer of npc.offers){
+  assert.ok(offer.unitCost/offer.listPrice>0.8,'carried goods must be priced near market, not free');
+}
+```
+
+但单独跑它是绿的：
+
+```
+$ node tests/wasteland-shop.cjs
+16 passed, 0 failed
+```
+
+**单跑绿、串起来红** —— 这是「飘」的典型特征。
+连跑 40 遍才复现：
+
+```
+fail at 10 AssertionError [ERR_ASSERTION]: carried goods must be priced near market, not free
+baseline fails: 1 /40
+```
+
+> 注意这个 `baseline` —— 那一轮是**把本轮的改动全部 stash 掉**之后跑的。
+> 也就是说：**这条飘红跟 D67 无关，是一条一直躺在仓库里的老缺陷。**
+> D67 只是把它翻了出来。
+
+### 缺陷 D68：取整是相对金额的，不是相对比例的
+
+访客的定价区间写在角色配置表的 `sellFactor` 里：
+
+```javascript
+// src/wasteland-shop.js
+{role:'scavenger', label:'拾荒者', sellFactor:[0.86,0.96]},  // 急着脱手
+{role:'trader',    label:'行商',   sellFactor:[0.98,1.08]},
+{role:'alchemist', label:'游方丹师', sellFactor:[1.00,1.12]}, // 惜售
+```
+
+报价原来是这么算的：
+
+```javascript
+var span = factor[1] - factor[0];
+var ask = Math.max(1, Math.round(listPrice * (factor[0] + Math.random() * span)));
+```
+
+问题在于 **`Math.round` 取整的是绝对金额，不是比例**：
+
+```javascript
+listPrice=4、factor[0]=0.86 → 4*0.86 = 3.44 → round = 3 → 比例 0.75
+listPrice=5、factor[1]=1.12 → 5*1.12 = 5.6  → round = 6 → 比例 1.20
+```
+
+**市价越小的货，比例偏得越狠。**
+
+后果是双向的：
+
+| 方向 | 后果 | 玩家看到 |
+| --- | --- | --- |
+| 跌破下限（< 0.86） | 玩家**白捡** | 拾荒者的报价比市价低两成多 |
+| 冲破上限（> 1.12） | 商旅**哄抬物价** | 惜售的丹师报出了 1.2 倍市价 |
+
+而比例本身是**玩家读人的线索** ——
+拾荒者永远低于市价，玩家一眼就知道「他急着脱手」；
+比例飘出区间，这条读法就失效了。
+
+探针 `tools/probe/visitor-offer-price-floor.cjs` 实测（300 局、1964 条报价）：
+
+```
+报价总数 1964，比例 <= 0.8 的有 2 条（单测要求严格 > 0.8）
+最低比例 0.7500
+比例分布里出现了 0.750 / 0.833 / 0.800 / 1.143 等越界值
+```
+
+### 修法一：先按区间夹，再取整
+
+```javascript
+// src/wasteland-shop.js
+var band = _clampAskBand(listPrice, factor);
+if (!band) continue;
+var rawFactor = factor[0] + Math.random() * span;
+var ask = Math.round(listPrice * rawFactor);
+if (ask < band.lo) ask = band.lo;
+if (ask > band.hi) ask = band.hi;
+if (ask < 1) ask = 1;
+```
+
+夹紧的实现是唯一的：
+
+```javascript
+var VISITOR_ECON_BAND = [0.86, 1.12];
+
+function _clampAskBand(listPrice, band) {
+  if (!(listPrice > 0)) return null;
+  var lo = band && band[0] > 0 ? band[0] : VISITOR_ECON_BAND[0];
+  var hi = band && band[1] > lo ? band[1] : VISITOR_ECON_BAND[1];
+  if (lo < VISITOR_ECON_BAND[0]) lo = VISITOR_ECON_BAND[0];
+  if (hi > VISITOR_ECON_BAND[1]) hi = VISITOR_ECON_BAND[1];
+
+  var low  = Math.ceil(listPrice * lo);
+  var high = Math.floor(listPrice * hi);
+  /* 角色带在整数金额上表达不出来 → 退回全局带。 */
+  if (high < low) {
+    low  = Math.ceil(listPrice * VISITOR_ECON_BAND[0]);
+    high = Math.floor(listPrice * VISITOR_ECON_BAND[1]);
+  }
+  if (high < low) return null;
+  return {lo: low, hi: high};
+}
+```
+
+### 修法二：一个必须承认的事实 —— 整数金额表达不了窄区间
+
+这一层是修的过程中撞出来的，值得单独记一笔。
+
+角色带（`sellFactor`）比全局经济带 `[0.86, 1.12]` **窄得多**，
+而报价是**整数金额**（¤4 就是 ¤4，没有 ¤3.44）。
+所以小市价的货上，角色带在整数上**可能是空集**：
+
+```javascript
+listPrice=3、拾荒者 [0.86, 0.96]
+  → 下界 ceil(3*0.86) = 3
+  → 上界 floor(3*0.96) = 2
+  → 空集（3 > 2）
+```
+
+这时候只有两条路：
+
+| 方案 | 后果 |
+| --- | --- |
+| a. 让报价变成小数 | 打破「钱是整数」这条游戏前提 |
+| b. 放宽到全局经济带 | 仍然不是白捡、也不是哄抬物价 |
+
+选 **b**。所以契约分两层：
+
+* **硬约束**：全局经济带 `[0.86, 1.12]` —— **永远成立**
+* **软约束**：角色带 —— 在整数金额能表达时**才成立**
+
+> 这也解释了为什么 `tests/economy-contract.cjs` 守的是 `[0.86, 1.12]` 而不是角色带：
+> 它守的是那条**永远成立**的线。
+
+### 修法三：标签折扣路径不许自己抄一份
+
+D58 加的 `_applyVisitorTagDiscounts` 自己写死了上下界：
+
+```javascript
+// 缺陷 D58 的写法
+var lo = 0.86, hi = 1.12;
+var min = Math.ceil(o.listPrice * lo);
+var max = Math.floor(o.listPrice * hi);
+```
+
+打折之后夹回**全局带**，比例就可能又飘出**角色带** ——
+比如拾荒者（`[0.86,0.96]`）拿到「批发卖家」标签（`visitor:-0.04`），
+报价掉到 0.82 → 夹回全局带还是 0.82 → 角色带已经破了。
+
+标签是「这个人今天**更急着出手**」，
+不该让他变成一个**不按自己规矩报价**的人。
+
+现在标签路径也走共享实现，而且**角色带优先、全局带兜底**：
+
+```javascript
+function _applyVisitorTagDiscounts(offers, tags, roleBand) {
+  ...
+  var band = _clampAskBand(o.listPrice, roleBand);
+  if (!band) return;
+  var ask = Math.round(o.unitCost * factor);
+  if (ask < band.lo) ask = band.lo;
+  if (ask > band.hi) ask = band.hi;
+  o.unitCost = ask;
+}
+```
+
+调用处把角色带传进去：
+
+```javascript
+_applyVisitorTagDiscounts(carried, dailyTags.tags, conf.sellFactor);
+```
+
+### 修法四：兜底换货路径也归一
+
+「今天所有商旅的货一件都买不起」时会走兜底换货路径。
+它**早就**发现过 round 的问题（注释里写着「round 可能把 ask 压到市价 80% 以下」），
+但只夹了**下界**，上界没人管，而且两处各写一套。
+
+现在也走共享实现：
+
+```javascript
+var pickBand = _clampAskBand(pick.listPrice, factor);
+var newAsk = pickBand ? pickBand.lo : Math.max(1, Math.ceil(pick.listPrice * factor[0]));
+```
+
+### 契约测试 `tests/visitor-offer-price-band-contract.cjs`（**11 项全绿**）
+
+| 节 | 项数 | 查什么 |
+| --- | --- | --- |
+| 一、报价比例 | 4 | 必须落在角色带内（整数表达不出来时退回全局带）；**角色带必须真的被用上**（不许全程退回全局带）；不许跌破 0.8；不许冲破 1.12；拾荒者永不高于市价 |
+| 二、夹紧实现 | 5 | 主路径走共享实现；下界 `ceil` / 上界 `floor`；角色带为空集时退回全局带；标签路径不许自己抄上下界；兜底路径也走共享实现 |
+| 三、不许再飘 | 1 | 单测连跑 **25 遍**全绿 |
+| 四、空集不许静默少一件货 | 1 | 角色带表达不出来时货**必须还在**货架上，且比例落在全局带内 |
+
+> 「角色带必须真的被用上」这一条是必要的：
+> 光测「落在全局带内」的话，把角色带整个删掉、全程退回全局带也能过 ——
+> 而那样**角色定价表就彻底失效了**（「他今天急着出手」再也读不出来）。
+
+### 变异套件 `tests/visitor-offer-price-band-contract-mutation.cjs`（**9/9 全部被抓住**）
+
+| 变异 | 注入的缺陷 |
+| --- | --- |
+| M1 | 主路径退回裸用 `Math.round`（不夹紧） |
+| M2 | 只夹下界不夹上界 |
+| M3 | 只夹上界不夹下界 |
+| M4 | 夹紧下界用 `round`（不是 `ceil`） |
+| M5 | 夹紧上界用 `round`（不是 `floor`） |
+| M6 | 标签折扣路径自己抄上下界（角色带被冲破） |
+| M7 | 角色带表达不出来时不退回全局带 |
+| M8 | 角色带被全局带吞掉（角色定价表失效） |
+| M9 | 兜底换货路径不再夹紧 |
+
+**第一版有 2 条漏网（M7 / M9）。**
+
+| 漏网的变异 | 为什么漏 | 改法 |
+| --- | --- | --- |
+| M7 | 契约只测了「比例落在角色带内」，没测**空集时会发生什么** —— 而那条变异根本不改比例 | 加断言：角色带为空集时，货**必须还在**货架上，且比例落在全局带内；并要求样本里**真的撞到过**空集，否则这条断言是空转 |
+| M9 | 兜底换货路径**根本没被覆盖** —— 契约只看主路径的源码形状 | 加断言：兜底那一段必须出现 `_clampAskBand`，且不许用 `round` |
+
+> 教训：**「源码形状」断言只能守住它看到的那一段。**
+> M7 是「改了行为但断言没覆盖到」，M9 是「根本没看那一段」——
+> 两种漏网的形态不一样，堵法也不一样。
+
+### `audit:verify` 新增 11 项
+
+逐条核对：报价必须走共享夹紧实现、下界 `ceil` / 上界 `floor`、
+角色带为空集时退回全局带、标签路径不许自己抄上下界、兜底路径也走共享实现、
+变异套件 9/9 全被抓住、单测连跑 30 遍全绿、
+测试文件存在、脚本登记进 `package.json` 与默认 `test` 链。
+
+---
+
+---
+
 ## 附：审计覆盖且无告警的维度（已验证通过）
 
 - **目录完整性**：228 个物品 id 唯一、无悬空引用
@@ -8477,6 +8912,8 @@ D65 那条 `crate.contraband` 判据已改成货品判据、
 - **违禁品可见性（缺陷 D63 / D64）**：违禁品不再是隐形品类 —— `createItem` 下发 `contraband` 标记（目录标 / `illegal` 标签 / `illegal` 品类三判据与 npc 侧一致）、仓库格子有闪烁红边 + ⚡ 角标、货架有红色「⚡ 违禁」标签、详情面板有「⚡ 违禁品」徽标 + 「违禁后果」行、待领区标出违禁品、`ITEM_TYPES.contraband.blink` 不再是死字段、`prefers-reduced-motion` 真能关掉闪烁、目录里没有重复键（D64：`stimulant` / `painkiller` 的 `illegal` 标签不再被静默覆盖）
 - **拍卖箱内容知情权（缺陷 D65）**：竞拍者不再对箱内一无所知 —— 拍卖状态带 `crate`（品类 + 有没有违禁品）、旧存档迁移补齐、crate 与线索同源（`_auctionTierCategories`）所以 **NPC 知道的 = 玩家能看到的**、空壳 `item` 调用已除、执法人员真拒拍违禁箱 / 黑市商人真抬价 / 清醒主义者真拒酒箱（这五条拍卖标签规则不再是死分支）、界面上写明「箱里有违禁品：执法人员不会跟价，黑市商人会加价」
 - **违禁判据归一（缺陷 D66）**：箱子的违禁判据不再比游戏自己的判据**窄** —— 判据统一到 `Core.isContraband`（目录标记 / `illegal` 品类 / `illegal` 标签三路或，**唯一真值源**），`createItem` / `shop` / `npc` / `ui` 四处都委托它而不是各抄一份、`low` 档的开锁工具套装（标签违禁、品类合法）不再被漏判、箱子点名违禁品（`contrabandSkus` / `contrabandNames`）、箱底清单写出违禁线索卡（不混进品类线）、界面写明是哪几件违禁、**同一件货柜台与拍卖判得一样**
+- **存量档跟着判据改（缺陷 D67）**：判据改过之后，旧存档不会继续犯 —— `crate` 是 tier 的**纯函数**，迁移每次都重建（不再是「没有才补」），所以 D66 的修复在**存量存档**上同样生效；清单缺违禁线索卡时也会重建；迁移幂等（不重复加卡）、干净档不被污染、迁移真的跑在加载路径上
+- **访客报价不飘出角色带（缺陷 D68）**：报价比例不会再飘出角色自己的定价区间 —— 取整之前先按区间夹住（下界 `ceil` / 上界 `floor`），主路径、标签折扣路径、兜底换货路径**三处共用同一个夹紧实现**；整数金额表达不了窄区间时**退回全局经济带**（硬约束 `[0.86,1.12]` 永远成立，角色带是软约束），货**不会静默消失**；角色带必须真的被用上（不许全程退回全局带，否则「他今天急着出手」就读不出来了）；单测**连跑 30 遍不飘**（这条以前约 40 跑 1 红）
 - **NPC 判定键对齐**：酒 / 药品 / 违禁品分支全部可达
 - **分阵营声望对齐**：阵营表与角色映射表结构对齐，无死键、无死写入
 - **换界柜台守恒**：换界不销毁货物；退不回去的货必须在事件日志里有交代，且 UI 必须看得见

@@ -278,6 +278,8 @@ const TEST_SUITES = [
   ['contraband-visibility-contract', 'tests/contraband-visibility-contract.cjs'],
   ['auction-crate-awareness-contract', 'tests/auction-crate-awareness-contract.cjs'],
   ['contraband-rule-unification-contract', 'tests/contraband-rule-unification-contract.cjs'],
+  ['auction-crate-migration-contract', 'tests/auction-crate-migration-contract.cjs'],
+  ['visitor-offer-price-band-contract', 'tests/visitor-offer-price-band-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -391,7 +393,9 @@ const REPORTED_SUITE_ITEMS = [
   ['tests/economy-contract.cjs', 7],
   ['tests/authenticity-contract.cjs', 23],
   ['tests/auction-clue-contract.cjs', 18],
-  ['tests/appraisal-contract.cjs', 34]
+  ['tests/appraisal-contract.cjs', 34],
+  ['tests/auction-crate-migration-contract.cjs', 10],
+  ['tests/visitor-offer-price-band-contract.cjs', 11]
 ];
 ok('报告声明的各套件条数与真实 PASS 条数一致',
   REPORTED_SUITE_ITEMS.every(([rel, n]) => {
@@ -3131,9 +3135,16 @@ ok('D58 战利品生成器的随机抽取次数必须保持原样（PRNG 槽位�
   })(),
   '槽位挪了 = 整条种子随机流偏移');
 ok('D58 访客报价必须按标签打折',
-  /_applyVisitorTagDiscounts\s*\(carried\s*,\s*dailyTags\.tags\)/.test(shopSrc58));
+  /* 缺陷 D68：调用点多传了角色带（conf.sellFactor）——
+   * 标签折扣必须夹回**角色带**而不是全局带，
+   * 否则角色定价表会被标签冲破。 */
+  /_applyVisitorTagDiscounts\s*\(carried\s*,\s*dailyTags\.tags\s*,\s*conf\.sellFactor\)/.test(shopSrc58),
+  '调用点必须把角色带一起传进去');
 ok('D58 访客折扣必须夹在公平价格带内',
-  /var\s+lo\s*=\s*0\.86\s*,\s*hi\s*=\s*1\.12/.test(shopSrc58),
+  /* 缺陷 D68：夹紧的实现搬到了共享的 _clampAskBand，
+   * 上下界不再写死在标签路径里。 */
+  /function _clampAskBand[\s\S]*?\n  \}/.test(shopSrc58) &&
+  /VISITOR_ECON_BAND\s*=\s*\[\s*0\.86\s*,\s*1\.12\s*\]/.test(shopSrc58),
   '低于 0.86 = 白捡；高于 1.12 = 哄抬物价');
 
 /* ── D58：界面必须看得见这些标签 ─────────────────────────── */
@@ -3890,7 +3901,11 @@ ok('D65 拍卖状态必须带 crate（箱子内容描述）',
   /crate\s*:\s*_auctionCrate\s*\(\s*tier\s*\)/.test(shopSrc63),
   '没有 crate = 竞拍者对箱内内容一无所知，执法人员永远照拍违禁品');
 ok('D65 旧存档迁移必须给存量拍卖局补 crate',
-  /if\s*\(\s*!\s*auc\.crate\s*\)\s*auc\.crate\s*=\s*_auctionCrate\s*\(\s*auc\.tier\s*\)/.test(shopSrc63),
+  /* 缺陷 D67：这里原来要求的是「if (!auc.crate) 才补」——
+   * 而那正是 D67 的根因：老判据算出来的 crate 会被原样留下，
+   * 于是判据改过（D66）之后存量档不会跟着改。
+   * 现在迁移**无条件重建** crate（它是 tier 的纯函数，重建零代价）。 */
+  /auc\.crate\s*=\s*_auctionCrate\s*\(\s*auc\.tier\s*\)/.test(shopSrc63),
   '不补 = 存量档上的竞拍者仍然是瞎子');
 ok('D65 crate 的品类必须与线索同源（_auctionTierCategories）',
   (() => {
@@ -4056,6 +4071,177 @@ ok('D66 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /contraband-rule-unification-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * 缺陷 D67：判据改过之后，旧存档的箱子必须跟着重建
+ *
+ * D66 把 crate.contraband 的判据换成了 Core.isContraband，
+ * 还加了 contrabandSkus / contrabandNames 和违禁线索卡。
+ *
+ * 而迁移原来只在 `!auc.crate` 时补 crate ——
+ * D65 时代的存档**已经有 crate 了**（按老判据算的），
+ * 于是迁移跳过它们，旧存档上的 D66 修复完全没生效：
+ *   · low 档的 crate.contraband 仍然是 false
+ *   · crate 没有点名字段
+ *   · 清单上没有违禁线索卡
+ *
+ * 也就是说：**新开的一局是对的，存了档再打开的那一局还是错的。**
+ * ═══════════════════════════════════════════════════════════ */
+const shopSrc67 = stripComments(src('src/wasteland-shop.js'));
+
+ok('D67 crate 必须每次重建（不许再写成「没有才补」）',
+  (() => {
+    const m = /function _migrateAuctionClues[\s\S]*?\n  \}/.exec(shopSrc67);
+    if (!m) return false;
+    const b = m[0];
+    return /auc\.crate\s*=\s*_auctionCrate\s*\(\s*auc\.tier\s*\)/.test(b) &&
+           !/if\s*\(\s*!auc\.crate\s*\)/.test(b);
+  })(),
+  '「没有才补」= 老判据的 crate 会被一直留着，D66 对存量档无效');
+ok('D67 迁移必须要求清单上有违禁线索卡',
+  (() => {
+    const m = /function _migrateAuctionClues[\s\S]*?\n  \}/.exec(shopSrc67);
+    if (!m) return false;
+    return /hasContraClue/.test(m[0]) && /contrabandSkus/.test(m[0]);
+  })(),
+  'D65 时代的清单全是品类线索（有 categories），光看 categories 判断不出它缺了违禁卡');
+ok('D67 迁移函数必须真的跑在加载路径上',
+  (shopSrc67.match(/_migrateAuctionClues\s*\(/g) || []).length >= 2,
+  '只定义不调用 = 整个修复是死代码');
+ok('D67 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/auction-crate-migration-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D67 判据统一回归文件存在',
+  existsSync(resolve(root, 'tests/auction-crate-migration-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D67 判据统一变异测试文件存在',
+  existsSync(resolve(root, 'tests/auction-crate-migration-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D67 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:auction:crate:migration'] &&
+              pkg.scripts['test:auction:crate:migration:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D67 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /auction-crate-migration-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * 缺陷 D68：访客报价会飘出角色自己的定价区间
+ *
+ * 取整是相对**绝对金额**的，不是相对比例的：
+ *   listPrice=4、factor[0]=0.86 → round(3.44) = 3 → 比例 0.75
+ *   listPrice=5、factor[1]=1.12 → round(5.6)  = 6 → 比例 1.20
+ *
+ * 后果：
+ *   · 跌破下限 → 玩家白捡
+ *   · 冲破上限 → 商旅哄抬物价
+ * 而比例本身就是**玩家读人的线索**：
+ * 拾荒者永远低于市价，玩家一眼就知道「他急着脱手」。
+ *
+ * 兜底路径早修过（用 ceil），主路径一直没跟上 ——
+ * 所以 tests/wasteland-shop.cjs 约 40 跑 1 红。
+ * ═══════════════════════════════════════════════════════════ */
+const shopSrc68 = stripComments(src('src/wasteland-shop.js'));
+
+ok('D68 报价必须走共享的夹紧实现',
+  (() => {
+    const m = /function _generateVisitorOffers[\s\S]*?\n  \}/.exec(shopSrc68);
+    if (!m) return false;
+    return /function _clampAskBand[\s\S]*?\n  \}/.test(shopSrc68) &&
+           m[0].indexOf('_clampAskBand(listPrice, factor)') !== -1;
+  })(),
+  '自己抄一份夹紧 = 多一处可能抄歪');
+ok('D68 夹紧下界必须用 ceil（上界必须用 floor）',
+  (() => {
+    const m = /function _clampAskBand[\s\S]*?\n  \}/.exec(shopSrc68);
+    if (!m) return false;
+    return /Math\.ceil\s*\(\s*listPrice\s*\*\s*lo\s*\)/.test(m[0]) &&
+           /Math\.floor\s*\(\s*listPrice\s*\*\s*hi\s*\)/.test(m[0]);
+  })(),
+  'round 会把下界往下压、把上界往上推 —— 这正是 D68 的根因');
+ok('D68 角色带表达不出来时必须退回全局经济带',
+  (() => {
+    const m = /function _clampAskBand[\s\S]*?\n  \}/.exec(shopSrc68);
+    if (!m) return false;
+    return /if\s*\(\s*high\s*<\s*low\s*\)/.test(m[0]) &&
+           /VISITOR_ECON_BAND/.test(m[0]);
+  })(),
+  '整数金额表达不了窄区间 → 不退回全局带就会静默少一件货');
+ok('D68 标签折扣路径不许自己抄上下界',
+  (() => {
+    const m = /function _applyVisitorTagDiscounts[\s\S]*?\n  \}/.exec(shopSrc68);
+    if (!m) return false;
+    return /_clampAskBand\s*\(\s*o\.listPrice\s*,\s*roleBand\s*\)/.test(m[0]) &&
+           !/var\s+lo\s*=\s*0\.86/.test(m[0]);
+  })(),
+  '标签路径抄一份全局带 = 把角色带冲破');
+ok('D68 兜底换货路径也必须走共享夹紧',
+  (() => {
+    const m = /function _generateVisitorOffers[\s\S]*?\n  \}/.exec(shopSrc68);
+    if (!m) return false;
+    const i = m[0].indexOf('newAsk');
+    if (i < 0) return false;
+    return /_clampAskBand/.test(m[0].slice(Math.max(0, i - 300), i + 400));
+  })(),
+  '两条路径两套规则 = 迟早分家');
+ok('D68 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/visitor-offer-price-band-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D68 单测不许再偶发飘红（连跑 30 遍全绿）',
+  (() => {
+    let fails = 0;
+    for (let i = 0; i < 30; i++) {
+      const r = spawnSync(process.execPath, [resolve(root, 'tests/wasteland-shop.cjs')],
+        {cwd: root, encoding: 'utf8'});
+      if (r.status !== 0) fails++;
+    }
+    return fails === 0;
+  })(),
+  '这条缺陷以前约 40 跑 1 红 —— 修完必须连跑都不飘');
+ok('D68 契约测试文件存在',
+  existsSync(resolve(root, 'tests/visitor-offer-price-band-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D68 变异测试文件存在',
+  existsSync(resolve(root, 'tests/visitor-offer-price-band-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D68 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:visitor:band'] && pkg.scripts['test:visitor:band:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D68 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /visitor-offer-price-band-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

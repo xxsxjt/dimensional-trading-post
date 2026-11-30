@@ -255,17 +255,32 @@ function fixedSession(value) {
   return createSession(undefined, function () { return value; });
 }
 
-/* 造一局真实的拍卖，竞拍者由测试指定 —— 走的是 _npcAuctionBid 真链路。 */
+/* 造一局真实的拍卖，竞拍者由测试指定 —— 走的是 _npcAuctionBid 真链路。
+ *
+ * 缺陷 D67：档位必须跟 crate 对得上。
+ *
+ * 以前这里写死了 tier:'high'，而调用方传进来的 crate 可能是 mid 档的 ——
+ * 也就是**档位和箱子对不上**。
+ * D67 之前迁移只在「没有 crate」时补，所以这份矛盾被原样留着；
+ * D67 之后迁移每次按 tier 重建 crate，矛盾立刻被抹平 ——
+ * 于是「mid 档的干净箱」被换成了 high 档的违禁箱，
+ * 执法人员当然不举牌。
+ *
+ * 现在档位从 crate 上取：二者必须一致，
+ * 这正是 D67 之后世界里的真实约束。 */
 function liveAuction(competitors, crate) {
   const s = fixedSession(0.5);
+  const tier = crate.tier;
+  const base = tier === 'low' ? 80 : tier === 'mid' ? 200 : 500;
   return rewrite(s, function (st) {
     st.week = 2;
     st.gold = 100000;
     st.auction = {
-      containerName: '裂隙漂流物 #999', tier: 'high',
+      containerName: '裂隙漂流物 #999', tier: tier,
       clues: [{id:'c0', label:'拆过封条的无票据', categories:['illegal'], revealed:true}],
       crate: crate,
-      basePrice: 500, currentBid: 500, currentLeader: null, minIncrement: 25,
+      basePrice: base, currentBid: base, currentLeader: null,
+      minIncrement: tier === 'low' ? 10 : 25,
       competitors: competitors, round: 0, maxRounds: 8, done: false, playerWon: false
     };
   });
@@ -282,9 +297,16 @@ test('D65 拍卖状态里有 crate（箱子内容描述）', function () {
   assert.ok(/_auctionCrate\s*\(/.test(shopSrc), 'shop.js must build the crate via _auctionCrate()');
   assert.ok(/crate\s*:\s*_auctionCrate\s*\(\s*tier\s*\)/.test(shopSrc),
     'the auction state must carry crate: _auctionCrate(tier)');
-  /* 旧存档也要补：迁移里得给存量拍卖局补上 crate */
-  assert.ok(/if\s*\(\s*!\s*auc\.crate\s*\)\s*auc\.crate\s*=\s*_auctionCrate\s*\(\s*auc\.tier\s*\)/.test(shopSrc),
-    'the save migration must backfill crate for existing auctions');
+  /* 旧存档也要补：迁移里得给存量拍卖局补上 crate。
+   *
+   * 缺陷 D67：这里原来要求的是「if (!auc.crate) 才补」——
+   * 而那正是 D67 的根因：老判据算出来的 crate 会被原样留下，
+   * 于是判据改过（D66）之后存量档不会跟着改。
+   * 现在迁移**无条件重建** crate（它是 tier 的纯函数，重建零代价）。 */
+  assert.ok(/auc\.crate\s*=\s*_auctionCrate\s*\(\s*auc\.tier\s*\)/.test(shopSrc),
+    'the save migration must rebuild the crate for existing auctions');
+  assert.ok(!/if\s*\(\s*!\s*auc\.crate\s*\)\s*auc\.crate\s*=/.test(shopSrc),
+    '「没有才补」= D67 复发：老判据的 crate 会被一直留着');
 });
 
 /* ══════════════════════════════════════════════════════════
@@ -532,8 +554,11 @@ test('D66 真实拍卖局里执法人员不拍 low 档（标签违禁的箱子�
   const auc = s.state().auction;
   assert.equal(auc.currentLeader, null,
     'the law-enforcement bidder must not take the lead on the low tier crate');
-  assert.equal(auc.currentBid, 500,
-    'the law-enforcement bidder must not raise the price on the low tier crate');
+  /* low 档起拍价是 ¤80（不是 high 的 ¤500）——
+   * 缺陷 D67 之前这里写死了 500，测试自己跟档位对不上，
+   * 却因为「执法人员不举牌」而照样绿。 */
+  assert.equal(auc.currentBid, 80,
+    'the law-enforcement bidder must not raise the price on the low tier crate (got ' + auc.currentBid + ')');
 });
 
 test('D65 crate 判据退化时执法人员仍会拒拍（只看 categories 也算知情）', function () {

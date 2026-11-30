@@ -219,6 +219,75 @@
     });
   }
 
+  /* 缺陷 D68：报价必须夹在**角色自己的区间**里。
+   *
+   * 访客的定价区间写在角色配置表的 sellFactor 里：
+   *   拾荒者 0.86~0.96（急着脱手）· 采药人 0.88~1.00 · 游医 0.95~1.05
+   *   工地采购 0.94~1.04 · 行商 0.98~1.08 · 丹师 1.00~1.12（惜售）
+   *
+   * 比例本身是**玩家读人的线索**：
+   * 拾荒者的报价永远低于市价，玩家一眼就知道「他急着脱手」。
+   * 比例一旦飘出区间，这条读法就失效了。
+   *
+   * ── 为什么必须先夹再取整 ──────────────────────────────────
+   *
+   * 取整是相对**绝对金额**的，不是相对比例的：
+   *   listPrice=4、factor[0]=0.86 → 4*0.86 = 3.44 → round = 3 → 比例 0.75
+   *   listPrice=5、factor[1]=1.12 → 5*1.12 = 5.6  → round = 6 → 比例 1.20
+   *
+   * **市价越小的货，比例偏得越狠。**
+   *
+   * 兜底路径（挑不到买得起的货时换货）早就用 Math.ceil 修过这个问题，
+   * 注释里还写明了「round 可能把 ask 压到市价 80% 以下」——
+   * 但主路径一直没跟上。所以这条缺陷一直偶发飘红：
+   * tests/wasteland-shop.cjs 的「收货价锚定市场均价」约 40 跑 1 红
+   * （实测比例最低 0.75、最高 1.20）。
+   *
+   * ── 一个必须承认的事实：整数金额表达不了窄区间 ──────────────
+   *
+   * 角色区间比全局经济带 [0.86, 1.12] 窄得多，
+   * 而报价是**整数金额**（¤4 就 ¤4，没有 ¤3.44）。
+   * 所以小市价的货上，角色区间在整数上**可能是空集**：
+   *   listPrice=3、拾荒者 [0.86, 0.96] → 下界 ceil(2.58)=3、上界 floor(2.88)=2 → 空集
+   *
+   * 这时候只有两条路：
+   *   a. 让报价变成小数（打破「钱是整数」这条游戏前提）
+   *   b. 放宽到全局经济带（仍然不是白捡、也不是哄抬物价）
+   *
+   * 选 b。所以这里有**两层**约束：
+   *   · 硬约束：全局经济带 [0.86, 1.12] —— 永远成立
+   *   · 软约束：角色带 —— 在整数金额能表达时才成立
+   *
+   * _clampAskBand 就是这两层的唯一实现，主路径和标签折扣路径共用它，
+   * 免得两处各写一套又抄歪。 */
+  var VISITOR_ECON_BAND = [0.86, 1.12];
+
+  /* 把一个报价夹进「角色带 ∩ 全局经济带」。
+   *
+   * 做法：先按角色带算出整数上下界；
+   * 如果角色带在整数上是空集（或者夹出来仍不在全局带内），
+   * 就退回全局带 —— 那才是硬约束。
+   * 返回 null 表示这个市价上连全局带都表达不出来
+   * （只可能发生在 listPrice 极小时），调用方应当跳过这一件。 */
+  function _clampAskBand(listPrice, band) {
+    if (!(listPrice > 0)) return null;
+    var lo = band && band[0] > 0 ? band[0] : VISITOR_ECON_BAND[0];
+    var hi = band && band[1] > lo ? band[1] : VISITOR_ECON_BAND[1];
+    /* 角色带也不能突破全局经济带。 */
+    if (lo < VISITOR_ECON_BAND[0]) lo = VISITOR_ECON_BAND[0];
+    if (hi > VISITOR_ECON_BAND[1]) hi = VISITOR_ECON_BAND[1];
+
+    var low = Math.ceil(listPrice * lo);
+    var high = Math.floor(listPrice * hi);
+    /* 角色带在整数金额上表达不出来 → 退回全局带。 */
+    if (high < low) {
+      low = Math.ceil(listPrice * VISITOR_ECON_BAND[0]);
+      high = Math.floor(listPrice * VISITOR_ECON_BAND[1]);
+    }
+    if (high < low) return null;
+    return {lo: low, hi: high};
+  }
+
   function _generateVisitorOffers(conf, market, npcName) {
     var cats = conf.bringCategories || [];
     var range = conf.bringCount || [0, 0];
@@ -267,7 +336,15 @@
       if (!(listPrice > 0)) continue;
 
       var span = factor[1] - factor[0];
-      var ask = Math.max(1, Math.round(listPrice * (factor[0] + Math.random() * span)));
+      /* 缺陷 D68：先按角色带夹，再取整。
+       * 详细说明见 _clampAskBand 上面那段注释。 */
+      var band = _clampAskBand(listPrice, factor);
+      if (!band) continue;
+      var rawFactor = factor[0] + Math.random() * span;
+      var ask = Math.round(listPrice * rawFactor);
+      if (ask < band.lo) ask = band.lo;
+      if (ask > band.hi) ask = band.hi;
+      if (ask < 1) ask = 1;
       offers.push({
         id:        'off_' + skuId + '_' + Math.floor(Math.random() * 99999),
         skuId:     skuId,
@@ -339,10 +416,13 @@
           }
         }
         if (pick) {
-          // 用 ceil 而不是 round：round 可能把 ask 压到市价 80% 以下
-          // （listPrice=5、factor=0.86 时 round 得 4，比例正好 0.8，
-          //  再小一点就跌破下限变成白捡）。向上取整保证比例 >= factor[0] >= 0.86。
-          var newAsk = Math.max(1, Math.ceil(pick.listPrice * factor[0]));
+          /* 缺陷 D68：走共享夹紧实现，和主路径同一套规则。
+           * 以前这里单独用 Math.ceil(pick.listPrice * factor[0])，
+           * 理由是「round 可能把 ask 压到市价 80% 以下」——
+           * 但那条规则只覆盖了**下界**，上界没人管，
+           * 而且两处各写一套就等于迟早分家。 */
+          var pickBand = _clampAskBand(pick.listPrice, factor);
+          var newAsk = pickBand ? pickBand.lo : Math.max(1, Math.ceil(pick.listPrice * factor[0]));
           if (newAsk > budget) newAsk = budget;
           // 替换掉最贵的那一件，其余报价保持不变
           var dearestIdx = 0;
@@ -396,8 +476,19 @@
    * tests/economy-contract.cjs 守着这条：
    *   0.86 <= unitCost / listPrice <= 1.12
    * 低于 0.86 就成了白捡，高于 1.12 就是哄抬物价。
-   * 所以打完折再夹回 [0.86 × listPrice, 1.12 × listPrice]。 */
-  function _applyVisitorTagDiscounts(offers, tags) {
+   * 所以打完折再夹回 [0.86 × listPrice, 1.12 × listPrice]。
+   *
+   * 缺陷 D68：这里以前自己抄了一份上下界（lo/hi 写死 0.86/1.12），
+   * 而**角色带**（sellFactor）是更窄的区间。
+   * 打折之后夹回全局带，比例就可能又飘出角色带 ——
+   * 比如拾荒者（[0.86,0.96]）拿到「批发卖家」标签（visitor:-0.04），
+   * 报价会掉到 0.82 → 夹回全局带还是 0.82 → 角色带已经破了。
+   *
+   * 现在夹紧走的是共享的 _clampAskBand，
+   * 而且**角色带优先**、全局带兜底 ——
+   * 标签是「这个人今天更急着出手」，
+   * 不该让他变成一个不按自己规矩报价的人。 */
+  function _applyVisitorTagDiscounts(offers, tags, roleBand) {
     if (!offers || !offers.length || !tags || !tags.length) return offers;
     if (!NPC.TAG_EFFECTS) return offers;
 
@@ -408,15 +499,15 @@
     }
     if (factor === 1.0) return offers;
 
-    var lo = 0.86, hi = 1.12;
     offers.forEach(function (o) {
       if (!o || !(o.listPrice > 0)) return;
-      var ask = Math.max(1, Math.round(o.unitCost * factor));
-      /* 夹在 [0.86, 1.12] × 市价之间。 */
-      var min = Math.ceil(o.listPrice * lo);
-      var max = Math.floor(o.listPrice * hi);
-      if (ask < min) ask = min;
-      if (ask > max) ask = max;
+      /* 缺陷 D68：夹紧走共享实现，角色带优先。 */
+      var band = _clampAskBand(o.listPrice, roleBand);
+      if (!band) return;
+      var ask = Math.round(o.unitCost * factor);
+      if (ask < band.lo) ask = band.lo;
+      if (ask > band.hi) ask = band.hi;
+      if (ask < 1) ask = 1;
       o.unitCost = ask;
     });
     return offers;
@@ -1990,20 +2081,59 @@
    * 迁移原则：**按当前档位重新生成**。
    * 不去修补旧线索的措辞（改不出「覆盖了哪些品类」这个结构化信息），
    * 直接用 _buildAuctionClues 重建一局 —— 线索本来就是每周刷新的，
-   * 重建的代价是零，收益是存量档立刻不再说谎。 */
+   * 重建的代价是零，收益是存量档立刻不再说谎。
+   *
+   * ── 缺陷 D67：判据改过之后，旧存档的 crate 也得重建 ──────────
+   *
+   * D66 把 crate.contraband 的判据从「只看 illegal 品类」换成了
+   * Core.isContraband，还给箱子加了 contrabandSkus / contrabandNames。
+   *
+   * 而迁移原来只在 `!auc.crate` 时补 crate ——
+   * D65 时代的存档**已经有 crate 了**，而且是按老判据算的。
+   * 于是旧存档上的 D66 修复**完全没生效**：
+   *   · low 档的 crate.contraband 仍然是 false（老判据说它干净）
+   *   · crate 没有 contrabandSkus / contrabandNames（点名那一半也没有）
+   *   · 线索也没重建 → 箱底清单上没有违禁线索卡
+   *
+   * 也就是说：**新开的一局是对的，玩家存了档再打开的那一局还是错的。**
+   *
+   * crate 本来就是 tier 的**纯函数**（_auctionCrate(tier)），
+   * 里面没有随机成分 —— 所以直接每次重建，代价是零，
+   * 而且永远不会跟当前判据脱节。 */
   function _migrateAuctionClues() {
     var auc = state.auction;
     if (!auc || typeof auc !== 'object') return;
     if (!auc.tier || !AUCTION_POOL[auc.tier]) return;
     /* 缺陷 D65：旧存档的拍卖局没有 crate 字段 ——
      * 补上，否则那一局的竞拍者仍然对箱内内容一无所知
-     * （新开的一局从 _createAuctionState 起就有了）。 */
-    if (!auc.crate) auc.crate = _auctionCrate(auc.tier);
+     * （新开的一局从 _createAuctionState 起就有了）。
+     *
+     * 缺陷 D67：crate 是 tier 的**纯函数**，所以**每次都重建** ——
+     * 判据改过（D66）之后，老判据算出来的 crate 是错的，
+     * 留着它等于让存量档继续犯 D66。
+     * 重建没有代价：crate 里没有随机成分。 */
+    auc.crate = _auctionCrate(auc.tier);
     var clues = Array.isArray(auc.clues) ? auc.clues : [];
     /* 新格式的线索带 categories 字段。已经有它的就不用动。 */
     var needRebuild = clues.length === 0;
     for (var i = 0; !needRebuild && i < clues.length; i++) {
       if (!clues[i] || !Array.isArray(clues[i].categories)) needRebuild = true;
+    }
+    /* 缺陷 D67：这一档有违禁品，清单上却一条违禁线索都没有 → 重建。
+     * D65 时代的清单全是品类线索（有 categories），
+     * 光看「有没有 categories」判断不出它缺了违禁卡。 */
+    if (!needRebuild) {
+      var contraSkus = _auctionTierContrabandSkus(auc.tier);
+      if (contraSkus.length) {
+        var hasContraClue = false;
+        for (var j = 0; j < clues.length; j++) {
+          if (clues[j] && Array.isArray(clues[j].contrabandSkus) && clues[j].contrabandSkus.length) {
+            hasContraClue = true;
+            break;
+          }
+        }
+        if (!hasContraClue) needRebuild = true;
+      }
     }
     if (!needRebuild) return;
     auc.clues = _buildAuctionClues(auc.tier);
@@ -3276,7 +3406,7 @@
        *
        * 【PRNG 契约】_applyVisitorTagDiscounts 不抽随机数，
        * 只是把已经抽好的价格改一改（并夹住下限）。 */
-      _applyVisitorTagDiscounts(carried, dailyTags.tags);
+      _applyVisitorTagDiscounts(carried, dailyTags.tags, conf.sellFactor);
       list.push({
         id:         'npc_' + Date.now() + '_' + i + '_' + Math.floor(Math.random() * 9999),
         name:       npcName,
