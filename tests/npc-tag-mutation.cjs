@@ -157,11 +157,15 @@ const MUTATIONS = [
     to: `      tags: [],`
   },
   {
-    /* D58：派遣的体力折扣被无视。 */
+    /* D58：派遣的体力折扣被无视。
+     *
+     * 缺陷 D75 之后，这个系数不再写在 sendDispatch 的函数体里，
+     * 而是收进了 _dispatchStaminaCost —— 所以锚点跟着换了地方。
+     * 锚点还是短、还是唯一。 */
     name: 'M13 派遣的体力折扣被无视',
     file: SHOP,
-    from: `    var staminaFactor = (NPC.dispatchStaminaFactor && NPC.dispatchStaminaFactor(candidate)) || 1.0;`,
-    to: `    var staminaFactor = 1.0;`
+    from: `    var factor = (NPC && NPC.dispatchStaminaFactor && NPC.dispatchStaminaFactor(npc)) || 1.0;`,
+    to: `    var factor = 1.0;`
   },
   {
     /* D58：空手率修正被无视。 */

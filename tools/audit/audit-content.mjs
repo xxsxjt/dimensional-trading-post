@@ -210,6 +210,48 @@ for (const key of Object.keys(TIERS)) {
 }
 for (const key of Object.keys(LOOT)) if (!TIERS[key]) add('warn', 'dispatch', '战利品表 ' + key + ' 没有对应派遣档');
 
+/* ── 7b. 缺陷 D75：派遣的体力代价必须看得见，也必须真的兑现 ────────
+ *
+ * 这条维度的形状是「闸门与扣费不同数」：
+ * 前置检查按**基准**体力卡，实际扣费按**折扣后**体力扣。
+ * 于是存在一个区间 [实际, 基准)，落在里面的玩家被白拦 ——
+ * 「高体力」这个标签在体力门槛附近 100% 是废的。
+ *
+ * 同时面板一个体力字都不写，玩家点了才知道差几点。 */
+const costFn75 = shopCode.match(/function _dispatchStaminaCost[\s\S]*?\n  \}/);
+if (!costFn75) add('error', 'dispatch', '没有 _dispatchStaminaCost —— 派遣体力口径散在闸门和扣费两处，必然脱节');
+else {
+  if (!/base\s*:/.test(costFn75[0]) || !/actual\s*:/.test(costFn75[0]))
+    add('error', 'dispatch', '_dispatchStaminaCost 没有同时给出基准值与实际值 —— 面板和文案没法区分两者');
+  if (!/factor\s*<=\s*0/.test(costFn75[0]) || !/factor\s*>\s*1/.test(costFn75[0]))
+    add('error', 'dispatch', '_dispatchStaminaCost 没有把系数夹在 (0, 1] —— 一个 factor>1 的商户能把派遣变成回体力');
+  if (!/Math\.max\(\s*1\s*,/.test(costFn75[0]))
+    add('error', 'dispatch', '_dispatchStaminaCost 没有保底 1 点 —— 折扣再狠也会变成免费派遣');
+}
+/* 闸门与扣费必须是同一个数 */
+const sd75 = shopCode.match(/function sendDispatch[\s\S]*?\n  function /);
+if (sd75) {
+  if (!/_stamina\(\)\s*<\s*staminaCost\.actual/.test(sd75[0]))
+    add('error', 'dispatch', '派遣前置检查没有用折扣后的实际体力 —— [实际, 基准) 区间的玩家被白拦');
+  const deduct = /_stamina\(\)\s*-=\s*staminaCost\.actual/.test(sd75[0]) ||
+                 /_spendStamina\(\s*staminaCost\.actual\s*\)/.test(sd75[0]);
+  if (!deduct)
+    add('error', 'dispatch', '派遣实际扣费没有用折扣后的实际体力 —— 闸门和扣费不同数');
+  if (!/消耗体力/.test(sd75[0]))
+    add('warn', 'dispatch', '派遣事件没有报出体力消耗 —— 事后对不了账');
+} else {
+  add('error', 'dispatch', '找不到 sendDispatch');
+}
+/* 面板必须写得出体力代价 */
+if (!/staminaByNpc/.test(shopCode))
+  add('error', 'dispatch', '派遣面板没有按商旅分别给出体力代价 —— 「高体力」是商旅的属性，档位级数字不够');
+if (!/staminaMax/.test(shopCode))
+  add('error', 'dispatch', '派遣面板没有给出体力上限 —— 玩家无法自己判断够不够');
+if (!/当前体力/.test(uiCode))
+  add('error', 'dispatch', '派遣面板不显示当前体力 —— 玩家买之前不知道要付什么');
+if (!/trip\.staminaCost/.test(uiCode))
+  add('warn', 'dispatch', '在途派遣不显示已耗体力 —— 派遣回来时看不懂扣了多少');
+
 /* ── 8. NPC 标签系统是否接入主循环 ───────────────────────── */
 const tagReads = (shopCode.match(/\.tags\b/g) || []).length;
 console.log('[npc] shop.js 中 .tags 读取 ' + tagReads + ' 次');

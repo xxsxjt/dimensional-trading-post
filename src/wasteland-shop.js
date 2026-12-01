@@ -1867,6 +1867,45 @@
     state.playerSkill.health = Math.min(STAMINA_MAX, cur + STAMINA_RECOVER);
   }
 
+  /* 缺陷 D75：派遣的体力代价 —— 口径只有这一处。
+   *
+   * 以前这个公式写在 sendDispatch 的函数体里（局部变量 staminaCost），
+   * 于是它有三个毛病：
+   *
+   *   1. **前置检查用的是基准值，实际扣的是折扣后的值**。
+   *      「高体力」标签系数 0.7，深禁区基准 29 → 实际只扣 20。
+   *      但检查是 `_stamina() < 29`，所以体力 20~28 的人**被基准值挡住** ——
+   *      折扣最大的那个人，恰恰是最容易派不出去的那个。
+   *      实测（tools/probe/dispatch-stamina-precheck-probe.cjs）：
+   *        档位      基准  应扣   无标签下限  高体力下限
+   *        近郊      17    12      17          17     ← 折扣 0
+   *        中距离    21    15      21          21     ← 折扣 0
+   *        深入禁区  29    20      29          29     ← 折扣 0
+   *
+   *   2. **报错文案在说谎**：它报的是基准值 29，
+   *      而他真派成了只会被扣 20。文案和账对不上。
+   *
+   *   3. **面板上根本没有体力这一项**：
+   *      派遣按钮旁边只写「¤补给费 · N天」，
+   *      玩家点下去可能被弹回来一句「需要 29 点体力，当前只剩 25 点」——
+   *      而他从来没被告知过这要 29 点体力。
+   *
+   * 修法（这一轮）：
+   *   · 公式收进 `_dispatchStaminaCost(tier, npc)` 一处；
+   *   · 前置检查与实际扣费用**同一个数**（含标签折扣）；
+   *   · 报错文案报**同一个数**；
+   *   · 面板把体力代价写出来（基础价 + 该委托人折扣后的实付价）。
+   *
+   * 【PRNG 契约】这里是纯算术，一个随机数都不抽。 */
+  function _dispatchStaminaCost(tier, npc) {
+    var base = STAMINA_DISPATCH_COST + ((tier && tier.days) || 0) * STAMINA_DISPATCH_DAY_COST;
+    var factor = (NPC && NPC.dispatchStaminaFactor && NPC.dispatchStaminaFactor(npc)) || 1.0;
+    if (!isFinite(factor) || factor <= 0 || factor > 1) factor = 1.0;
+    /* 至少扣 1 点 —— 折扣再狠也不能变成免费 */
+    var actual = Math.max(1, Math.round(base * factor));
+    return {base: base, factor: factor, actual: actual, discounted: actual < base};
+  }
+
   // ── 鉴定（缺陷 D41 / D42 / D43）────────────────────────────
   //
   // 以前真伪是「白送」的：界面直接把 item.genuine 画成 ⚠，
@@ -2300,27 +2339,20 @@
     }
 
     // 体力不够就派不出去：体力是有限的经营资源
-    var staminaCost = STAMINA_DISPATCH_COST + (tier.days || 0) * STAMINA_DISPATCH_DAY_COST;
-    /* 缺陷 D58：「高体力」的人出门更省劲。
+    /* 缺陷 D75：这里**不再**自己做前置检查。
      *
-     * 以前派遣的体力成本是**纯按档位**算的 ——
-     * 派「高体力」的陈铁柱去和派「不可靠」的野猫去，体力花得一样多。
-     * 于是那 4~7 个标签在派遣这条线上也是纯装饰。
+     * 以前这一段用**基准**成本检查（staminaCost = 15 + 2×天数），
+     * 而真正扣费的时候才乘标签系数（见下面 _dispatchStaminaCost）。
+     * 于是「高体力」的人被**基准值**挡住：
+     *   深禁区基准 29，高体力实际只扣 20 ——
+     *   体力 20~28 的人明明扣得起，却被拦下来说「需要 29 点体力」。
      *
-     * 现在体力成本乘一个标签系数（NPC.dispatchStaminaFactor）。
-     * 系数 ≤ 1.0（只会更省，不会更贵）——
-     * 派遣是玩家主动花钱买收益的事，不该因为标签多花体力。
+     * 折扣最大的那个人，恰恰是最容易派不出去的那个。
+     * 而且报错文案报的是基准值，跟他真派成时会被扣的数对不上。
      *
-     * 【注意】这里先用**基准**成本做前置检查（那时还不知道派谁），
-     * 真正的折扣在选出委托人之后再算一次（见下面）。
-     * 折扣只会让成本变低，所以基准检查是**保守**的 ——
-     * 不会出现「因为高体力所以派不出去」。 */
-    if (_stamina() < staminaCost) {
-      state.todayEvents.push(_makeEvent('dispatch_fail', '体力不足',
-        '派人前往' + tier.label + '需要 ' + staminaCost + ' 点体力，当前只剩 ' + Math.floor(_stamina()) + ' 点。'));
-      render();
-      return;
-    }
+     * 现在：检查挪到**选出委托人之后**，跟实际扣费同一个数
+     *（_dispatchStaminaCost 单一真值源）。
+     */
 
     // 先校验再扣钱：任何一项不满足都直接返回，不碰 state.gold
     if (_inFlightCount() >= _dispatchCap()) {
@@ -2374,6 +2406,26 @@
       return;
     }
 
+    /* 缺陷 D75：体力检查挪到这里 —— 因为它必须知道**派谁**才能算准。
+     *
+     * 以前这一步在函数开头，用的是基准成本，
+     * 于是「高体力」的折扣被基准值挡住了（详见 _dispatchStaminaCost）。
+     * 现在检查与扣费用同一个数，报错文案也报同一个数。
+     *
+     * 放在「派谁去」之后、「锁世界」之前 ——
+     * 失败依然不锁死当天（锁要等到事真成了再上）。 */
+    var staminaCost = _dispatchStaminaCost(tier, candidate);
+    if (_stamina() < staminaCost.actual) {
+      state.todayEvents.push(_makeEvent('dispatch_fail', '体力不足',
+        '派人前往' + tier.label + '需要 ' + staminaCost.actual + ' 点体力，当前只剩 ' +
+        Math.floor(_stamina()) + ' 点。' +
+        (staminaCost.discounted
+          ? '（' + candidate.name + '有「高体力」，已按 ' + staminaCost.actual + ' 点计。）'
+          : '')));
+      render();
+      return;
+    }
+
     // 所有前置条件都过了，这时候才锁世界。
     // 以前 _lockWorld() 写在函数第一行 —— 体力不足、资金不足、
     // 派遣位已满、没商旅可派，这四种失败都会把当天锁死：
@@ -2399,15 +2451,18 @@
      *
      * 【PRNG 契约】这些系数全部是**确定性**的，
      * 一个 Math.random() 都不多抽。 */
-    var staminaFactor = (NPC.dispatchStaminaFactor && NPC.dispatchStaminaFactor(candidate)) || 1.0;
-    if (!isFinite(staminaFactor) || staminaFactor <= 0 || staminaFactor > 1) staminaFactor = 1.0;
-    var actualStamina = Math.max(1, Math.round(staminaCost * staminaFactor));
-    _spendStamina(actualStamina);
+    _spendStamina(staminaCost.actual);
 
     var trip = Core.createDispatch(candidate.id, candidate.name, destination, tier.days,
                                    candidate.tags || []);
     trip.fee = tier.fee;
-    trip.staminaCost = actualStamina;
+    trip.staminaCost = staminaCost.actual;
+    /* 缺陷 D75：基准与折扣也存下来 ——
+     * 「这次省了多少体力」是玩家有权知道的，
+     * 而旧存档里只有实际值、没有基准值，
+     * 存档里存了没人看的东西 —— 这正是缺陷本身。 */
+    trip.staminaBase = staminaCost.base;
+    trip.staminaFactor = staminaCost.factor;
     /* 战利品偏好：品类偏置 + 品质修正。
      * 存成结构化的一小份，随队走一路到 core 的战利品生成那一步。 */
     var bias = (NPC.dispatchLootBias && NPC.dispatchLootBias(candidate)) || {categories: []};
@@ -2417,7 +2472,10 @@
     state.dispatches.push(trip);
 
     state.todayEvents.push(_makeEvent('dispatch', '派遣 ' + candidate.name + ' 前往' + tier.label,
-      '支出补给费 ¤' + tier.fee + '，预计 ' + tier.days + ' 天后归来。'));
+      '支出补给费 ¤' + tier.fee + '，消耗体力 ' + staminaCost.actual + ' 点' +
+      (staminaCost.discounted ? '（基准 ' + staminaCost.base + ' 点，省了 ' +
+        (staminaCost.base - staminaCost.actual) + ' 点）' : '') +
+      '，预计 ' + tier.days + ' 天后归来。'));
     Core.saveGame(state);
     render();
   }
@@ -6924,16 +6982,59 @@
         var t = DISPATCH_TIERS[k];
         if (!t.world || t.world === _currentWorld()) usableTiers[k] = t;
       });
+      /* 缺陷 D75：每个档位的体力代价必须下发给界面。
+       *
+       * 以前面板上写的是「¤补给费 · N天」，
+       * 体力这一项**一个字都没有** ——
+       * 玩家点下去可能被弹回来一句「需要 29 点体力，当前只剩 25 点」，
+       * 而他从来没被告知过这要 29 点体力。
+       *
+       * 现在每个档位带上：
+       *   staminaBase —— 基准体力（15 + 2×天数）
+       *   stamina     —— **当前选中的委托人**实付的体力（含标签折扣）
+       *
+       * 口径与 _dispatchStaminaCost 同一个函数 —— 界面不许自己另算一套。 */
+      var dispatchVisitors = (state.todayNPCs || []).filter(function (npc) {
+        return npc && !npc.intel && !npc.dispatched && !npc.activated;
+      });
+      /* 面板默认选第一位 —— 这里先按同一条规则算出「选中谁」的体力代价，
+       * 免得界面拿不到委托人而退回基准值。 */
+      var defaultVisitor = dispatchVisitors.length ? dispatchVisitors[0] : null;
+      var tiersWithStamina = {};
+      Object.keys(usableTiers).forEach(function (k) {
+        var t = usableTiers[k];
+        var c = _dispatchStaminaCost(t, defaultVisitor);
+        /* 缺陷 D75：每个委托人各自的体力代价也下发。
+         *
+         * 面板上可以换人 —— 换一个人，体力代价可能就变了
+         *（「高体力」的人更省）。所以不能只给一个数，
+         * 得给出「每个人 × 每个档位」的实付值。
+         *
+         * 口径仍然只有 _dispatchStaminaCost 一处，
+         * 界面只做查表，不自己算。 */
+        var byNpc = {};
+        dispatchVisitors.forEach(function (npc) {
+          byNpc[npc.id] = _dispatchStaminaCost(t, npc).actual;
+        });
+        tiersWithStamina[k] = {
+          key: t.key, label: t.label, fee: t.fee, days: t.days,
+          emptyHanded: t.emptyHanded, world: t.world,
+          staminaBase: c.base,
+          stamina: c.actual,
+          staminaByNpc: byNpc,
+          staminaDiscount: c.discounted
+        };
+      });
       UI.renderDispatchPanel(dispatchEl, {
         dispatches:    state.dispatches || [],
-        tiers:         usableTiers,
+        tiers:         tiersWithStamina,
         cap:           _dispatchCap(),
         inFlight:      _inFlightCount(),
         gold:          _spendableGold(),
         powerOnline:   _powerOnline(),
-        visitors:      (state.todayNPCs || []).filter(function (npc) {
-          return npc && !npc.intel && !npc.dispatched && !npc.activated;
-        })
+        stamina:       _stamina(),
+        staminaMax:    STAMINA_MAX,
+        visitors:      dispatchVisitors
       }, { onSend: sendDispatch });
     }
 

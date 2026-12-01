@@ -1832,6 +1832,22 @@
           esc((tiers[trip.destination] && tiers[trip.destination].label) || trip.destination || '?')));
         var days = trip.daysRemaining != null ? trip.daysRemaining : trip.daysLeft;
         info.appendChild(el('small', {}, days != null ? '还剩 ' + days + ' 天' : '行程未知'));
+        /* 缺陷 D75：这趟花了多少体力，必须看得见。
+         *
+         * `trip.staminaCost` 以前写进存档就没人读 ——
+         * 「这次派遣花了 17 点体力」记下来了，
+         * 玩家在面板上永远看不到。
+         * 现在在途队伍这一行把它显示出来。
+         *
+         * 旧存档里没有这个字段（undefined），所以要容错。 */
+        if (typeof trip.staminaCost === 'number' && isFinite(trip.staminaCost)) {
+          var stamLine = '已耗体力 ' + trip.staminaCost + ' 点';
+          if (typeof trip.staminaBase === 'number' && trip.staminaBase > trip.staminaCost) {
+            stamLine += '（基准 ' + trip.staminaBase + '，省 ' +
+              (trip.staminaBase - trip.staminaCost) + '）';
+          }
+          info.appendChild(el('small', {class:'wl-dispatch-row__stamina'}, stamLine));
+        }
         row.appendChild(info);
         row.appendChild(el('span', {class:'wl-dispatch-row__status'}, statusLabels[trip.status] || trip.status || '—'));
         container.appendChild(row);
@@ -1850,6 +1866,12 @@
     }
     var chosenId = visitors[0].id;
     var chips = el('div', {class:'wl-dispatch__chips'});
+    /* 缺陷 D75：换人以后，体力代价会变（不同委托人的标签不同）。
+     * 所以档次那一排必须**跟着重画** —— 否则屏幕上写着 A 的体力，
+     * 派出去的却是 B，账和界面又对不上了。
+     *
+     * renderTierRows 在下面用函数声明赋值，这里先占位。 */
+    var renderTierRows = null;
     visitors.forEach(function (visitor, index) {
       var chip = el('button', {type:'button','data-npc':visitor.id,
         class:'wl-chip' + (index === 0 ? ' wl-chip--on' : ''),
@@ -1865,6 +1887,8 @@
           node.classList.toggle('wl-chip--on', isThis);
           node.setAttribute('aria-pressed', isThis ? 'true' : 'false');
         }
+        /* 缺陷 D75：换人 → 重画档次那一排（体力代价变了） */
+        if (renderTierRows) renderTierRows();
       });
       chips.appendChild(chip);
     });
@@ -1889,26 +1913,80 @@
     /* 遍历顺序要稳定：按 label 排序会让按钮顺序随文案变化，
      * 用 key 的字母序则与定义顺序无关但可预期。 */
     var tierKeys = Object.keys(tiers).sort();
-    tierKeys.forEach(function (key) {
-      var tier = tiers[key];
-      if (!tier) return;
-      var affordable = (d.gold || 0) >= tier.fee;
-      var full = (d.inFlight || 0) >= (d.cap || 1);
-      var btn = el('button', {type:'button',class:'wl-btn wl-btn--sm wl-dispatch__dest',
-        'aria-label':'派遣前往' + tier.label + '，补给费 ¤' + tier.fee}, tier.label);
-      // 同 disabled 的坑：el() 走 setAttribute，用属性赋值才不会落成字符串 "null"
-      btn.disabled = !affordable || full;
-      on(btn, 'click', function () {
-        if (cb.onSend) cb.onSend(key, chosenId);
+    /* 缺陷 D75：档次这一排要能**重画** ——
+     * 换一个委托人，体力代价就可能变（不同人的标签不同）。
+     * 所以它是一个函数，不是直接画一次。
+     *
+     * 体力代价的来源是 tier.staminaByNpc[委托人id]（shop 下发的表），
+     * 界面只查表，不自己算 —— 免得两处口径分叉。 */
+    renderTierRows = function () {
+      while (destRow.firstChild) destRow.removeChild(destRow.firstChild);
+      tierKeys.forEach(function (key) {
+        var tier = tiers[key];
+        if (!tier) return;
+        var affordable = (d.gold || 0) >= tier.fee;
+        var full = (d.inFlight || 0) >= (d.cap || 1);
+        /* 缺陷 D75：体力也要算进「能不能派」。
+         *
+         * 以前面板只按钱和名额禁用按钮 ——
+         * 体力不够的派遣，界面看着完全正常，
+         * 点下去才被弹回来一句「体力不足」。
+         * 玩家会以为这按钮坏了。 */
+        var tierStamina = null;
+        if (tier.staminaByNpc && tier.staminaByNpc[chosenId] != null) {
+          tierStamina = tier.staminaByNpc[chosenId];
+        } else if (typeof tier.stamina === 'number') {
+          tierStamina = tier.stamina;
+        }
+        var haveStamina = (d.stamina == null || tierStamina == null)
+          ? true
+          : (d.stamina >= tierStamina);
+        var btn = el('button', {type:'button',class:'wl-btn wl-btn--sm wl-dispatch__dest',
+          'aria-label':'派遣前往' + tier.label + '，补给费 ¤' + tier.fee +
+            (tierStamina != null ? '，体力 ' + tierStamina + ' 点' : '')}, tier.label);
+        // 同 disabled 的坑：el() 走 setAttribute，用属性赋值才不会落成字符串 "null"
+        btn.disabled = !affordable || full || !haveStamina;
+        on(btn, 'click', function () {
+          if (cb.onSend) cb.onSend(key, chosenId);
+        });
+        /* 缺陷 D75：体力代价必须写在按钮旁边。
+         *
+         * 以前这一行只有「¤补给费 · N天」——
+         * 体力是**真实扣掉**的资源（playerSkill.health），
+         * 却不在这块面板上露出一个字。
+         * 玩家点下去被弹回来才知道有这东西，
+         * 而弹回来的那句话报的还是**基准值**，跟他真派成时扣的数对不上。
+         *
+         * 现在写清楚三件事：实付多少体力、当前还剩多少体力、
+         * 以及如果这个人有「高体力」，省了多少。 */
+        var metaParts = [];
+        metaParts.push('¤' + tier.fee);
+        metaParts.push(tier.days + '天');
+        if (tierStamina != null) {
+          var stamText = '体力 ' + tierStamina;
+          if (tier.staminaBase != null && tier.staminaBase > tierStamina) {
+            stamText += '（基准 ' + tier.staminaBase + '，省 ' +
+              (tier.staminaBase - tierStamina) + '）';
+          }
+          metaParts.push(stamText);
+        }
+        var meta = el('small', {class:'wl-dispatch__dest-meta'}, metaParts.join(' · '));
+        var wrap = el('div', {class:'wl-dispatch__dest-wrap'});
+        wrap.appendChild(btn);
+        wrap.appendChild(meta);
+        destRow.appendChild(wrap);
       });
-      var meta = el('small', {class:'wl-dispatch__dest-meta'},
-        '¤' + tier.fee + ' · ' + tier.days + '天');
-      var wrap = el('div', {class:'wl-dispatch__dest-wrap'});
-      wrap.appendChild(btn);
-      wrap.appendChild(meta);
-      destRow.appendChild(wrap);
-    });
+    };
+    renderTierRows();
     container.appendChild(destRow);
+    /* 缺陷 D75：当前体力必须看得见 ——
+     * 玩家要能自己算「派这一趟还够不够」。 */
+    if (d.stamina != null) {
+      container.appendChild(el('p', {class:'wl-dispatch__stamina'},
+        '当前体力 ' + Math.floor(d.stamina) +
+        (d.staminaMax != null ? ' / ' + d.staminaMax : '') +
+        ' 点（每天恢复，派遣与鉴定都会消耗）。'));
+    }
     /* 提示文案必须跟着**实际渲染出来的档位**走。
      * 以前这句话写死了「近郊…深入禁区…」，于是宗门界里
      * 玩家读到的是三个根本不存在的档位的说明。 */

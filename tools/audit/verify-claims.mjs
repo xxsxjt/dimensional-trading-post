@@ -285,6 +285,7 @@ const TEST_SUITES = [
   ['security-facility-loss-contract', 'tests/security-facility-loss-contract.cjs'],
   ['water-purifier-level-contract', 'tests/water-purifier-level-contract.cjs'],
   ['counter-tag-price-effect-contract', 'tests/counter-tag-price-effect-contract.cjs'],
+  ['dispatch-stamina-visibility-contract', 'tests/dispatch-stamina-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -4819,6 +4820,119 @@ ok('D74 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /counter-tag-price-effect-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── D75：派遣的体力代价必须看得见、也必须真的兑现 ──────────────
+ *
+ * D75 的本体是三处脱节：
+ *   1. 前置检查按「基准体力」卡，实际扣费按「折扣后体力」扣 ——
+ *      门槛区间 [实际, 基准) 的玩家被白拦，标签折扣在门槛上完全失效；
+ *   2. 报错文案报的是基准数，不是玩家真正会被扣的数；
+ *   3. 派遣面板一个体力字都不显示，trip.staminaCost 写了没人读。
+ *
+ * 这里逐条钉：口径单一真值源、闸门用实际数、面板写代价、在途写已耗。 */
+const shopSrc75 = src('src/wasteland-shop.js');
+const uiSrc75 = src('src/wasteland-ui.js');
+
+ok('D75 体力口径必须由单一函数给出',
+  /function _dispatchStaminaCost\s*\(/.test(shopSrc75),
+  '没有单一函数 = 公式会散在闸门和扣费两处，必然再次脱节');
+ok('D75 体力口径函数必须同时给出基准值与实际值',
+  (() => {
+    const fn = shopSrc75.match(/function _dispatchStaminaCost[\s\S]*?\n  \}/);
+    if (!fn) return false;
+    return /base\s*:/.test(fn[0]) && /actual\s*:/.test(fn[0]);
+  })(),
+  '只给一个数 = 面板和文案没法区分基准与实际');
+ok('D75 折扣系数必须被夹在 (0, 1]',
+  (() => {
+    const fn = shopSrc75.match(/function _dispatchStaminaCost[\s\S]*?\n  \}/);
+    if (!fn) return false;
+    return /factor\s*<=\s*0/.test(fn[0]) && /factor\s*>\s*1/.test(fn[0]);
+  })(),
+  '不夹 = 一个 factor>1 的商户能把派遣变成回血');
+ok('D75 折扣再狠也至少扣 1 点体力',
+  (() => {
+    const fn = shopSrc75.match(/function _dispatchStaminaCost[\s\S]*?\n  \}/);
+    return fn ? /Math\.max\(\s*1\s*,/.test(fn[0]) : false;
+  })(),
+  '可以变成 0 = 免费派遣');
+ok('D75 派遣前置检查必须用实际扣费数',
+  (() => {
+    const fn = shopSrc75.match(/function sendDispatch[\s\S]*?\n  function /);
+    if (!fn) return false;
+    return /_stamina\(\)\s*<\s*staminaCost\.actual/.test(fn[0]);
+  })(),
+  '闸门按基准卡 = 折扣在门槛上白给（[实际, 基准) 的玩家被误拦）');
+ok('D75 派遣实际扣费必须用同一个实际数',
+  (() => {
+    const fn = shopSrc75.match(/function sendDispatch[\s\S]*?\n  function /);
+    if (!fn) return false;
+    /* 扣体力有两条写法：直接减，或者走 _spendStamina 包装。
+     * 两条都认，但都必须是 staminaCost.actual —— 绝不能是基准数。 */
+    return /_stamina\(\)\s*-=\s*staminaCost\.actual/.test(fn[0]) ||
+           /_spendStamina\(\s*staminaCost\.actual\s*\)/.test(fn[0]);
+  })(),
+  '闸门和扣费不同数 = 白拦或者白扣');
+ok('D75 体力不足的报错必须报实际代价',
+  (() => {
+    const fn = shopSrc75.match(/function sendDispatch[\s\S]*?\n  function /);
+    if (!fn) return false;
+    return /需要\s*'\s*\+\s*staminaCost\.actual/.test(fn[0]);
+  })(),
+  '报基准数 = 玩家看到的数和被扣的数不是一回事');
+ok('D75 派遣面板必须显示体力代价与当前体力',
+  /staminaByNpc/.test(shopSrc75) && /staminaMax/.test(shopSrc75),
+  '面板没有体力 = 玩家买之前不知道要付什么');
+ok('D75 界面必须把当前体力写出来',
+  /当前体力/.test(uiSrc75),
+  '不写当前体力 = 玩家无法自己判断够不够');
+ok('D75 体力不够时目的地按钮必须禁掉',
+  (() => {
+    const m = uiSrc75.match(/staminaByNpc\[[^\]]*\][\s\S]{0,600}?disabled/);
+    return !!m;
+  })(),
+  '不禁用按钮 = 玩家只能靠点了报错才知道');
+ok('D75 在途派遣必须显示已耗体力',
+  /trip\.staminaCost/.test(uiSrc75),
+  '不显示已耗 = 派遣回来时看不懂扣了多少');
+ok('D75 派遣事件必须报出体力消耗',
+  (() => {
+    const fn = shopSrc75.match(/function sendDispatch[\s\S]*?\n  function /);
+    return fn ? /消耗体力/.test(fn[0]) : false;
+  })(),
+  '事件只报钱不报体力 = 事后无法对账');
+ok('D75 契约测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-stamina-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D75 变异测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-stamina-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D75 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/dispatch-stamina-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D75 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:dispatch:stamina'] &&
+              pkg.scripts['test:dispatch:stamina:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D75 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /dispatch-stamina-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
