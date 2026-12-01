@@ -644,6 +644,8 @@
     var qualityFloor = 0;
     var installment = false;
     var prefer = null;
+    /* 缺陷 D74：「只买套装」没凑齐整单时的折扣（1.0 = 没打折）。 */
+    var setDiscount = 1.0;
 
     for (var i = 0; i < tags.length; i++) {
       var eff = TAG_EFFECTS[tags[i]];
@@ -669,7 +671,15 @@
         /* 没凑齐整单：他按「零散收购」打折。
          * 折扣随缺口加深，但下限是 0.72 —— 不至于让整笔交易归零。 */
         var miss = 1.0 - ratio;
-        mult *= Math.max(0.72, 1 - 0.28 * miss);
+        var setMult = Math.max(0.72, 1 - 0.28 * miss);
+        mult *= setMult;
+        /* 缺陷 D74：这一段折扣也要**报出去**。
+         *
+         * 不报的话，界面上逐条列出的标签乘数加起来
+         * 跟实际出价对不上 —— 玩家按列出来的数算出来的价是错的。
+         * 「清单达成率」那一条已经在界面上显示了，
+         * 正好把这一条接上去。 */
+        setDiscount = setMult;
       }
     }
 
@@ -681,12 +691,49 @@
      * 所以这里只把门槛**报出去**，由柜台侧按件作用。 */
 
     if (!isFinite(mult) || mult <= 0) mult = 1.0;
+    /* 缺陷 D74：把**每个标签各自贡献了多少**报出去。
+     *
+     * 以前只返回一个总的 multiplier ——
+     * 玩家在柜台上看到的是「批发买家」「急于购买」这些词，
+     * 却看不到它们各自把自己的出价抬/压了多少。
+     * 于是「标签影响出价」这件事**只有一半是真的**：
+     * 标签确实改了价，但玩家**看不见**改了多少，
+     * 也就没法据此决策（该找谁卖、摆什么货）。
+     *
+     * 跟 D62（声誉系数）是同一族：D62 修了声誉那一半，
+     * 标签这一半被落下了。
+     *
+     * 这里按标签列出：
+     *   {tag:'批发买家', counter:-0.10}  → 乘数 ×0.90
+     * 数字来自 TAG_EFFECTS 自己，不另抄一份。 */
+    var breakdown = [];
+    for (var j = 0; j < tags.length; j++) {
+      var eff2 = TAG_EFFECTS[tags[j]];
+      if (!eff2 || typeof eff2.counter !== 'number') continue;
+      breakdown.push({tag: tags[j], counter: eff2.counter});
+    }
+    /* 缺陷 D74：没凑齐整单的零散收购折扣也报出去。
+     *
+     * 它不是某个标签的「固有属性」——
+     * 同一个标签，凑齐整单时不打折，没凑齐时打折。
+     * 所以它单独一条。
+     *
+     * 口径统一：**每一行的 counter 都是偏移量**，乘数 = 1 + counter。
+     * 这样界面上「把各条乘数连乘」就等于实际总乘数，
+     * 玩家按列出来的数算出来的价**不会错**。
+     * `isMultiplier` 只是给界面看的提示（这行的来源不是标签固有值）。 */
+    if (setDiscount < 1) {
+      breakdown.push({tag: '没凑齐整单（按零散价收）', counter: setDiscount - 1,
+        isMultiplier: true});
+    }
     return {
       multiplier: mult,
       requiresSet: requiresSet,
       qualityFloor: qualityFloor,
       installment: installment,
-      prefer: prefer
+      prefer: prefer,
+      /* 缺陷 D74：逐标签的贡献（新增）。 */
+      breakdown: breakdown
     };
   }
 

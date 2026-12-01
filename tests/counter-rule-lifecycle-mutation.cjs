@@ -27,24 +27,23 @@ function lf(s) { return s.replace(/\r?\n/g, '\n'); }
 
 const MUTATIONS = [
   {
-    /* D59：初始状态里四个字段又没了 —— 界面读到 undefined。 */
+    /* D59：初始状态里四个字段又没了 —— 界面读到 undefined。
+     *
+     * 锚点只取**标签那几行**，不取后面的声誉那几行 ——
+     * 中间会夹进新字段（缺陷 D74 加了 tagBreakdown），
+     * 锚点一长就对不上，对不上会被 SKIP，
+     * 看起来像「测试抓不住」，其实是锚点没命中。 */
     name: 'M1 初始状态不再有标签字段',
     file: SHOP,
     from: `        tagMultiplier:   1.0,
         tagRequiresSet:  false,
         tagQualityFloor: 0,
-        tagInstallment:  false,
-        /* 缺陷 D62：声誉系数。与标签规则一样**一开始就存在** ——
-         * 以前这里没有它，商旅刚上台时它是 undefined，
-         * 界面读到 undefined 就把「为什么这个价低」整条咽下去了。 */
-        repFactor:       1.0
-      },`,
+        tagInstallment:  false,`,
     to: `        tagMultiplier:   undefined,
         tagRequiresSet:  undefined,
         tagQualityFloor: undefined,
-        tagInstallment:  undefined,
-        repFactor:       undefined
-      },`
+        tagInstallment:  undefined,`,
+    all: true
   },
   {
     /* D59：商旅上台时不摆规则 —— 玩家在摆货前看不到规矩。 */
@@ -67,18 +66,20 @@ const MUTATIONS = [
       return;`
   },
   {
-    /* D59：换商旅时不清规矩 —— 甲的门槛串到乙身上。 */
+    /* D59：换商旅时不清规矩 —— 甲的门槛串到乙身上。
+     *
+     * 柜台有**两个**清场点（_returnCounterItems / _resetCounterState），
+     * 各自都清一遍标签规则 ——
+     * 只撤掉其中一个，另一个照样清干净，契约照样绿。
+     * 所以这里撤掉**全部**出现处。 */
     name: 'M4 换商旅时不清标签规则（串味）',
     file: SHOP,
     from: `    cs.tagMultiplier   = 1.0;
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
-    cs.tagInstallment  = false;
-    /* 缺陷 D62：声誉系数也得跟着柜台一起清 ——
-     * 留着的话，下一位商旅上台时会带着上一位的声誉系数。 */
-    cs.repFactor       = 1.0;
-    return {returned: returned, stranded: stranded};`,
-    to: `    return {returned: returned, stranded: stranded};`
+    cs.tagInstallment  = false;`,
+    to: ``,
+    all: true
   },
   {
     /* D59：清场时不清规矩 —— 下一位商旅继承上一位的。 */
@@ -87,11 +88,9 @@ const MUTATIONS = [
     from: `    cs.tagMultiplier   = 1.0;
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
-    cs.tagInstallment  = false;
-    /* 缺陷 D62：声誉系数跟着柜台一起清空。 */
-    cs.repFactor       = 1.0;
-    state._counterItems = {};`,
-    to: `    state._counterItems = {};`
+    cs.tagInstallment  = false;`,
+    to: ``,
+    all: true
   },
   {
     /* D59：_applyCounterTagRules 抽随机数 —— PRNG 流被推后。 */
@@ -146,7 +145,19 @@ for (const m of MUTATIONS) {
   let patched = null;
   for (const conv of [crlf, lf]) {
     const from = conv(m.from), to = conv(m.to);
-    if (src.includes(from)) { patched = src.replace(from, to); break; }
+    if (!src.includes(from)) continue;
+    if (m.all) {
+      /* 撤掉**所有**出现处。
+       *
+       * 为什么需要：同一段清场逻辑在源码里可能出现多次
+       * （柜台有两个清场点：收回货物 / 成交），
+       * 只撤掉其中一个，另一个照样把状态清干净 ——
+       * 契约照样绿，变异看起来「漏网」，其实是撤得不彻底。 */
+      patched = src.split(from).join(to);
+    } else {
+      patched = src.replace(from, to);
+    }
+    break;
   }
   if (patched === null) {
     console.log('SKIP   ' + m.name + '  （没找到变异点，源码变了）');

@@ -284,6 +284,7 @@ const TEST_SUITES = [
   ['auction-crate-manifest-scope-contract', 'tests/auction-crate-manifest-scope-contract.cjs'],
   ['security-facility-loss-contract', 'tests/security-facility-loss-contract.cjs'],
   ['water-purifier-level-contract', 'tests/water-purifier-level-contract.cjs'],
+  ['counter-tag-price-effect-contract', 'tests/counter-tag-price-effect-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -4715,6 +4716,111 @@ ok('D72 事件文案契约必须进回归套件',
   /事件文案必须跟着实际口径走/.test(
     readFileSync(resolve(root, 'tests/water-purifier-level-contract.cjs'), 'utf8')),
   '只测机制不测文案 = 文案会悄悄退回旧口径');
+
+/* ── D74：柜台标签的价格后果必须看得见 ──────────────────────
+ *
+ * 缺陷形状：标签**确实**影响出价（tagBonus.multiplier 进了出价公式），
+ * 但玩家在柜台上**看不到**它改了多少 ——
+ * cs.tagMultiplier 写了三处、**一处都没被读过**。
+ *
+ * 跟 D62（声誉系数）同一族：D62 修了声誉那一半，
+ * 标签这一半当时被落下了。
+ */
+const npcSrc74 = src('src/wasteland-npc.js');
+const uiSrc74 = src('src/wasteland-ui.js');
+ok('D74 柜台标签必须能拆出逐标签贡献',
+  /breakdown/.test(npcSrc74) &&
+  /breakdown\.push\(\{tag: tags\[j\], counter: eff2\.counter\}\)/.test(npcSrc74),
+  '只给一个总乘数 = 玩家看不到「哪个标签抬/压了多少」');
+ok('D74 柜台状态必须存下逐标签贡献',
+  /cs\.tagBreakdown\s*=\s*Array\.isArray\(bonus\.breakdown\)/.test(src('src/wasteland-shop.js')),
+  '算出来不存 = 界面读不到');
+ok('D74 界面必须显示标签的价格后果',
+  (() => {
+    const i = uiSrc74.indexOf('tagBreakdown');
+    if (i < 0) return false;
+    const body = uiSrc74.slice(i, i + 900);
+    return /他给你的价受这些标签影响/.test(body) && /1\s*\+\s*c/.test(body);
+  })(),
+  '标签的价格后果看不见 = 「这批货该卖给谁」这个问题没有答案');
+ok('D74 界面不许硬编码标签名或乘数',
+  (() => {
+    const i = uiSrc74.indexOf('tagBreakdown');
+    if (i < 0) return false;
+    const body = uiSrc74.slice(i, i + 900);
+    return !/批发买家|急于购买/.test(body) && !/1\.10|0\.90/.test(body);
+  })(),
+  '界面抄一份表 = 迟早跟 TAG_EFFECTS 走散');
+ok('D74 整单折扣必须报出来（列出来的乘数要等于实际价）',
+  (() => {
+    const npc = npcSrc74;
+    /* 折扣既要乘进出价，也要进 breakdown */
+    const mult = /mult\s*\*=\s*setMult/.test(npc);
+    const reported = /breakdown\.push\(\{tag: '没凑齐整单/.test(npc);
+    return mult && reported;
+  })(),
+  '不报 = 玩家按列出来的乘数算出来的价是错的（比不显示更坏）');
+ok('D74 breakdown 的每一行口径统一（counter 是偏移量，乘数 = 1 + counter）',
+  (() => {
+    /* 界面那侧：必须统一用 1 + c，不许分两种口径 */
+    const ui = uiSrc74;
+    const i = ui.indexOf('tagBreakdown');
+    if (i < 0) return false;
+    const body = ui.slice(i, i + 900);
+    if (!/var mult = 1 \+ c;/.test(body)) return false;
+    if (/isMultiplier\s*\?/.test(body)) return false;
+    /* NPC 侧：整单折扣那行也必须存偏移量 */
+    return /counter: setDiscount - 1/.test(npcSrc74);
+  })(),
+  '两种口径 = 界面跟 NPC 各算各的，累乘对不上总乘数');
+ok('D74 fallback 渲染器也必须显示标签后果',
+  (() => {
+    const shop = src('src/wasteland-shop.js');
+    const i = shop.indexOf('function _renderCounterFallback');
+    if (i < 0) return false;
+    return /tagBreakdown/.test(shop.slice(i, i + 6000));
+  })(),
+  '两条路显示的东西必须一样（D61 的教训）');
+ok('D74 cs.tagMultiplier 不许再「只写不读」',
+  (() => {
+    const shop = src('src/wasteland-shop.js');
+    const writes = (shop.match(/cs\.tagMultiplier\s*=/g) || []).length;
+    const reads = (shop.match(/cs\.tagMultiplier/g) || []).length - writes;
+    return writes > 0 && reads > 0;
+  })(),
+  '写了没人读 = 这个值对玩家没有任何影响（D74 的本体）');
+ok('D74 契约测试文件存在',
+  existsSync(resolve(root, 'tests/counter-tag-price-effect-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D74 变异测试文件存在',
+  existsSync(resolve(root, 'tests/counter-tag-price-effect-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D74 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/counter-tag-price-effect-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D74 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:counter:tag:price'] &&
+              pkg.scripts['test:counter:tag:price:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D74 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /counter-tag-price-effect-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
 
 /* 6c. 报告声明的「audit:verify 项数」必须等于本脚本自身的检查项数
 

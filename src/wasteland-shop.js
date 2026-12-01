@@ -3331,6 +3331,8 @@
         tagRequiresSet:  false,
         tagQualityFloor: 0,
         tagInstallment:  false,
+        /* 缺陷 D74：逐标签贡献（新增）。 */
+        tagBreakdown:    [],
         /* 缺陷 D62：声誉系数。与标签规则一样**一开始就存在** ——
          * 以前这里没有它，商旅刚上台时它是 undefined，
          * 界面读到 undefined 就把「为什么这个价低」整条咽下去了。 */
@@ -4016,6 +4018,8 @@
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
     cs.tagInstallment  = false;
+    /* 缺陷 D74：逐标签贡献也一起清。 */
+    cs.tagBreakdown    = [];
     /* 缺陷 D62：声誉系数也得跟着柜台一起清 ——
      * 留着的话，下一位商旅上台时会带着上一位的声誉系数。 */
     cs.repFactor       = 1.0;
@@ -4099,6 +4103,16 @@
     cs.tagRequiresSet  = !!bonus.requiresSet;
     cs.tagQualityFloor = bonus.qualityFloor || 0;
     cs.tagInstallment  = !!bonus.installment;
+    /* 缺陷 D74：逐标签的贡献也存下来。
+     *
+     * 以前 cs.tagMultiplier 写了三处、**一处都没被读过** ——
+     * 它算出来了、写进状态了，但没有任何地方读它，
+     * 于是玩家在柜台上看不到「这个标签把我的出价抬/压了多少」。
+     *
+     * 现在把它和 breakdown 一起交给界面（跟 repFactor 一样）。
+     * 标签是玩家**看得见**的东西，它的价格后果也必须看得见 ——
+     * 否则「我该把这批货卖给谁」这个问题无法回答。 */
+    cs.tagBreakdown = Array.isArray(bonus.breakdown) ? bonus.breakdown.slice() : [];
     return bonus;
   }
 
@@ -4580,6 +4594,8 @@
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
     cs.tagInstallment  = false;
+    /* 缺陷 D74：逐标签贡献跟着柜台一起清空。 */
+    cs.tagBreakdown    = [];
     /* 缺陷 D62：声誉系数跟着柜台一起清空。 */
     cs.repFactor       = 1.0;
     state._counterItems = {};
@@ -7185,6 +7201,22 @@
             cs.repFactor.toFixed(2) + '。';
           wrap.appendChild(repNote);
         }
+        /* 缺陷 D74：标签的价格后果也要说清楚 ——
+         * 内嵌 fallback 是 UI 模块缺失时走的路，
+         * 两条路显示的东西必须一样。 */
+        var tagParts = (Array.isArray(cs.tagBreakdown) ? cs.tagBreakdown : []).map(function (b) {
+          var c = Number(b && b.counter);
+          if (!isFinite(c)) return null;
+          /* 口径统一：每一行的 counter 都是偏移量，乘数 = 1 + counter */
+          var mult = 1 + c;
+          return (b.tag || '标签') + '：出价 ×' + mult.toFixed(2);
+        }).filter(Boolean);
+        if (tagParts.length) {
+          var tagNote = document.createElement('p');
+          tagNote.style.cssText = 'font-size:12px;color:#91a4bf;margin:0 0 10px;';
+          tagNote.textContent = '他给你的价受这些标签影响 —— ' + tagParts.join('，') + '。';
+          wrap.appendChild(tagNote);
+        }
         var confirmBtn = document.createElement('button');
         confirmBtn.className   = 'wl-btn wl-btn--primary wl-btn--sm';
         confirmBtn.type        = 'button';
@@ -7548,6 +7580,9 @@
     if (typeof state.counterState.bulkMet !== 'boolean') state.counterState.bulkMet = false;
     if (!Number.isFinite(state.counterState.excludedCount)) state.counterState.excludedCount = 0;
     if (!Number.isFinite(state.counterState.wantRatio)) state.counterState.wantRatio = 1.0;
+    /* 缺陷 D74：旧存档没有逐标签贡献这个字段，补成空数组。
+     * 读档后商旅上台时 _applyCounterTagRules 会重算它。 */
+    if (!Array.isArray(state.counterState.tagBreakdown)) state.counterState.tagBreakdown = [];
     /* 缺陷 D62：旧存档没有声誉系数这个字段，补成 1.0。
      * 读档后 evaluateCounterOffer 会按当前声望重算它。 */
     if (!Number.isFinite(state.counterState.repFactor) || state.counterState.repFactor <= 0) {

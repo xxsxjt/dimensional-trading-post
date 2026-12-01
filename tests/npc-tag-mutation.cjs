@@ -121,17 +121,26 @@ const MUTATIONS = [
       }`
   },
   {
-    /* D58：柜台的标签状态不清空 —— 下一位商旅继承上一位的规则。 */
+    /* D58：柜台的标签状态不清空 —— 下一位商旅继承上一位的规则。
+     *
+     * 锚点只取**标签那几行**，不取后面的 D62 声誉那几行 ——
+     * 因为中间可能夹进新的字段（缺陷 D74 就加进来一个 tagBreakdown），
+     * 锚点一长就容易对不上，对不上会被 SKIP，
+     * 看起来像「测试抓不住」，其实是锚点没命中。
+     *
+     * 还有一处要点：柜台有**两个**清场点
+     * （_returnCounterItems 收回货物 / _resetCounterState 成交），
+     * 各自都清一遍标签状态。
+     * 只撤掉其中一个，契约照样绿 —— 另一个还在清。
+     * 所以这里撤掉**两处**，缺一不可。 */
     name: 'M10 柜台的标签状态不清空',
     file: SHOP,
     from: `    cs.tagMultiplier   = 1.0;
     cs.tagRequiresSet  = false;
     cs.tagQualityFloor = 0;
-    cs.tagInstallment  = false;
-    /* 缺陷 D62：声誉系数跟着柜台一起清空。 */
-    cs.repFactor       = 1.0;
-    state._counterItems = {};`,
-    to: `    state._counterItems = {};`
+    cs.tagInstallment  = false;`,
+    to: ``,
+    all: true
   },
   {
     /* D58：「仗义」不再有特殊后果 —— 回到随机结果。 */
@@ -238,7 +247,19 @@ for (const m of MUTATIONS) {
   let patched = null;
   for (const conv of [crlf, lf]) {
     const from = conv(m.from), to = conv(m.to);
-    if (src.includes(from)) { patched = src.replace(from, to); break; }
+    if (!src.includes(from)) continue;
+    if (m.all) {
+      /* 撤掉**所有**出现处。
+       *
+       * 为什么需要：同一段清场逻辑在源码里可能出现多次
+       * （比如柜台有两个清场点），只撤掉其中一个，
+       * 另一个照样把状态清干净 —— 契约照样绿，
+       * 变异看起来「漏网」，其实是撤得不彻底。 */
+      patched = src.split(from).join(to);
+    } else {
+      patched = src.replace(from, to);
+    }
+    break;
   }
   if (patched === null) {
     console.log('SKIP   ' + m.name + '  （没找到变异点，源码变了）');

@@ -486,6 +486,40 @@
     tagNotes.forEach(function (text) {
       container.appendChild(el('p', {class:'wl-counter-hint'}, text));
     });
+    /* 缺陷 D74：标签对出价的**具体影响**必须写出来。
+     *
+     * 以前这里只摆标签的**名字**（「批发买家」「急于购买」），
+     * 而它们的**价格后果**（乘数）算出来了、写进 cs.tagMultiplier 了，
+     * 却**一次都没被读过** ——
+     * 玩家看得见他是谁，却看不见「他这个标签把我的出价抬/压了多少」。
+     *
+     * 结果是「标签影响出价」这件事只做了一半：
+     * 机制是真的（tagBonus.multiplier 真的进了出价公式），
+     * 但玩家没法据此决策 —— 「这批货该卖给谁」答不出来。
+     *
+     * 跟 D62（声誉系数）是同一族：D62 修了声誉那一半，
+     * 标签这一半当时被落下了。
+     *
+     * 现在把**每一个标签各自的贡献**逐条列出来：
+     *   「批发买家：出价 ×0.90」「急于购买：出价 ×1.10」
+     * 数字来自 TAG_EFFECTS 自己（NPC.counterTagBonus 的 breakdown），
+     * 不在这里另抄一份 —— 抄一份就会走散（D61 的教训）。 */
+    var tagBreakdown = Array.isArray(s.tagBreakdown) ? s.tagBreakdown : [];
+    if (tagBreakdown.length) {
+      var tagEff = el('p', {class:'wl-counter-hint'});
+      var parts = tagBreakdown.map(function (b) {
+        var c = Number(b && b.counter);
+        if (!isFinite(c)) return null;
+        /* 口径统一：每一行的 counter 都是偏移量，乘数 = 1 + counter。
+         * 与 NPC 侧同一套算法 —— 界面不许自己另算一套。 */
+        var mult = 1 + c;
+        return (b.tag || '标签') + '：出价 ×' + mult.toFixed(2);
+      }).filter(Boolean);
+      if (parts.length) {
+        tagEff.textContent = '他给你的价受这些标签影响 —— ' + parts.join('，') + '。';
+        container.appendChild(tagEff);
+      }
+    }
     /* 缺陷 D62：名声不好，对方压价 —— 界面必须说清楚。
      *
      * 以前总体声誉被四处扣分，却对出价毫无影响（缺陷 D62）。
