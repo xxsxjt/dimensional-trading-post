@@ -4686,6 +4686,35 @@ ok('D72 契约必须进默认 test 链',
     return /water-purifier-level-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
+ok('D72 净化事件不许写死「一档」旧口径',
+  (() => {
+    const i = shopSrc72.indexOf("_makeEvent('purified'");
+    if (i < 0) return false;
+    const body = shopSrc72.slice(Math.max(0, i - 1400), i + 200);
+    /* 必须从口径取档数与品类 */
+    return /purPosture\.grades/.test(body) && /purPosture\.categories/.test(body) &&
+           !/水与化学品纯度提升一档/.test(body);
+  })(),
+  '机制变了文案没跟上 = 事件变成假话');
+ok('D72 净化事件必须报出 5 级封顶',
+  (() => {
+    const i = shopSrc72.indexOf("_makeEvent('purified'");
+    if (i < 0) return false;
+    return /最高\s*5\s*级/.test(shopSrc72.slice(i, i + 400));
+  })(),
+  '封顶是全局规则，不报出来玩家会以为能无限提');
+ok('D72 恢复运转事件不许写死「水与化学品」',
+  (() => {
+    const i = shopSrc72.indexOf("_makeEvent('purifier_resumed'");
+    if (i < 0) return false;
+    const body = shopSrc72.slice(Math.max(0, i - 900), i + 200);
+    return /resumeCats/.test(body) && !/水与化学品提价/.test(body);
+  })(),
+  'LV3 还处理食物与药品，写死两类会让玩家以为净水器坏了');
+ok('D72 事件文案契约必须进回归套件',
+  /事件文案必须跟着实际口径走/.test(
+    readFileSync(resolve(root, 'tests/water-purifier-level-contract.cjs'), 'utf8')),
+  '只测机制不测文案 = 文案会悄悄退回旧口径');
 
 /* 6c. 报告声明的「audit:verify 项数」必须等于本脚本自身的检查项数
 

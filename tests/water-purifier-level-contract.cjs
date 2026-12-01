@@ -132,7 +132,9 @@ function createSession(seed, rnd) {
   realUI.renderGrid = function (n, d, cb) { callbacks.grid = cb; callbacks.gridData = d; };
   realUI.renderItemDetail = function (n, d) { callbacks.detail = d; };
   realUI.renderCounter = function () {};
-  realUI.renderLootClaim = function () {};
+  realUI.renderLootClaim = function (n, d, cb) { callbacks.collectAll = cb && cb.onCollectAll; callbacks.claimData = d; };
+  /* 缺陷 D72：净化事件的文案检查要真的走一遍「领货」路径。 */
+  realUI.renderLootPanel = function (n, d, cb) { callbacks.collectAll = cb; };
   /* 基地面板的 options 要**抓下来** —— 净水器口径就是从这里传给界面的。
    * 需要**真身**渲染的用例（设施卡文案）必须走 _realRenderBaseView。 */
   realUI._realRenderBaseView = realUI.renderBaseView;
@@ -750,6 +752,170 @@ test('D72 公开 API 必须导出姿态', function () {
 test('D72 界面必须读姿态（不许自己算等级）', function () {
   assert.ok(/opt\.purifier/.test(uiCode),
     'the UI must read the posture from the shop layer');
+});
+
+/* ══════════════════════════════════════════════════════════
+ * 十、事件文案必须说真话
+ *
+ * 这一组是 D72 修完之后**回头补**的 ——
+ * D72 把机制改了（幅度分档 + 覆盖面扩展），
+ * 但有两句事件文案是**写死的旧口径**，于是变成了假话：
+ *
+ *   ① 净化事件：「水与化学品纯度提升一档」
+ *      → LV2 提 2 级、LV3 还多动食物与药品，「一档」「水与化学品」都不对。
+ *   ② 恢复事件：「净水器重新开始给水与化学品提价」
+ *      → LV3 还处理食物与药品，写死两类就是**不全**，
+ *        玩家补了滤芯发现有两类货没被提价，会以为净水器坏了。
+ *
+ * 跟 D71/D72 同一个形状：**实现变了，文案没跟上**。
+ * ══════════════════════════════════════════════════════════*/
+console.log('\n[十] 事件文案必须跟着实际口径走');
+
+/* 领货（走真实的待领区入库路径），返回净化事件
+ *
+ * 用 scene() 而不是 sceneWithProbe() ——
+ * 净化事件是在 collectLoot 里记的（不是私有 _purifyLootItem），
+ * 所以不需要注探针，直接走真实的 UI 回调就行。 */
+function claimAndGetPurifiedEvent(lv) {
+  const s = scene({lv: lv});
+  const core = s.core();
+  /* 造三件待领的打捞物：水 / 化学品 / 食物 */
+  const live = s.state();
+  live.returnedLoot = [];
+  ['water_cup', 'fuel_jerrycan_5l', 'canned_meat'].forEach(function (sku) {
+    const it = core.createItem(sku, {quality: 3, origin: 'salvage'});
+    it.id = 'claim_' + sku;
+    if (it.puritySystem) it.purity = 3;
+    live.returnedLoot.push(it);
+  });
+  s.values.set(SAVE_KEY, JSON.stringify(live));
+  const s2 = createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)}, s.rnd);
+  /* 触发渲染 → 拿到 onCollectAll 回调 */
+  s2.nodes.get('wl-switch-base').onclick();
+  const cb = s2.callbacks.collectAll;
+  assert.ok(cb, 'the loot panel must expose a collect callback');
+  cb();
+  const events = s2.state().todayEvents || [];
+  const purified = events.filter(function (e) { return e && e.type === 'purified'; });
+  return {events: purified, state: s2.state()};
+}
+
+test('D72 净化事件必须报出实际提价档数', function () {
+  const r1 = claimAndGetPurifiedEvent(1);
+  assert.equal(r1.events.length, 1,
+    'claiming the loot must produce exactly one purification event — ' + r1.events.length);
+  const text = String(r1.events[0].desc || '') + String(r1.events[0].title || '');
+  assert.ok(/1\s*档/.test(text),
+    'LV1 must report a 1-grade lift — got "' + text + '"');
+  assert.ok(!/2\s*档/.test(text),
+    'LV1 must not claim a 2-grade lift — got "' + text + '"');
+});
+
+test('D72 LV2 的净化事件不许还说「一档」', function () {
+  const r2 = claimAndGetPurifiedEvent(2);
+  assert.equal(r2.events.length, 1,
+    'claiming the loot must produce exactly one purification event');
+  const text = String(r2.events[0].desc || '') + String(r2.events[0].title || '');
+  assert.ok(/2\s*档/.test(text),
+    'LV2 must report a 2-grade lift — got "' + text + '"');
+  assert.ok(!/一档/.test(text),
+    'LV2 must not still claim a single grade — got "' + text + '"');
+});
+
+test('D72 LV3 的净化事件必须说得出多处理的那两类', function () {
+  const r3 = claimAndGetPurifiedEvent(3);
+  assert.equal(r3.events.length, 1,
+    'claiming the loot must produce exactly one purification event');
+  const text = String(r3.events[0].desc || '') + String(r3.events[0].title || '');
+  assert.ok(/食物/.test(text),
+    'LV3 must mention food — got "' + text + '"');
+  assert.ok(/药品/.test(text),
+    'LV3 must mention medicine — got "' + text + '"');
+});
+
+test('D72 净化事件里不许再写死「水与化学品」当成全部', function () {
+  /* LV3 的事件必须包含四类，不能只写两类。 */
+  const r3 = claimAndGetPurifiedEvent(3);
+  const text = String(r3.events[0].desc || '');
+  assert.ok(!/^水与化学品/.test(text) || /食物/.test(text),
+    'the event must not list only water and chemical at LV3 — got "' + text + '"');
+});
+
+test('D72 净化事件必须说清封顶在哪', function () {
+  const r1 = claimAndGetPurifiedEvent(1);
+  const text = String(r1.events[0].desc || '');
+  assert.ok(/最高\s*5\s*级/.test(text),
+    'the event must state the 5-grade ceiling — got "' + text + '"');
+});
+
+test('D72 恢复运转的事件文案必须覆盖 LV3 的全部品类', function () {
+  /* 「净水器恢复运转」那条以前写死「给水与化学品提价」。
+   * LV3 还处理食物与药品 —— 写死两类会让玩家以为有两类货坏了。
+   *
+   * 这条必须**真的触发一次**恢复事件来验，
+   * 光查源码里的字符串会被「拼接表达式」骗过去：
+   * 写死的时候字符串是完整的，
+   * 改对之后字符串变成 `'...给' + resumeCats + '类...'`，
+   * 源码里反而**看不到**「水与化学品」了 ——
+   * 所以两条路都得查。 */
+  const s = scene({lv: 3});
+  /* 造出「滤芯用尽 → 记停摆 → 补上滤芯 → 记恢复」这一串 */
+  const live = s.state();
+  live.baseState.timers.filter = 1;
+  live.baseState._purifierStalledNotified = false;
+  s.values.set(SAVE_KEY, JSON.stringify(live));
+  const s2 = createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)}, s.rnd);
+
+  /* 第一天：滤芯烧光 → 停摆 */
+  s2.endDay();
+  let events = s2.state().todayEvents || [];
+  const stalled = events.filter(function (e) { return e && e.type === 'purifier_stalled'; });
+  assert.equal(stalled.length, 1,
+    'running the filter out must produce exactly one stall event — ' + stalled.length);
+
+  /* 第二天：滤芯补上 → 恢复 */
+  const live2 = s2.state();
+  live2.baseState.timers.filter = 99;
+  s2.values.set(SAVE_KEY, JSON.stringify(live2));
+  const s3 = createSession({[SAVE_KEY]: s2.values.get(SAVE_KEY)}, s2.rnd);
+  s3.endDay();
+  events = s3.state().todayEvents || [];
+  const resumed = events.filter(function (e) { return e && e.type === 'purifier_resumed'; });
+  assert.equal(resumed.length, 1,
+    'refilling the filter must produce exactly one resumed event — ' + resumed.length);
+  const text = String(resumed[0].desc || '') + String(resumed[0].title || '');
+  assert.ok(/食物/.test(text),
+    'the resumed event must mention food at LV3 — got "' + text + '"');
+  assert.ok(/药品/.test(text),
+    'the resumed event must mention medicine at LV3 — got "' + text + '"');
+});
+
+test('D72 恢复事件文案不许写死「水与化学品」', function () {
+  /* 源码层面：写死的那版字符串里直接有「水与化学品提价」；
+   * 改对之后是拼接表达式，源码里**没有**这几个字连在一起。
+   * 两条都查 —— 只查一条会被另一种写法骗过去。 */
+  const m = /purifier_resumed'[\s\S]*?'([^']*)'/.exec(shopSrc);
+  assert.ok(m, 'the purifier_resumed event must exist');
+  assert.ok(!/水与化学品提价/.test(m[1]),
+    'the resumed event must not hardcode water+chemical — ' + m[1]);
+  /* 而且它必须由口径拼出来 */
+  const i = shopCode.indexOf("_makeEvent('purifier_resumed'");
+  assert.ok(i > 0, 'the purifier_resumed event must exist in code');
+  const body = shopCode.slice(Math.max(0, i - 900), i + 200);
+  assert.ok(/resumeCats/.test(body),
+    'the resumed event categories must come from the posture');
+});
+
+test('D72 净化事件的品类必须来自口径，不许写死', function () {
+  const i = shopCode.indexOf("_makeEvent('purified'");
+  assert.ok(i > 0, 'the purified event must exist');
+  const body = shopCode.slice(Math.max(0, i - 1400), i + 200);
+  assert.ok(/purPosture\.categories/.test(body),
+    'the event categories must come from the posture');
+  assert.ok(/purPosture\.grades/.test(body),
+    'the event grade count must come from the posture');
+  assert.ok(!/水与化学品纯度提升一档/.test(body),
+    'the old hardcoded one-grade wording must be gone');
 });
 
 /* ══════════════════════════════════════════════════════════

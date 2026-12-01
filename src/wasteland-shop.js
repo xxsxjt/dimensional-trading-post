@@ -2675,8 +2675,15 @@
         }
       } else if (state.baseState._purifierStalledNotified) {
         state.baseState._purifierStalledNotified = false;
+        /* 缺陷 D72：这条文案以前写死「给水与化学品提价」。
+         * LV3 现在还多处理食物与药品，写死两类就是**不全** ——
+         * 玩家补了滤芯，发现有两类货没被提价，会以为净水器坏了。
+         * 口径跟姿态走（单一真值源）。 */
+        var resumeCats = _purifierPosture().categories.map(function (c) {
+          return ({water:'水', chemical:'化学品', food:'食物', medicine:'药品'})[c] || c;
+        }).join('、');
         state.todayEvents.push(_makeEvent('purifier_resumed', '净水器恢复运转',
-          '滤芯补上了，净水器重新开始给水与化学品提价。'));
+          '滤芯补上了，净水器重新开始给' + resumeCats + '类打捞物提价。'));
       }
     }
   }
@@ -6270,8 +6277,14 @@
   // ── 净水器：把打捞来的水与化学品提一档 ────────────────────
   // FACILITY_DEFS 里净水器一直宣称「回收战利品时给水与化学品提价」，
   // 但代码里从来没有实现过——它只是在烧滤芯。这里把它补上：
-  // 只作用于 origin==='salvage' 的水/化学品，且只在净水器**真正在运转**时生效。
-  // 提一档上限封顶，避免叠加出离谱价格。
+  // 只作用于 origin==='salvage' 的打捞物，且只在净水器**真正在运转**时生效。
+  //
+  // 缺陷 D72：提价**幅度与覆盖面都按等级分档** ——
+  //   LV1 → 提 1 级（水 + 化学品）
+  //   LV2 → 提 2 级（水 + 化学品）
+  //   LV3 → 提 2 级，但多处理食物与药品
+  // 幅度与品类都来自 _purifierPosture()，这里不自己算。
+  // 品质/纯度最高 5 级（天花板），封顶后不再提升。
   //
   // 「真正在运转」= 装好了 + 有等级 + 通电 + **滤芯还有余量**。
   // 以前这里只判 _facilityActive（不看滤芯），于是记了「净水器停摆」
@@ -6348,8 +6361,26 @@
     /* 没提交的旧货在前，本次塞不下的在后 —— 两段都不丢。 */
     state.returnedLoot = kept.concat(stuck);
     if (purified) {
+      /* 缺陷 D72：这条事件的文案以前写死「水与化学品纯度提升一档」。
+       *
+       * D72 之前那是对的（净水器只固定 +1 级）。
+       * D72 之后等级真的分档了 ——
+       * LV2 提 2 级、LV3 提 2 级而且还多处理食物与药品，
+       * 于是「一档」对 LV2/LV3 变成**假话**，
+       * 而且「水与化学品」对 LV3 也是不全的。
+       *
+       * 玩家看到事件就知道自己这一级干了什么 ——
+       * 文案必须跟着实际口径走，不能各说各话。
+       * 数字全部来自 _purifierPosture()（单一真值源）。 */
+      var purPosture = _purifierPosture();
+      var purCatNames = (purPosture.categories || []).map(function (c) {
+        return ({water:'水', chemical:'化学品', food:'食物', medicine:'药品'})[c] || c;
+      }).join('、');
+      var purGrades = purPosture.grades || 1;
+      var purGradeWord = purGrades + ' 档';
       state.todayEvents.push(_makeEvent('purified', '净水器处理了 ' + purified + ' 件打捞物',
-        '水与化学品纯度提升一档，卖价跟着上来。'));
+        'LV' + purPosture.level + ' 净水器：' + purCatNames + '类打捞物品质/纯度提升 ' +
+        purGradeWord + '（最高 5 级），卖价跟着上来。'));
     }
     if (stuck.length) {
       /* 报数要报**待领区里剩下的总数**，不是只有这次塞不下的那几件 ——
