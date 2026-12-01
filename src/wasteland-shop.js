@@ -1106,7 +1106,12 @@
     water_purifier: {
       key: 'water_purifier', label: '净水器', icon: '💧', installCost: 160,
       upgradeCost: [300, 560],
-      desc: '回收战利品时，仅对水与化学品类的打捞物给小幅度提价。',
+      /* 缺陷 D72：这段文案以前写「给小幅度提价」，听着有梯度，
+       * 其实**三个等级提价幅度一模一样**（实现里固定 +1 级，完全不看 level）。
+       * 现在把话说死：每一级到底提几级、处理哪些品类、封顶在哪。 */
+      desc: '回收战利品时提价：LV1 把水与化学品类的打捞物提 1 级品质/纯度，' +
+        'LV2 提 2 级；LV3 同样是提 2 级，但**多处理食物与药品**两类。' +
+        '品质/纯度最高 5 级，封顶后不再提升。',
       upkeep: '每 12 天消耗 1 个净水滤芯（¤65）；缺滤芯则停摆，补上后自动恢复。'
     },
     storage: {
@@ -1134,6 +1139,61 @@
   function _powerOnline() {
     var slot = _slot('power');
     return !!(slot && slot.installed && slot.fuel > 0);
+  }
+
+  // 净水器的**分档表**（缺陷 D72）—— 等级效果的唯一真值源。
+  //
+  // 用表而不是散在代码里的 if/else，是因为这条契约有三条同时成立的要求：
+  //   ① LV1 < LV2 < LV3（每升一级都要真的多买到东西）
+  //   ② 任意两档都不能完全等价（等价 = 死维度 = D71 那种坑）
+  //   ③ 提价幅度不得超过品质/纯度的 5 级天花板（封顶是全局规则）
+  //
+  // 用表之后，「三档两两不同」是可以**机械验证**的：
+  // 契约测试直接遍历这张表，逐档比对输出签名。
+  //
+  // 为什么 LV3 不再加一级（提 3 级）：
+  //   品质/纯度到 5 封顶（QUALITY_MULT / PURITY_MULT 最大都是 5）。
+  //   打捞物的品质区间是 1–5，而常见起点是 1–3 ——
+  //   起点 3 的货：LV2 提到 5、LV3 提到 5，**两档一样**。
+  //   于是「提 3 级」在绝大多数情况下仍然是死维度。
+  //   把第三档花在**覆盖面**上（多处理两类货），三档才真的两两不同。
+  //
+  // 为什么值得扩到食物与药品：
+  //   实测派遣打捞池里 water+chemical 只占 9~20%
+  //   （近郊 2/10、中距离 2/16、禁区 2/22）——
+  //   只处理这两类，净水器大部分时候在空转。
+  //   加上 food + medicine 之后覆盖面升到 30~50%，
+  //   LV3 的 ¤560 才买到真东西。
+  var PURIFIER_LEVEL_TIERS = {
+    1: { grades: 1, categories: ['water', 'chemical'] },
+    2: { grades: 2, categories: ['water', 'chemical'] },
+    3: { grades: 2, categories: ['water', 'chemical', 'food', 'medicine'] }
+  };
+  var PURIFIER_BASE_CATEGORIES = ['water', 'chemical'];
+
+  // 净水器当前到底提价到什么程度（缺陷 D72）。
+  //
+  // 以前净水器的等级是个**死维度**：
+  //   · 升级要钱（安装 ¤160，LV2 ¤300，LV3 ¤560，合计 ¤860）；
+  //   · 但 _purifyLootItem 只固定加 1 级品质/纯度，**完全不看 level**。
+  // 于是 LV1 / LV2 / LV3 的效果**一模一样**（探针实测：三个等级都是「纯度 3 → 4」）。
+  // 玩家为了 LV3 掏的 ¤860 买到的是空气 —— 而设施说明里写着
+  // 「给小幅度提价」，「小幅度」这个词本身就在暗示等级是有梯度的。
+  function _purifierPosture() {
+    var slot = _slot('water_purifier');
+    var installed = !!(slot && slot.installed);
+    var active = _purifierRunning();
+    var level = active ? (slot.level || 0) : 0;
+    var tier = PURIFIER_LEVEL_TIERS[level] || null;
+    return {
+      level:      level,
+      installed:  installed,
+      active:     active,
+      /* 提几级品质/纯度（未运转时是 0） */
+      grades:     tier ? tier.grades : 0,
+      /* 处理哪些品类 —— LV3 起扩到食物与药品 */
+      categories: tier ? tier.categories.slice() : PURIFIER_BASE_CATEGORIES.slice()
+    };
   }
 
   // 净水器是否**真的在运转**。
@@ -6220,15 +6280,21 @@
     if (!item) return false;
     if (item.origin !== 'salvage') return false;
     if (!_purifierRunning()) return false;
-    if (item.category !== 'water' && item.category !== 'chemical') return false;
+    /* 缺陷 D72：提价幅度与覆盖面由**等级**决定，不再是固定的 +1。
+     * 姿态是唯一的真值来源 —— 界面显示、审计工具、这里都问它。 */
+    var posture = _purifierPosture();
+    if (!posture.active) return false;
+    if (posture.categories.indexOf(item.category) < 0) return false;
+    var grades = posture.grades;
+    if (grades <= 0) return false;
     if (item.puritySystem) {
       var p = item.purity != null ? item.purity : 3;
       if (p >= 5) return false;
-      item.purity = p + 1;
+      item.purity = Math.min(5, p + grades);
       return true;
     }
     if (item.quality >= 5) return false;
-    item.quality += 1;
+    item.quality = Math.min(5, item.quality + grades);
     return true;
   }
 
@@ -6778,6 +6844,11 @@
          * 不知道自己这一级安保到底换来了什么 ——
          * 而「与损失」那一半契约在界面上更是从来没兑现过。 */
         security: _securityPosture(),
+        /* 缺陷 D72：净水器这一级到底换来了什么，要看得见。
+         * 以前界面上只有一句「给小幅度提价」，玩家升到 LV3 之后
+         * 看到的效果跟 LV1 **一模一样**（代码里固定 +1 级，不看 level），
+         * 于是那 ¤860 升级费买到的空气，没有任何地方告诉他真相。 */
+        purifier: _purifierPosture(),
         /* 缺陷 D43：鉴定与议价技能要看得见。
          * 以前这两项只涨不显 —— 界面里「鉴定」「技能」「议价」三个词
          * 一次都没出现过，玩家根本不知道自己在练什么，
@@ -7573,7 +7644,14 @@
     /* 缺陷 D57：买情报。界面上「购买情报」按钮走的就是它。
      * 导出是为了让契约测试能直接走这条路径，
      * 不用去点那个弹窗里的按钮。 */
-    buyIntel: function (npcId) { return buyIntel(npcId); },    restart: function () {
+    buyIntel: function (npcId) { return buyIntel(npcId); },
+    /* 缺陷 D72：净水器当前姿态的**唯一**对外出口。
+     * 界面显示、契约测试、审计工具都问它 ——
+     * 于是「玩家看到的」和「结算实际做的」不可能对不上。 */
+    purifierPosture: function () { return _purifierPosture(); },
+    /* 缺陷 D71：安保姿态的对外出口（同一个理由）。 */
+    securityPosture: function () { return _securityPosture(); },
+    restart: function () {
       try { root.localStorage.removeItem(SAVE_KEY); } catch (e) {}
       state = null;
       if (root.document) {

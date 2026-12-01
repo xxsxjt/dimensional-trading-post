@@ -1539,6 +1539,33 @@
         card.appendChild(el('p', {class:'wl-facility-card__desc'}, '当前效果：' + secLine));
       }
 
+      /* 缺陷 D72：净水器这一级到底换来了什么，要写在脸上。
+       *
+       * 以前界面上只有一句「给小幅度提价」——
+       * 听着像是有梯度，其实三个等级的提价幅度**完全相同**
+       * （代码里固定 +1 级，从头到尾没看过 level）。
+       * 玩家升到 LV3 之后，界面给不出一丁点提示说这一级跟 LV1 没区别，
+       * 那 ¤860 升级费就此变成一笔没人看得见的糊涂账。
+       *
+       * 现在把当前档位实话说出来：提几级、处理哪几类、封顶在哪。
+       * 数字来自 shop 层的 _purifierPosture() —— 单一真值源。 */
+      if (def.key === 'water_purifier') {
+        var pur = opt.purifier || {};
+        var purCats = (pur.categories || []).map(function (c) {
+          return typeConf(c).label;
+        }).join('、');
+        var purLine;
+        if (!pur.installed) {
+          purLine = '未安装：回收的打捞物不会提价。';
+        } else if (!pur.active) {
+          purLine = '待机：净水器没有运转，打捞物不会提价。';
+        } else {
+          purLine = '提 ' + (pur.grades || 0) + ' 级品质/纯度（最高 5 级），' +
+            '适用：' + purCats + '。';
+        }
+        card.appendChild(el('p', {class:'wl-facility-card__desc'}, '当前效果：' + purLine));
+      }
+
       var actions = el('div', {class:'wl-facility-card__actions'});
       if (!installed) {
         var installBtn = el('button', {type:'button',class:'wl-btn wl-btn--sm'},

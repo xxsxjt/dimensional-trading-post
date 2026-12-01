@@ -283,6 +283,7 @@ const TEST_SUITES = [
   ['auction-settlement-record-contract', 'tests/auction-settlement-record-contract.cjs'],
   ['auction-crate-manifest-scope-contract', 'tests/auction-crate-manifest-scope-contract.cjs'],
   ['security-facility-loss-contract', 'tests/security-facility-loss-contract.cjs'],
+  ['water-purifier-level-contract', 'tests/water-purifier-level-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -4577,6 +4578,112 @@ ok('D71 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /security-facility-loss-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ═══════════════════════════════════════════════════════════
+ * 6b-3. 缺陷 D72：净水器等级是死维度
+ *
+ * FACILITY_DEFS.water_purifier 承诺「给小幅度提价」，
+ * 而 upgradeCost 写着 [300, 560]（合计 ¤860 升级投资），
+ * 但修复前 _purifyLootItem 固定加 1 级品质/纯度，
+ * **从头到尾没看过 slot.level** ——
+ * LV1 / LV2 / LV3 的效果完全一样（探针实测：都是「纯度 3 → 4」）。
+ *
+ * 修法：分档表 + 单一真值源 _purifierPosture()。
+ *   LV1 → 提 1 级（水 + 化学品）
+ *   LV2 → 提 2 级（水 + 化学品）
+ *   LV3 → 提 2 级，但**多处理食物与药品**
+ *
+ * 为什么 LV3 不再加一级：品质/纯度到 5 封顶，
+ * 常见起点 1–3 时「提 3 级」与「提 2 级」结果相同 —— 仍是死维度。
+ * 第三档必须花在**覆盖面**上，三档才真的两两不同。
+ * ═══════════════════════════════════════════════════════════ */
+const shopSrc72 = stripComments(src('src/wasteland-shop.js'));
+
+ok('D72 净水器口径必须由单一函数给出',
+  /function\s+_purifierPosture\s*\(/.test(shopSrc72),
+  '口径散在多处 = 界面和结算迟早走散');
+ok('D72 净水器必须有一张分档表',
+  /PURIFIER_LEVEL_TIERS/.test(shopSrc72),
+  '没有分档表 = 等级只能靠散落的 if/else，必然漏一档');
+ok('D72 分档表的三档必须两两不同',
+  (() => {
+    const m = /PURIFIER_LEVEL_TIERS\s*=\s*\{[\s\S]*?\n  \};/.exec(shopSrc72);
+    if (!m) return false;
+    const block = m[0];
+    /* 三档必须都在表里，且 grades 必须是 1 / 2 / 2（LV1/LV2/LV3）。 */
+    if (!/1:\s*\{\s*grades:\s*1\b/.test(block)) return false;
+    if (!/2:\s*\{\s*grades:\s*2\b/.test(block)) return false;
+    if (!/3:\s*\{\s*grades:\s*2\b/.test(block)) return false;
+    /* LV3 必须比 LV2 多覆盖品类 —— 否则第三档是死维度。 */
+    const lv2 = /2:\s*\{[^}]*\}/.exec(block);
+    const lv3 = /3:\s*\{[^}]*\}/.exec(block);
+    if (!lv2 || !lv3) return false;
+    return lv3[0].includes('food') && lv3[0].includes('medicine') &&
+           !lv2[0].includes('food');
+  })(),
+  '三档两两不同是「不是死维度」的机械判据');
+ok('D72 提价幅度必须由姿态给出',
+  /grades:\s*tier\s*\?\s*tier\.grades\s*:\s*0/.test(shopSrc72),
+  '幅度写死 = 等级又跟实现脱钩');
+ok('D72 净化结算必须读姿态的幅度',
+  /posture\.grades/.test(shopSrc72),
+  '自己算 = 口径分裂成两处');
+ok('D72 净化结算必须读姿态的品类',
+  /posture\.categories/.test(shopSrc72),
+  '品类判据写死 = 第三档的覆盖面扩展无处落地');
+ok('D72 提价不许再固定 +1 级',
+  !/item\.purity\s*=\s*p\s*\+\s*1/.test(shopSrc72) &&
+  !/item\.quality\s*\+=\s*1/.test(shopSrc72),
+  '固定 +1 = 缺陷原样');
+ok('D72 提价必须受 5 级天花板约束',
+  /item\.purity\s*=\s*Math\.min\(5,/.test(shopSrc72) &&
+  /item\.quality\s*=\s*Math\.min\(5,/.test(shopSrc72),
+  '纯度表只到 5，越界就是荒谬值');
+ok('D72 界面必须显示净水器当前的效果',
+  /当前效果/.test(stripComments(src('src/wasteland-ui.js'))) &&
+  /opt\.purifier/.test(stripComments(src('src/wasteland-ui.js'))),
+  '玩家看不见自己这一级买了什么');
+ok('D72 净水器契约文案必须写清具体数字',
+  (() => {
+    const m = /key:\s*'water_purifier'[\s\S]*?desc:\s*([\s\S]*?),?\n\s*upkeep:/.exec(shopSrc72);
+    if (!m) return false;
+    return /LV1/.test(m[1]) && /LV2/.test(m[1]) && /LV3/.test(m[1]) &&
+           /提\s*1\s*级/.test(m[1]) && /提\s*2\s*级/.test(m[1]) &&
+           /食物/.test(m[1]) && /药品/.test(m[1]) &&
+           !/小幅度/.test(m[1]);
+  })(),
+  '写「小幅度提价」这种空话 = 契约没法被验');
+ok('D72 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/water-purifier-level-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D72 契约测试文件存在',
+  existsSync(resolve(root, 'tests/water-purifier-level-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D72 变异测试文件存在',
+  existsSync(resolve(root, 'tests/water-purifier-level-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D72 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:purifier:level'] && pkg.scripts['test:purifier:level:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D72 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /water-purifier-level-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
