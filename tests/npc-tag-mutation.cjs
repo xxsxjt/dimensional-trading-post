@@ -168,13 +168,17 @@ const MUTATIONS = [
     to: `    var factor = 1.0;`
   },
   {
-    /* D58：空手率修正被无视。 */
+    /* D58：空手率修正被无视。
+     *
+     * 缺陷 D76 之后，标签修正不再写在结算路径里，
+     * 而是收进了 _emptyHandedRate —— 所以锚点跟着换了地方。
+     * 锚点还是短、还是唯一。 */
     name: 'M14 空手率修正被无视',
     file: SHOP,
-    from: `      if (NPC.dispatchEmptyFactor) {
-        var tagDelta = NPC.dispatchEmptyFactor({tags: dispatch.tags || []});`,
-    to: `      if (false) {
-        var tagDelta = NPC.dispatchEmptyFactor({tags: dispatch.tags || []});`
+    from: `    if (NPC && NPC.dispatchEmptyFactor && npc) {
+      var d = NPC.dispatchEmptyFactor({tags: npc.tags || []});`,
+    to: `    if (false) {
+      var d = NPC.dispatchEmptyFactor({tags: npc.tags || []});`
   },
   {
     /* D58：战利品偏置被无视 —— 派谁去都一样。 */

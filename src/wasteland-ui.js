@@ -1848,6 +1848,15 @@
           }
           info.appendChild(el('small', {class:'wl-dispatch-row__stamina'}, stamLine));
         }
+        /* 缺陷 D76：在途派遣要写明这趟的空手率 ——
+         * 玩家在等待期就该知道回来的概率是多少。 */
+        if (typeof trip.emptyRate === 'number' && isFinite(trip.emptyRate)) {
+          var emptyLine = '空手率 ' + Math.round(trip.emptyRate * 100) + '%';
+          if (typeof trip.emptyRateBase === 'number' && trip.emptyRateBase > trip.emptyRate) {
+            emptyLine += '（基准 ' + Math.round(trip.emptyRateBase * 100) + '%）';
+          }
+          info.appendChild(el('small', {class:'wl-dispatch-row__empty'}, emptyLine));
+        }
         row.appendChild(info);
         row.appendChild(el('span', {class:'wl-dispatch-row__status'}, statusLabels[trip.status] || trip.status || '—'));
         container.appendChild(row);
@@ -1941,9 +1950,21 @@
         var haveStamina = (d.stamina == null || tierStamina == null)
           ? true
           : (d.stamina >= tierStamina);
+        /* 缺陷 D76：空手率同样要算进「派谁」。
+         *
+         * 空手率取决于委托人标签（武装 / 可靠 / 不可靠），
+         * 换一个人概率就变了 —— 和体力代价一个道理。
+         * 数据来自 shop 下发的 tier.emptyByNpc[委托人id]。 */
+        var tierEmpty = null;
+        if (tier.emptyByNpc && tier.emptyByNpc[chosenId] != null) {
+          tierEmpty = tier.emptyByNpc[chosenId];
+        } else if (typeof tier.emptyRate === 'number') {
+          tierEmpty = tier.emptyRate;
+        }
         var btn = el('button', {type:'button',class:'wl-btn wl-btn--sm wl-dispatch__dest',
           'aria-label':'派遣前往' + tier.label + '，补给费 ¤' + tier.fee +
-            (tierStamina != null ? '，体力 ' + tierStamina + ' 点' : '')}, tier.label);
+            (tierStamina != null ? '，体力 ' + tierStamina + ' 点' : '') +
+            (tierEmpty != null ? '，空手率 ' + Math.round(tierEmpty * 100) + '%' : '')}, tier.label);
         // 同 disabled 的坑：el() 走 setAttribute，用属性赋值才不会落成字符串 "null"
         btn.disabled = !affordable || full || !haveStamina;
         on(btn, 'click', function () {
@@ -1969,6 +1990,24 @@
               (tier.staminaBase - tierStamina) + '）';
           }
           metaParts.push(stamText);
+        }
+        /* 缺陷 D76：空手率必须写在按钮旁边。
+         *
+         * 以前这一行只有「¤补给费 · N天」——
+         * 空手率是**真实概率**（回来时空手 = 白赔补给费），
+         * 却不在这块面板上露出一个字。
+         * 玩家派出之前不知道这趟有三成概率空手，
+         * 空手了也不知道那是运气还是必然。
+         *
+         * 现在写清楚：实际空手率，以及比档位基准低了多少
+         * （换了个「武装」「可靠」的人会低）。 */
+        if (tierEmpty != null) {
+          var emptyText = '空手 ' + Math.round(tierEmpty * 100) + '%';
+          if (tier.emptyBase != null && tier.emptyBase > tierEmpty) {
+            emptyText += '（基准 ' + Math.round(tier.emptyBase * 100) + '%，省 ' +
+              Math.round((tier.emptyBase - tierEmpty) * 100) + ' 个百分点）';
+          }
+          metaParts.push(emptyText);
         }
         var meta = el('small', {class:'wl-dispatch__dest-meta'}, metaParts.join(' · '));
         var wrap = el('div', {class:'wl-dispatch__dest-wrap'});
@@ -1997,7 +2036,6 @@
             return t && t.label ? t.label : k;
           }).join('、') + '；越远越贵，空手概率也越高，且要先付得起补给费。'
         : '今天没有可派出的去处。'));
-
     /* 缺陷 D40：派遣面板必须说清「三段闭环」。
      *
      * 实测（tests/economy-contract.cjs）：
@@ -2009,8 +2047,7 @@
      * 于是只派不卖，几十天后被租金磨死，还以为游戏经济有问题。
      *
      * 这里把三段直接写出来：派出去 → 领回来 → 摆上柜台卖。
-     * 第三段是**唯一能回本的一步**，必须点明。 */
-    container.appendChild(el('p', {class:'wl-dispatch__loop'},
+     * 第三段是**唯一能回本的一步**，必须点明。 */    container.appendChild(el('p', {class:'wl-dispatch__loop'},
       '闭环：派出去 → 领回战利品 → 摆上柜台卖出去。' +
       '补给费先付，只有第 3 步卖掉才回本 —— 只派不卖会越派越穷。'));
 

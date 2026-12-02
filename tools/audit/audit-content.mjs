@@ -252,6 +252,51 @@ if (!/当前体力/.test(uiCode))
 if (!/trip\.staminaCost/.test(uiCode))
   add('warn', 'dispatch', '在途派遣不显示已耗体力 —— 派遣回来时看不懂扣了多少');
 
+/* ── 7c. 缺陷 D76：派遣的空手率必须看得见，也必须真的兑现 ────────
+ *
+ * 空手率由**三层**决定，而且三层都是真的在跑：
+ *   · 档位基准（近郊 0.12 / 中距离 0.25 / 深入禁区 0.35）
+ *   · 委托人标签（武装 -0.08 / 可靠 -0.04 / 不可靠 +0.08）
+ *   · 在线电力等级（每级 -0.04 个百分点）
+ *
+ * 但面板上写的是「¤补给费 · N天」—— **空手率一个字都没有**，
+ * 而 `emptyHanded` 被传进界面的数据里却一次都没被读。
+ * 玩家派出之前不知道这趟有三成概率空手，
+ * 空手了也不知道那是运气还是必然。 */
+const costFn76 = shopCode.match(/function _emptyHandedRate[\s\S]*?\n  \}/);
+if (!costFn76) add('error', 'dispatch', '没有 _emptyHandedRate —— 空手率口径散在档位/标签/电力三处，必然脱节');
+else {
+  if (!/emptyHanded/.test(costFn76[0]))
+    add('error', 'dispatch', '_emptyHandedRate 没有读档位基准空手率');
+  if (!/dispatchEmptyFactor/.test(costFn76[0]))
+    add('error', 'dispatch', '_emptyHandedRate 没有吃委托人的标签 —— 标签在派遣线上又变成装饰');
+  if (!/DISPATCH_POWER_RELIEF/.test(costFn76[0]))
+    add('error', 'dispatch', '_emptyHandedRate 没有吃在线电力的修正 —— 电力等级对空手率毫无影响');
+  if (!/rate\s*<\s*DISPATCH_EMPTY_FLOOR/.test(costFn76[0]))
+    add('error', 'dispatch', '_emptyHandedRate 没有守得住空手率下限');
+  if (!/rate\s*>\s*0\.95/.test(costFn76[0]))
+    add('error', 'dispatch', '_emptyHandedRate 没有守得住空手率上限（=1 的话派遣就完全没意义了）');
+}
+/* 结算路径必须走同一个口径，不许自己再算一遍 */
+const rd76 = shopCode.match(/function _resolveDispatchReturns[\s\S]*?\n  \}/);
+if (rd76) {
+  if (/dispatchEmptyFactor\s*\(/.test(rd76[0]))
+    add('error', 'dispatch', '派遣结算路径自己调了 dispatchEmptyFactor —— 空手率口径分叉');
+  if (!/_emptyHandedRate\s*\(/.test(rd76[0]))
+    add('error', 'dispatch', '派遣结算路径没有走 _emptyHandedRate');
+  if (!/dispatch\.emptyRate/.test(rd76[0]))
+    add('warn', 'dispatch', '派遣结算不读「派出那一刻」定下来的空手率 —— 电力一变，面板写的数跟实际判的数就对不上');
+}
+/* 面板必须写得出空手率 */
+if (!/emptyByNpc/.test(shopCode))
+  add('error', 'dispatch', '派遣面板没有按委托人分别给出空手率 —— 空手率取决于委托人标签，一个数不够');
+if (!/emptyBase/.test(shopCode))
+  add('error', 'dispatch', '派遣面板没有给出档位基准空手率 —— 玩家不知道换人省了多少');
+if (!/空手/.test(uiCode))
+  add('error', 'dispatch', '派遣面板不显示空手率 —— 玩家派出之前不知道这趟大概率空手');
+if (!/trip\.emptyRate/.test(uiCode))
+  add('warn', 'dispatch', '在途派遣不显示这趟的空手率 —— 等待期玩家不知道回来的概率是多少');
+
 /* ── 8. NPC 标签系统是否接入主循环 ───────────────────────── */
 const tagReads = (shopCode.match(/\.tags\b/g) || []).length;
 console.log('[npc] shop.js 中 .tags 读取 ' + tagReads + ' 次');

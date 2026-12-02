@@ -286,6 +286,7 @@ const TEST_SUITES = [
   ['water-purifier-level-contract', 'tests/water-purifier-level-contract.cjs'],
   ['counter-tag-price-effect-contract', 'tests/counter-tag-price-effect-contract.cjs'],
   ['dispatch-stamina-visibility-contract', 'tests/dispatch-stamina-visibility-contract.cjs'],
+  ['dispatch-empty-rate-visibility-contract', 'tests/dispatch-empty-rate-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -713,8 +714,13 @@ ok('A5-1 新建的机器都带着世界归属',
 const dispatchPanelBody = (() => {
   const i = ui.indexOf('function renderDispatchPanel');
   /* 面板函数很长（选人 → 选去处 → 提示），
-   * 切太短会把要去处渲染那段切掉，断言就永远匹配不到。 */
-  return i >= 0 ? stripComments(ui.slice(i, i + 9000)) : '';
+   * 切太短会把要去处渲染那段切掉，断言就永远匹配不到。
+   *
+   * 窗口从 9000 放大到 16000：
+   * D76 给档位那一行加上了空手率与百分点说明，
+   * 提示文案被推到了 9000 字符之外 ——
+   * 断言的窗口比被断言的代码还短，就成了「假装在守门」。 */
+  return i >= 0 ? stripComments(ui.slice(i, i + 16000)) : '';
 })();
 ok('D1 UI 不再写死派遣档位列表',
   !/\[\s*['"]suburb['"]\s*,\s*['"]midrange['"]\s*,\s*['"]deepzone['"]\s*\]\s*\.forEach/.test(dispatchPanelBody),
@@ -3115,8 +3121,13 @@ ok('D58 派遣必须按标签折体力',
   /NPC\.dispatchStaminaFactor\s*\(/.test(shopSrc58) &&
   /staminaFactor/.test(shopSrc58));
 ok('D58 派遣必须按标签改空手率',
+  /* 缺陷 D76 之后，标签修正不再写在结算路径里，
+   * 而是收进了 _emptyHandedRate —— 所以这里盯**新**的口径：
+   * 结算路径必须走那个函数，而那个函数必须真的调 dispatchEmptyFactor。 */
   /NPC\.dispatchEmptyFactor\s*\(/.test(shopSrc58) &&
-  /chance\s*\+\s*tagDelta/.test(shopSrc58));
+  /_emptyHandedRate\s*\(/.test(shopSrc58) &&
+  !/chance\s*\+\s*tagDelta/.test(shopSrc58),
+  '标签修正必须只有 _emptyHandedRate 一处（D76）');
 ok('D58 派遣必须按标签偏置战利品',
   /NPC\.dispatchLootBias\s*\(/.test(shopSrc58) &&
   /trip\.bias\s*=/.test(shopSrc58));
@@ -4890,7 +4901,9 @@ ok('D75 界面必须把当前体力写出来',
   '不写当前体力 = 玩家无法自己判断够不够');
 ok('D75 体力不够时目的地按钮必须禁掉',
   (() => {
-    const m = uiSrc75.match(/staminaByNpc\[[^\]]*\][\s\S]{0,600}?disabled/);
+    /* 缺陷 D76 之后，staminaByNpc 与 disabled 之间插进了 emptyByNpc 那一段，
+     * 实测间距 1721 字符，所以窗口给到 2400。 */
+    const m = uiSrc75.match(/staminaByNpc\[[^\]]*\][\s\S]{0,2400}?disabled/);
     return !!m;
   })(),
   '不禁用按钮 = 玩家只能靠点了报错才知道');
@@ -4933,6 +4946,111 @@ ok('D75 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /dispatch-stamina-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── D76：派遣的空手率必须看得见、也必须真的兑现 ──────────────────
+ *
+ * D76 的本体：
+ *   1. 空手率由三层决定（档位基准 / 委托人标签 / 在线电力），
+ *      三层都在跑，但面板上一个字都没有；
+ *   2. `emptyHanded` 被传进界面的数据里，界面上一次都没读；
+ *   3. 结算路径自己加标签修正 —— 和界面口径可能对不上。
+ *
+ * 这里逐条钉：三层收到一个函数、结算走同一个口径、
+ * 面板写出概率、事件报出实际数。 */
+const shopSrc76 = src('src/wasteland-shop.js');
+const uiSrc76 = src('src/wasteland-ui.js');
+
+ok('D76 空手率口径必须由单一函数给出',
+  /function _emptyHandedRate\s*\(/.test(shopSrc76),
+  '没有单一函数 = 三层修正散在各处，必然脱节');
+ok('D76 空手率口径函数必须同时吃档位基准与委托人标签',
+  (() => {
+    const fn = shopSrc76.match(/function _emptyHandedRate[\s\S]*?\n  \}/);
+    if (!fn) return false;
+    return /emptyHanded/.test(fn[0]) && /dispatchEmptyFactor/.test(fn[0]);
+  })(),
+  '少一层 = 标签或档位在派遣线上又变成装饰');
+ok('D76 空手率口径函数必须吃在线电力的修正',
+  (() => {
+    const fn = shopSrc76.match(/function _emptyHandedRate[\s\S]*?\n  \}/);
+    return fn ? /DISPATCH_POWER_RELIEF/.test(fn[0]) : false;
+  })(),
+  '不吃电力 = 电力等级对空手率毫无影响');
+ok('D76 空手率必须守得住下限与上限',
+  (() => {
+    const fn = shopSrc76.match(/function _emptyHandedRate[\s\S]*?\n  \}/);
+    if (!fn) return false;
+    return /rate\s*<\s*DISPATCH_EMPTY_FLOOR/.test(fn[0]) &&
+           /rate\s*>\s*0\.95/.test(fn[0]);
+  })(),
+  '不夹 = 空手率可能变成 0（必空手）或 1（派遣没意义）');
+ok('D76 派遣结算必须走同一个口径，不许自己再算标签修正',
+  (() => {
+    const fn = shopSrc76.match(/function _resolveDispatchReturns[\s\S]*?\n  \}/);
+    if (!fn) return false;
+    return /_emptyHandedRate\s*\(/.test(fn[0]) &&
+           !/dispatchEmptyFactor\s*\(/.test(fn[0]);
+  })(),
+  '口径分叉 = 界面写的数和实际判的数不是一回事');
+ok('D76 派遣结算必须用「派出那一刻」定下来的空手率',
+  /dispatch\.emptyRate/.test(shopSrc76),
+  '回来时重算 = 电力一变，面板写的数跟实际判的数就对不上');
+ok('D76 派出时必须把空手率存进存档',
+  /trip\.emptyRate\s*=/.test(shopSrc76),
+  '不存 = 回来时只能重算，而重算的口径又跟派出时不一样');
+ok('D76 派遣面板必须按委托人分别给出空手率',
+  /emptyByNpc/.test(shopSrc76),
+  '一个数不够 = 换人以后概率变了，屏上却写着别人的数');
+ok('D76 派遣面板必须给出档位基准空手率',
+  /emptyBase/.test(shopSrc76),
+  '没有基准 = 玩家不知道换人省了多少');
+ok('D76 界面必须把空手率写出来',
+  /空手/.test(uiSrc76),
+  '面板没有空手率 = 玩家派出之前不知道这趟大概率空手');
+ok('D76 在途派遣必须显示这趟的空手率',
+  /trip\.emptyRate/.test(uiSrc76),
+  '等待期玩家不知道回来的概率是多少');
+ok('D76 派遣事件必须报出实际空手率',
+  (() => {
+    const fn = shopSrc76.match(/function sendDispatch[\s\S]*?\n  function /);
+    return fn ? /空手率/.test(fn[0]) : false;
+  })(),
+  '事件只报钱不报概率 = 事后对不了账');
+ok('D76 空手事件必须报出实际空手率',
+  /dispatch_empty[\s\S]{0,600}?空手率/.test(shopSrc76),
+  '空手了不说概率 = 玩家不知道那是运气还是必然');
+ok('D76 契约测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-empty-rate-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D76 变异测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-empty-rate-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D76 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/dispatch-empty-rate-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D76 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:dispatch:empty'] &&
+              pkg.scripts['test:dispatch:empty:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D76 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /dispatch-empty-rate-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

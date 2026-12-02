@@ -1834,6 +1834,58 @@
     return (state.dispatches || []).filter(function (d) { return d && d.status === 'out'; }).length;
   }
 
+  /* 缺陷 D76：空手率的口径只有这一处。
+   *
+   * 空手率由**三层**决定：
+   *   1. 档位基准（tier.emptyHanded）
+   *   2. 委托人标签（武装 -0.08 / 可靠 -0.04 / 不可靠 +0.08）
+   *   3. 在线电力等级（每级 -0.04 个百分点）
+   *
+   * 修之前这三层散在三个地方：
+   *   · _emptyHandedChance(tier) 只管 1 和 3
+   *   · _resolveDispatchReturns 里再加 2
+   *   · 面板上**一个空手率都没有**
+   *
+   * 于是玩家派出之前不知道这趟有多大概率空手，
+   * 空手了也不知道那是运气还是必然。
+   *
+   * 现在三层收到一个函数里，返回**每个委托人的实际空手率**，
+   * 界面、事件、结算三处共用同一个数。
+   *
+   * 【PRNG 契约】这里是纯算术，一个随机数都不抽。 */
+  function _emptyHandedRate(tier, npc) {
+    var base = tier && typeof tier.emptyHanded === 'number' ? tier.emptyHanded : 0.2;
+    /* 电力修正：只算**在线**的等级（燃料耗尽就不算） */
+    var relief = _powerOnline() ? ((_slot('power').level || 0) * DISPATCH_POWER_RELIEF) : 0;
+    var rate = base - relief;
+    /* 标签修正 */
+    var tagDelta = 0;
+    if (NPC && NPC.dispatchEmptyFactor && npc) {
+      var d = NPC.dispatchEmptyFactor({tags: npc.tags || []});
+      if (typeof d === 'number' && isFinite(d)) tagDelta = d;
+    }
+    rate += tagDelta;
+    /* 夹紧：不能低于地板，不能高于 0.95（=1 派遣就完全没意义了），也不能为负 */
+    if (rate < DISPATCH_EMPTY_FLOOR) rate = DISPATCH_EMPTY_FLOOR;
+    if (rate > 0.95) rate = 0.95;
+    /* 【PRNG 契约】这里只做四舍五入，不抽随机数。
+     *
+     * 概率最终是要**给人看的百分比**，
+     * 而浮点减法会留下 0.07999999999999999 这种尾巴 ——
+     * 面板上写 8%，存档里存 0.07999999999999999，
+     * 契约测试再按整数比就对不上（这一条是被契约测试逼出来的）。
+     * 统一取到四位小数：显示、存档、判定三处同一个数。 */
+    rate = Math.round(rate * 10000) / 10000;
+    return {
+      base: base,
+      relief: relief,
+      tagDelta: tagDelta,
+      rate: rate,
+      /* 有没有被标签压过 —— 面板上要写「省了 X 个百分点」 */
+      tagged: tagDelta < 0
+    };
+  }
+
   function _emptyHandedChance(tier) {
     var relief = _powerOnline() ? ((_slot('power').level || 0) * DISPATCH_POWER_RELIEF) : 0;
     return Math.max(DISPATCH_EMPTY_FLOOR, tier.emptyHanded - relief);
@@ -2463,6 +2515,14 @@
      * 存档里存了没人看的东西 —— 这正是缺陷本身。 */
     trip.staminaBase = staminaCost.base;
     trip.staminaFactor = staminaCost.factor;
+    /* 缺陷 D76：这趟的空手率也存下来 ——
+     * 「这趟有多大概率空手」是玩家有权知道的，
+     * 而结算时的空手率取决于**派出那一刻**的电力与标签状态。
+     * 电力等级会变、委托人标签随队走，所以派出时就定下来，
+     * 回来时照这个数判 —— 面板、事件、结算三处同一个口径。 */
+    var emptyRate = _emptyHandedRate(tier, candidate);
+    trip.emptyRate = emptyRate.rate;
+    trip.emptyRateBase = emptyRate.base;
     /* 战利品偏好：品类偏置 + 品质修正。
      * 存成结构化的一小份，随队走一路到 core 的战利品生成那一步。 */
     var bias = (NPC.dispatchLootBias && NPC.dispatchLootBias(candidate)) || {categories: []};
@@ -2475,6 +2535,11 @@
       '支出补给费 ¤' + tier.fee + '，消耗体力 ' + staminaCost.actual + ' 点' +
       (staminaCost.discounted ? '（基准 ' + staminaCost.base + ' 点，省了 ' +
         (staminaCost.base - staminaCost.actual) + ' 点）' : '') +
+      '，空手率 ' + Math.round(emptyRate.rate * 100) + '%' +
+      (emptyRate.tagged
+        ? '（派的是「' + (candidate.tags || []).join('、') + '」这类人，比基准低 ' +
+          Math.round(-emptyRate.tagDelta * 100) + ' 个百分点）'
+        : '') +
       '，预计 ' + tier.days + ' 天后归来。'));
     Core.saveGame(state);
     render();
@@ -2489,24 +2554,23 @@
       if (!dispatch || dispatch.status !== 'returned' || dispatch.resolved) return;
       dispatch.resolved = true;
       var tier = DISPATCH_TIERS[dispatch.destination];
-      var chance = tier ? _emptyHandedChance(tier) : 0.2;
-
-      /* 缺陷 D58：空手率受委托人的标签影响。
+      /* 缺陷 D76：空手率的口径只有 _emptyHandedRate 一处。
        *
-       * 「武装」带着家伙出门、「可靠」这人靠得住 ——
-       * 这两个标签以前在派遣线上也是纯装饰。
-       * 现在它们把空手率往下压，「不可靠」往上抬。
+       * 以前这里现算一遍（档位基准 + 电力修正），
+       * 再在下面加标签修正 —— 而面板上**一个空手率都没有**，
+       * 玩家派出之前不知道这趟大概率空手，
+       * 空手了也不知道那是运气还是必然。
        *
-       * 修正量夹在 [-0.9, +0.9]（NPC.dispatchEmptyFactor 里夹的），
-       * 最终概率还必须落在 [0, 0.95] 里 ——
-       * 空手率不能变成 1（那派遣就完全没有意义了），
-       * 也不能变成负数。 */
-      if (NPC.dispatchEmptyFactor) {
-        var tagDelta = NPC.dispatchEmptyFactor({tags: dispatch.tags || []});
-        if (typeof tagDelta === 'number' && isFinite(tagDelta) && tagDelta !== 0) {
-          chance = Math.max(0, Math.min(0.95, chance + tagDelta));
-        }
-      }
+       * 现在三层（档位基准 / 标签 / 在线电力）都在 _emptyHandedRate 里。
+       *
+       * 判定用**派出那一刻**存下来的 emptyRate：
+       * 电力等级会变（燃料会耗尽），如果回来时重算，
+       * 面板上写的数跟实际判的数就对不上了。
+       * 旧存档没有这个字段（undefined）→ 当场按同一个口径补算一次。 */
+      var rateInfo = (typeof dispatch.emptyRate === 'number' && isFinite(dispatch.emptyRate))
+        ? {rate: dispatch.emptyRate, base: dispatch.emptyRateBase, tagDelta: 0, tagged: false}
+        : _emptyHandedRate(tier, {tags: dispatch.tags || []});
+      var chance = rateInfo.rate;
 
       if (Math.random() < chance) {
         // 空手而归：把这次派遣带回的东西原样撤掉
@@ -2516,7 +2580,11 @@
         var removed = (state.returnedLoot || []).length - kept.length;
         state.returnedLoot = kept;
         state.todayEvents.push(_makeEvent('dispatch_empty', dispatch.npcName + '空手而归',
-          '这趟没有带回任何物资（损失 ¤' + (dispatch.fee || 0) + ' 补给费）。'));
+          '这趟没有带回任何物资（损失 ¤' + (dispatch.fee || 0) + ' 补给费）。' +
+          '这趟的空手率是 ' + Math.round(rateInfo.rate * 100) + '%。' +
+          (rateInfo.tagged
+            ? '（派的是「' + (dispatch.tags || []).join('、') + '」这类人，本来能压低空手率。）'
+            : '（这趟就是档位的基准空手率 —— 派个「武装」或「可靠」的人会低一些。）')));
       } else {
         state.todayEvents.push(_makeEvent('dispatch_return', dispatch.npcName + '带着物资回来了',
           '战利品已送入待领区，记得去基地领取。'));
@@ -7013,8 +7081,17 @@
          * 口径仍然只有 _dispatchStaminaCost 一处，
          * 界面只做查表，不自己算。 */
         var byNpc = {};
+        /* 缺陷 D76：每个委托人各自的空手率也下发。
+         *
+         * 空手率取决于委托人标签（武装 / 可靠 / 不可靠），
+         * 换一个人概率就变了 —— 和体力代价一样，
+         * 面板上必须能按人选出对应的数。
+         *
+         * 口径仍然是 _emptyHandedRate 一处，界面只做查表。 */
+        var emptyByNpc = {};
         dispatchVisitors.forEach(function (npc) {
           byNpc[npc.id] = _dispatchStaminaCost(t, npc).actual;
+          emptyByNpc[npc.id] = _emptyHandedRate(t, npc).rate;
         });
         tiersWithStamina[k] = {
           key: t.key, label: t.label, fee: t.fee, days: t.days,
@@ -7022,7 +7099,11 @@
           staminaBase: c.base,
           stamina: c.actual,
           staminaByNpc: byNpc,
-          staminaDiscount: c.discounted
+          staminaDiscount: c.discounted,
+          /* 缺陷 D76：空手率基准（档位值）与当前选中委托人的实际值 */
+          emptyBase: t.emptyHanded,
+          emptyRate: _emptyHandedRate(t, defaultVisitor).rate,
+          emptyByNpc: emptyByNpc
         };
       });
       UI.renderDispatchPanel(dispatchEl, {
