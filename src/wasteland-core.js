@@ -888,6 +888,84 @@
 
   function _randInt(lo,hi){return lo+Math.floor(Math.random()*(hi-lo+1));}
 
+  /* 缺陷 D77：档位的战利品「长什么样」必须能被问出来。
+   *
+   * 以前 _DISPATCH_LOOT 是模块私有的，于是**只有一个读它的地方**：
+   * _generateDispatchLoot。界面上想告诉玩家
+   * 「这个人擅长挖药品，派去近郊没用（那边一件药都没有）」，
+   * 根本无从下手 —— 战利品表在 core 里，界面在 ui 里，
+   * 两边中间没有桥。
+   *
+   * 于是 D58 那个「按标签偏置战利品」的机制在派出去之前**完全不可见**：
+   *   · 派个「搜索:医疗」的人去近郊 → 偏置静默失效（该档没有药品）
+   *     玩家派出去才发现「他跟个普通人带回的没区别」
+   *   · 派个「可靠」的人 → 品质 +1，夹在档位区间里可能完全没变化
+   *     （近郊品质区间 1–3，可靠 +1 → 2–3，有变化；
+   *       但 sect_outskirts 是 1–2，+1 → 2–2，退化成单点）
+   *
+   * 现在把这个口径导出来（只读，不含随机数）：
+   *   dispatchLootSpec(tierKey) → {categories:{...}, qualityRange:[lo,hi]}
+   * 界面据此告诉玩家「他在这个档位上的专长派不派得上」。
+   *
+   * 【PRNG 契约】这里是纯查表，一个随机数都不抽。 */
+  function dispatchLootSpec(tierKey){
+    var spec=_DISPATCH_LOOT[tierKey]||_DISPATCH_LOOT.suburb;
+    var cats={};
+    var skus=spec.skus||[];
+    for(var i=0;i<skus.length;i++){
+      var sku=ITEM_CATALOG[skus[i]];
+      var cat=sku?sku.category:'';
+      if(!cat)continue;
+      cats[cat]=(cats[cat]||0)+1;
+    }
+    /* 稀有门槛会让槽位整个换成 rare.skus ——
+     * 偏置是**在稀有过滤之后**才叠上去的（见 _generateDispatchLoot），
+     * 所以「派得上」必须把稀有池也算进去：
+     * 一个品类只出现在稀有清单里，它照样能在这趟里被偏置到。 */
+    var rareCats={};
+    var rareSkus=(spec.rare&&spec.rare.skus)||[];
+    for(var j=0;j<rareSkus.length;j++){
+      var rsku=ITEM_CATALOG[rareSkus[j]];
+      var rcat=rsku?rsku.category:'';
+      if(!rcat)continue;
+      rareCats[rcat]=(rareCats[rcat]||0)+1;
+    }
+    return {
+      tierKey:tierKey,
+      categories:cats,
+      categoryList:Object.keys(cats),
+      rareCategories:rareCats,
+      /* allCategories = 普通池 + 稀有池的并集。
+       * 界面要判断「这个人擅长的品类在这个档位派得上吗」，
+       * 用这个并集查表就行 —— 稀有池也算（偏置叠在稀有过滤之后）。 */
+      allCategories:Object.keys(cats).concat(Object.keys(rareCats)).filter(function (c, i, a) {
+        return a.indexOf(c) === i;
+      }),
+      qualityRange:(spec.qualityRange||[]).slice(),
+      rareChance:(spec.rare&&typeof spec.rare.chance==='number')?spec.rare.chance:0
+    };
+  }
+
+  /* 缺陷 D77：某个品类在这个档位上「派得上」吗？
+   *
+   * 偏置的机制在 _biasPool：把偏好品类的 SKU 在池子里多放一份。
+   * 但池子里**一件都没有**的时候它直接原样返回 —— 偏置等于没做。
+   * 这个判断必须和 _biasPool 用同一张表，不能各判各的。
+   *
+   * 稀有池也要算 —— 偏置叠在稀有过滤之后。 */
+  function dispatchTierHasCategory(tierKey,category){
+    var spec=_DISPATCH_LOOT[tierKey]||_DISPATCH_LOOT.suburb;
+    var pools=[spec.skus||[], (spec.rare&&spec.rare.skus)||[]];
+    for(var p=0;p<pools.length;p++){
+      var skus=pools[p];
+      for(var i=0;i<skus.length;i++){
+        var sku=ITEM_CATALOG[skus[i]];
+        if(sku&&sku.category===category)return true;
+      }
+    }
+    return false;
+  }
+
   /* 缺陷 D58：战利品按委托人的偏好**偏置**。
    *
    * 关键约束：**抽取次数一位都不能多**。
@@ -1779,6 +1857,11 @@
      * 导出之后，经济测试可以直接调**真实的**生成器，
      * 期望值只有一个来源。改实现 → 测试立刻红。 */
     _generateDispatchLoot: _generateDispatchLoot,
+    /* 缺陷 D77：档位战利品表的口径要能被界面问到。
+     * 界面上要回答「这个人擅长挖药，派去近郊派得上吗」，
+     * 必须能查这个档位到底出什么货。 */
+    dispatchLootSpec: dispatchLootSpec,
+    dispatchTierHasCategory: dispatchTierHasCategory,
     MACHINE_DEFS: MACHINE_DEFS,
     MACHINE_MAX_LEVEL: MACHINE_MAX_LEVEL,
     machineZoneRows: machineZoneRows,

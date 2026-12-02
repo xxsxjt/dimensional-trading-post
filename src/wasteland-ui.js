@@ -1881,6 +1881,61 @@
      *
      * renderTierRows 在下面用函数声明赋值，这里先占位。 */
     var renderTierRows = null;
+    /* 缺陷 D77：商旅的**派遣后果**面板。
+     *
+     * 以前芯片上只有名字，标签和后果一个字都没有 ——
+     * 而「武装」「可靠」「搜索:医疗」这些标签是真的在跑：
+     * 体力 ×0.7、空手率 -8 个百分点、品质 +1、货更偏向某个品类。
+     *
+     * 现在把选中那个人的标签和逐条后果摆出来。 */
+    var traitPanel = el('div', {class:'wl-dispatch__traits'});
+    /* 缺陷 D77：每个委托人身上的标签与后果摘要（数据来自 shop 下发）。 */
+    function _visitorTraits(v) {
+      var t = (v && v.dispatchTraits) || null;
+      var tags = (v && v.tags) || [];
+      return {
+        tags: tags,
+        staminaFactor: t && typeof t.staminaFactor === 'number' ? t.staminaFactor : null,
+        emptyDelta: t && typeof t.emptyDelta === 'number' ? t.emptyDelta : null,
+        qualityShift: t && typeof t.qualityShift === 'number' ? t.qualityShift : null,
+        lootCategories: (t && t.lootCategories) || [],
+        effects: (t && t.effects) || []
+      };
+    }
+    /* 品类键 → 人话。用 Core.CATEGORY_NAMES，界面不自己抄一份。 */
+    function _catLabel(cat) {
+      var core = window.WastelandCore;
+      return (core && core.CATEGORY_NAMES && core.CATEGORY_NAMES[cat]) || cat;
+    }
+    function _renderTraits() {
+      while (traitPanel.firstChild) traitPanel.removeChild(traitPanel.firstChild);
+      var v = null;
+      for (var i = 0; i < visitors.length; i++) {
+        if (visitors[i].id === chosenId) { v = visitors[i]; break; }
+      }
+      if (!v) return;
+      var tr = _visitorTraits(v);
+      /* 标签本体 */
+      if (tr.tags.length) {
+        var tagRow = el('div', {class:'wl-dispatch__trait-tags'});
+        tr.tags.slice(0, 8).forEach(function (t) {
+          tagRow.appendChild(el('i', {class:'wl-trait-tag'}, t));
+        });
+        traitPanel.appendChild(tagRow);
+      }
+      /* 逐条后果 —— 数字全部来自 shop 下发的 effects，不在这里另算。 */
+      if (tr.effects.length) {
+        var effRow = el('p', {class:'wl-dispatch__trait-eff'});
+        effRow.textContent = '他出门带着这些：' +
+          tr.effects.map(function (e) {
+            return (e.tag || '标签') + ' → ' + (e.text || '');
+          }).join('，') + '。';
+        traitPanel.appendChild(effRow);
+      } else if (tr.tags.length) {
+        traitPanel.appendChild(el('p', {class:'wl-dispatch__trait-eff'},
+          '他身上的标签不影响派遣（空手率、体力、战利品都不变）。'));
+      }
+    }
     visitors.forEach(function (visitor, index) {
       var chip = el('button', {type:'button','data-npc':visitor.id,
         class:'wl-chip' + (index === 0 ? ' wl-chip--on' : ''),
@@ -1898,10 +1953,15 @@
         }
         /* 缺陷 D75：换人 → 重画档次那一排（体力代价变了） */
         if (renderTierRows) renderTierRows();
+        /* 缺陷 D77：换人 → 重画这个人的派遣后果 */
+        _renderTraits();
       });
       chips.appendChild(chip);
     });
     picker.appendChild(chips);
+    /* 缺陷 D77：选中那个人的标签与后果摆在这里。 */
+    picker.appendChild(traitPanel);
+    _renderTraits();
     container.appendChild(picker);
 
     // 选去处
@@ -2008,6 +2068,28 @@
               Math.round((tier.emptyBase - tierEmpty) * 100) + ' 个百分点）';
           }
           metaParts.push(emptyText);
+        }
+        /* 缺陷 D77：这个人的**专长**在这个档位派不派得上。
+         *
+         * 品类偏置的机制在 core 的 _biasPool：把偏好品类的 SKU
+         * 在池子里多放一份（权重 ×2）。但池子里一件都没有的时候，
+         * 它原样返回 —— 偏置**等于没做**。
+         *
+         * 以前这件事没有任何地方说：
+         * 派个「搜索:医疗」的人去近郊（那边一件药都没有），
+         * 界面、事件、战利品生成全都不提 ——
+         * 玩家派出去才发现「他跟个普通人带回的没区别」。
+         *
+         * 现在按档位说清楚：哪些专长用得上、哪些白搭。
+         * 数据来自 shop 下发的 tier.biasByNpc[委托人id]。 */
+        var bias = (tier.biasByNpc && tier.biasByNpc[chosenId]) || null;
+        if (bias && bias.dead && bias.dead.length) {
+          var deadText = '他的「' + bias.dead.map(_catLabel).join('、') +
+            '」专长在这里用不上（这一带没有）';
+          if (bias.useful && bias.useful.length) {
+            deadText += '，只有「' + bias.useful.map(_catLabel).join('、') + '」用得上';
+          }
+          metaParts.push(deadText);
         }
         var meta = el('small', {class:'wl-dispatch__dest-meta'}, metaParts.join(' · '));
         var wrap = el('div', {class:'wl-dispatch__dest-wrap'});

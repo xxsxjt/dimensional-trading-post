@@ -992,6 +992,12 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-dispatch-row__stamina { display: block; font-size: 9px; color: var(--wl-muted); font-variant-numeric: tabular-nums; }
 /* 缺陷 D76：在途队伍这一趟有多大概率空手。 */
 .wl-dispatch-row__empty { display: block; font-size: 9px; color: var(--wl-muted); font-variant-numeric: tabular-nums; }
+/* 缺陷 D77：商旅的派遣后果（标签 + 逐条说明）。
+   以前芯片上只有名字 —— 「武装」「可靠」「搜索:医疗」
+   这些标签真的在跑，却一个字都看不见。 */
+.wl-dispatch__traits { margin-top: 8px; }
+.wl-dispatch__trait-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.wl-dispatch__trait-eff { margin: 0; font-size: 10px; line-height: 1.7; color: #b0c4d1; }
 /* 缺陷 D40：三段闭环提示。只派不卖会亏钱，这句话必须显眼。 */
 .wl-dispatch__loop { margin: 8px 0 0 !important; padding: 7px 9px; font-size: 10px; line-height: 1.7;
   color: var(--wl-text); border-left: 2px solid var(--wl-accent); background: rgba(0, 0, 0, .25); }

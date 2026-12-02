@@ -287,6 +287,7 @@ const TEST_SUITES = [
   ['counter-tag-price-effect-contract', 'tests/counter-tag-price-effect-contract.cjs'],
   ['dispatch-stamina-visibility-contract', 'tests/dispatch-stamina-visibility-contract.cjs'],
   ['dispatch-empty-rate-visibility-contract', 'tests/dispatch-empty-rate-visibility-contract.cjs'],
+  ['dispatch-merchant-trait-visibility-contract', 'tests/dispatch-merchant-trait-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -4962,6 +4963,12 @@ ok('D75 契约必须进默认 test 链',
 const shopSrc76 = src('src/wasteland-shop.js');
 const uiSrc76 = src('src/wasteland-ui.js');
 
+/* D77 的源码切片（复用 D76 的那两个，另加 npc 与 core）。 */
+const shopSrc77 = shopSrc76;
+const uiSrc77 = uiSrc76;
+const npcSrc77 = src('src/wasteland-npc.js');
+const coreSrc77 = src('src/wasteland-core.js');
+
 ok('D76 空手率口径必须由单一函数给出',
   /function _emptyHandedRate\s*\(/.test(shopSrc76),
   '没有单一函数 = 三层修正散在各处，必然脱节');
@@ -5051,6 +5058,119 @@ ok('D76 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /dispatch-empty-rate-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── D77：派遣商旅的标签后果必须看得见 ──────────────────────
+ *
+ * D77 的本体：
+ *   委托人的标签**真的**在跑四件事（体力系数 / 空手率 / 品质 / 品类偏置），
+ *   但派遣面板的芯片上**只有名字** —— 标签一个字都没有。
+ *   更糟的一层：品类偏置在某些档位会**静默失效**
+ *   （core 的 _biasPool 在池子里没有该品类时原样返回），
+ *   而这件事没有任何地方说。
+ */
+ok('D77 派遣后果必须有单一真值源',
+  /function dispatchTagSummary\s*\(/.test(npcSrc77) &&
+  /dispatchTagSummary\s*:\s*dispatchTagSummary/.test(npcSrc77),
+  '四维后果要合成一处 —— 否则界面只能显示标签的名字');
+ok('D77 真值源必须走既有的四个既有函数',
+  (() => {
+    const i = npcSrc77.indexOf('function dispatchTagSummary');
+    if (i < 0) return false;
+    const body = npcSrc77.slice(i, i + 1200);
+    return /dispatchStaminaFactor\s*\(\s*npc\s*\)/.test(body) &&
+           /dispatchEmptyFactor\s*\(\s*npc\s*\)/.test(body) &&
+           /dispatchQualityFactor\s*\(\s*npc\s*\)/.test(body) &&
+           /dispatchLootBias\s*\(\s*npc\s*\)/.test(body);
+  })(),
+  '自己另算一套 = 两处口径迟早走散');
+ok('D77 真值源必须带逐标签明细',
+  (() => {
+    const i = npcSrc77.indexOf('function dispatchTagSummary');
+    if (i < 0) return false;
+    const body = npcSrc77.slice(i, i + 3000);
+    return /effects/.test(body) &&
+           /kind\s*:\s*'stamina'/.test(body) &&
+           /kind\s*:\s*'empty'/.test(body) &&
+           /kind\s*:\s*'quality'/.test(body) &&
+           /kind\s*:\s*'loot'/.test(body);
+  })(),
+  '只给合计数 = 玩家看不出「哪个标签贡献了什么」');
+ok('D77 真值源不许抽随机数（PRNG 契约）',
+  (() => {
+    const i = npcSrc77.indexOf('function dispatchTagSummary');
+    if (i < 0) return false;
+    return !/Math\.random\s*\(/.test(npcSrc77.slice(i, i + 3000));
+  })(),
+  '抽随机数会把种子流往后推');
+ok('D77 面板数据必须下发标签与后果',
+  /tags:\s*tags,/.test(shopSrc77) && /dispatchTraits:\s*\{/.test(shopSrc77),
+  '不下发 = 界面拿不到');
+ok('D77 面板数据必须带逐档位的偏置可用性',
+  /biasByNpc:\s*biasByNpc,/.test(shopSrc77),
+  '偏置失效这件事必须能被界面知道');
+ok('D77 界面必须把标签渲染成徽章',
+  /wl-trait-tag/.test(uiSrc77) && /dispatch__trait-tags/.test(uiSrc77),
+  '标签不摆出来 = 玩家还是不知道他是谁');
+ok('D77 界面必须写出逐条后果',
+  /他出门带着这些/.test(uiSrc77),
+  '只写标签名字 = 玩家不知道那标签有什么用');
+ok('D77 界面必须说出「这个专长在这里用不上」',
+  /用不上/.test(uiSrc77),
+  '偏置静默失效不说 = 玩家派出去才发现白搭');
+ok('D77 界面必须在换人之后重画后果',
+  /_renderTraits\s*\(\s*\)/.test(uiSrc77),
+  '换人不重画 = 屏幕上写的是上一个人的后果');
+ok('D77 core 必须能回答「这个档位出什么品类」',
+  /function dispatchLootSpec\s*\(/.test(coreSrc77) &&
+  /dispatchLootSpec\s*:\s*dispatchLootSpec/.test(coreSrc77),
+  '战利品表锁在 core 私有 = 界面无从判断偏置派不派得上');
+ok('D77 core 必须能回答「这个品类在这个档位派得上吗」',
+  /function dispatchTierHasCategory\s*\(/.test(coreSrc77) &&
+  /dispatchTierHasCategory\s*:\s*dispatchTierHasCategory/.test(coreSrc77),
+  '必须能查 —— 而且得跟 _biasPool 同源');
+ok('D77 品类判定必须查真实战利品表（不许另抄一份清单）',
+  (() => {
+    const i = coreSrc77.indexOf('function dispatchTierHasCategory');
+    if (i < 0) return false;
+    const body = coreSrc77.slice(i, i + 900);
+    return /_DISPATCH_LOOT/.test(body) && /ITEM_CATALOG/.test(body);
+  })(),
+  '另抄一份清单 = 迟早跟 _biasPool 走散');
+ok('D77 品类名必须翻成人话',
+  /CATEGORY_NAMES/.test(shopSrc77),
+  '露出 medicine 这种英文键 = 玩家看不懂');
+ok('D77 契约测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-merchant-trait-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D77 变异测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-merchant-trait-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D77 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/dispatch-merchant-trait-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D77 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:dispatch:trait'] &&
+              pkg.scripts['test:dispatch:trait:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D77 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /dispatch-merchant-trait-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

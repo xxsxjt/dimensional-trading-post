@@ -343,19 +343,38 @@ test('D76: 换人以后，空手率那一行必须跟着变', function () {
   ]);
   const host = makeNode('div');
   s.window.WastelandUI.renderDispatchPanel(host, s.callbacks.dispatchData, s.callbacks.dispatch);
-  const before = [];
-  collectText(host, before);
-  const beforeAll = before.join(' | ');
+  /* 只看**档位那一行**（wl-dispatch__dest-meta）——
+   * 整个面板的文字会因为「派谁」那块（D77 的商旅特征面板）而变化，
+   * 拿全panel 比对会把这个断言变成空的。 */
+  function tierMetas() {
+    const rows = [];
+    (function walk(n) {
+      if (!n) return;
+      if (n.className && String(n.className).indexOf('wl-dispatch__dest-meta') >= 0) {
+        rows.push(n.textContent || '');
+      }
+      (n.children || []).forEach(walk);
+    })(host);
+    return rows;
+  }
+  const beforeRows = tierMetas();
+  assert.ok(beforeRows.length >= 2, '必须渲染出档位行 —— 实测：' + beforeRows.length);
+  const beforeAll = beforeRows.join(' | ');
+  /* 甲带「武装」→ 空手率比基准低 8 个百分点；
+   * 乙没标签 → 就是基准。两者必须不一样。
+   * 用**深入禁区**这一档验（基准 35%）：近郊的基准只有 12%，
+   * 减 8 个百分点会撞上下限 5%，数值不直观。 */
+  assert.ok(/空手 27%/.test(beforeAll),
+    '甲（武装）的深入禁区空手率必须是 35% - 8 = 27% —— 实测：' + beforeAll);
   /* 点第二颗芯片（乙） */
-  const chip = host.children.length ? null : null;
   const chips = findChips(host);
   assert.ok(chips && chips.npc_1, '必须渲染出委托人的芯片');
   chips.npc_1.click();
-  const after = [];
-  collectText(host, after);
-  const afterAll = after.join(' | ');
+  const afterAll = tierMetas().join(' | ');
   assert.notEqual(beforeAll, afterAll,
-    '换人以后界面必须重画（否则屏上写着甲的空手率，派出去的是乙）');
+    '换人以后档位那一行必须重画（否则屏上写着甲的空手率，派出去的是乙）');
+  assert.ok(/空手 35%/.test(afterAll),
+    '乙（无标签）的深入禁区空手率必须是基准 35% —— 实测：' + afterAll);
   assert.ok(/空手/.test(afterAll), '换人以后还是必须有「空手」');
 });
 

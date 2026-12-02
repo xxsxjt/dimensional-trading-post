@@ -1802,6 +1802,22 @@
   var DISPATCH_EMPTY_FLOOR = 0.05;   // 空手概率下限
   var DISPATCH_POWER_RELIEF = 0.04;  // 每级在线电力降低 4 个百分点
 
+  /* 缺陷 D77：阵营标签在派遣面板上要排掉。
+   *
+   * 阵营（执法派 / 黑市派 / 拾荒者群体 / 势力派系 / 中立）
+   * 已经由世界标记和声望面板体现了，混在个性标签里
+   * 只会把真正有后果的标签（「武装」「可靠」「搜索:医疗」）淹掉。
+   *
+   * 这张表以 NPC.FACTIONS 为准 —— 拿不到就退回一份硬编码的（一样）。
+   * 跟 ui 侧的 FACTION_LABEL_SET 是同一份名单。
+   *
+   * 注意：NPC 是模块初始化时才赋值的，
+   * 所以这个名单必须**延迟取** —— 写在模块顶层会拿到 undefined。 */
+  function _dispatchFactionLabels() {
+    if (NPC && NPC.FACTIONS && NPC.FACTIONS.length) return NPC.FACTIONS;
+    return ['执法派', '黑市派', '拾荒者群体', '势力派系', '中立'];
+  }
+
   /* 派遣名额上限 = 1 + 电力等级。
    *
    * 关键：这个上限**必须跟着「电力在线」走**，不是跟着「装了没装」走。
@@ -1889,6 +1905,54 @@
   function _emptyHandedChance(tier) {
     var relief = _powerOnline() ? ((_slot('power').level || 0) * DISPATCH_POWER_RELIEF) : 0;
     return Math.max(DISPATCH_EMPTY_FLOOR, tier.emptyHanded - relief);
+  }
+
+  /* 缺陷 D77：委托人身上的**派遣后果**摘要。
+   *
+   * 口径只有 NPC.dispatchTagSummary 一处 —— 它把
+   * 体力系数 / 空手率偏移 / 品质偏移 / 擅长品类
+   * 这四维合成一个结构体，还带上**逐标签**的明细。
+   *
+   * 以前这四维分散在四个函数里，没有任何地方把它们合起来，
+   * 于是界面上「武装」「可靠」「搜索:医疗」这些标签
+   * 一个字都看不到 —— 机制在跑，玩家看不见。
+   *
+   * 【PRNG 契约】纯查表，一个随机数都不抽。 */
+  function _dispatchTagSummary(npc) {
+    var summary = (NPC && NPC.dispatchTagSummary)
+      ? NPC.dispatchTagSummary(npc)
+      : null;
+    if (!summary) {
+      summary = {
+        staminaFactor: NPC && NPC.dispatchStaminaFactor ? NPC.dispatchStaminaFactor(npc) : 1,
+        emptyDelta: 0, qualityShift: 0, lootCategories: [], effects: []
+      };
+    }
+    /* 品类名要翻成人话（medicine → 药品）。
+     *
+     * npc 模块不知道品类表 —— 它只管标签语义。
+     * 而 Core.CATEGORY_NAMES 就在这儿，所以由 shop 这一层翻译，
+     * 不在 ui 里另抄一份（抄一份就会走散，D61 的教训）。 */
+    function _catName(c) {
+      return (Core && Core.CATEGORY_NAMES && Core.CATEGORY_NAMES[c]) || c;
+    }
+    var fixed = (summary.effects || []).map(function (e) {
+      if (e.kind === 'loot' && e.value && e.value.length) {
+        var names = e.value.map(_catName);
+        return {
+          tag: e.tag, kind: e.kind, value: e.value,
+          text: '更常带回 ' + names.join('、')
+        };
+      }
+      return e;
+    });
+    return {
+      staminaFactor: summary.staminaFactor,
+      emptyDelta: summary.emptyDelta,
+      qualityShift: summary.qualityShift,
+      lootCategories: summary.lootCategories || [],
+      effects: fixed
+    };
   }
 
   // ── 体力（playerSkill.health）──────────────────────────────
@@ -7093,6 +7157,30 @@
           byNpc[npc.id] = _dispatchStaminaCost(t, npc).actual;
           emptyByNpc[npc.id] = _emptyHandedRate(t, npc).rate;
         });
+        /* 缺陷 D77：这个档位上「每个人的专长派不派得上」。
+         *
+         * 偏置的机制在 core 的 _biasPool：把偏好品类的 SKU 在池子里多放一份。
+         * 但池子里一件都没有的时候它原样返回 —— 偏置**等于没做**。
+         *
+         * 以前这件事**没有任何地方说**：
+         * 派个「搜索:医疗」的人去近郊（那边一件药都没有），
+         * 界面、事件、战利品生成全都不提 —— 玩家派出去才发现
+         * 「他跟个普通人带回的没区别」。
+         *
+         * 现在按档位算出「这个人哪些专长在这里派得上」，
+         * 界面据此提示。口径与 core 的 _biasPool 同源
+         * （Core.dispatchTierHasCategory），不许自己另判。 */
+        var biasByNpc = {};
+        dispatchVisitors.forEach(function (npc) {
+          var summary = _dispatchTagSummary(npc);
+          var cats = summary.lootCategories || [];
+          var useful = [], dead = [];
+          cats.forEach(function (c) {
+            if (Core.dispatchTierHasCategory(t.key, c)) useful.push(c);
+            else dead.push(c);
+          });
+          biasByNpc[npc.id] = {useful: useful, dead: dead};
+        });
         tiersWithStamina[k] = {
           key: t.key, label: t.label, fee: t.fee, days: t.days,
           emptyHanded: t.emptyHanded, world: t.world,
@@ -7103,7 +7191,49 @@
           /* 缺陷 D76：空手率基准（档位值）与当前选中委托人的实际值 */
           emptyBase: t.emptyHanded,
           emptyRate: _emptyHandedRate(t, defaultVisitor).rate,
-          emptyByNpc: emptyByNpc
+          emptyByNpc: emptyByNpc,
+          /* 缺陷 D77：按档位 × 按委托人的「专长派不派得上」 */
+          biasByNpc: biasByNpc,
+          /* 这个档位本身的品质区间 —— 品质偏移夹在区间里，
+           * 夹完没变就是没变化，界面要能说出来。 */
+          qualityRange: (Core.dispatchLootSpec ? (Core.dispatchLootSpec(t.key).qualityRange) : null)
+        };
+      });
+      /* 缺陷 D77：每个委托人身上的**派遣后果**必须下发给界面。
+       *
+       * 以前 visitors 直接把 todayNPCs 里的对象丢给界面，
+       * 界面拿到的 npc.tags 里写着「武装」「可靠」「搜索:医疗」，
+       * 但它**一个都没用** —— 芯片上只有名字。
+       *
+       * 现在下发 dispatchTraits：
+       *   · tags   —— 标签本身（哪些个性）
+       *   · summary —— 逐标签的后果（体力/空手率/品质/擅长品类）
+       *   · lootCategories —— 擅长品类（界面要拿它跟档位对照）
+       *
+       * 口径只有 _dispatchTagSummary 一处。 */
+      var dispatchVisitorViews = dispatchVisitors.map(function (npc) {
+        var summary = _dispatchTagSummary(npc);
+        /* 个性标签（排除阵营标签与内部鉴定标签 —— 那两类跟派遣无关）。
+         * 跟柜台侧的过滤规则一致：FACTION_LABEL_SET 在 ui 侧，
+         * 这里按同样的名单排掉。 */
+        var tags = (npc.tags || []).filter(function (t) {
+          return typeof t === 'string' &&
+            t.indexOf('鉴定专家:') !== 0 &&
+            _dispatchFactionLabels().indexOf(t) === -1;
+        });
+        return {
+          id: npc.id,
+          name: npc.name,
+          label: npc.label,
+          role: npc.role,
+          tags: tags,
+          dispatchTraits: {
+            staminaFactor: summary.staminaFactor,
+            emptyDelta: summary.emptyDelta,
+            qualityShift: summary.qualityShift,
+            lootCategories: summary.lootCategories || [],
+            effects: summary.effects || []
+          }
         };
       });
       UI.renderDispatchPanel(dispatchEl, {
@@ -7115,7 +7245,7 @@
         powerOnline:   _powerOnline(),
         stamina:       _stamina(),
         staminaMax:    STAMINA_MAX,
-        visitors:      dispatchVisitors
+        visitors:      dispatchVisitorViews
       }, { onSend: sendDispatch });
     }
 

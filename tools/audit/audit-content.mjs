@@ -297,6 +297,59 @@ if (!/空手/.test(uiCode))
 if (!/trip\.emptyRate/.test(uiCode))
   add('warn', 'dispatch', '在途派遣不显示这趟的空手率 —— 等待期玩家不知道回来的概率是多少');
 
+/* ── 7d. 缺陷 D77：派遣商旅的标签后果必须看得见 ──────────────────
+ *
+ * 委托人的标签**真的**在跑四件事：
+ *   · 高体力 → 体力 ×0.7
+ *   · 武装/可靠/不可靠 → 空手率 ∓
+ *   · 可靠/不可靠/擅长搜索 → 带回的货品质 ±1
+ *   · 擅长XX搜索/搜索:XX → 战利品偏向某个品类（权重 ×2）
+ *
+ * 但派遣面板的芯片上**只有名字** —— 标签和后果一个字都没有。
+ *
+ * 更糟的一层：品类偏置在**某些档位会静默失效** ——
+ * core 的 _biasPool 在池子里一件该品类的货都没有时原样返回，
+ * 偏置等于没做。而这个事实没有任何地方说：
+ * 「搜索:医疗」的人派去近郊（那边一件药都没有）= 白搭。 */
+const summaryFn77 = npcCode.match(/function dispatchTagSummary[\s\S]*?\n  \}/);
+if (!summaryFn77) {
+  add('error', 'dispatch', '没有 dispatchTagSummary —— 派遣标签的四维后果散在各处，界面没法合成');
+} else {
+  if (!/dispatchStaminaFactor\s*\(\s*npc\s*\)/.test(summaryFn77[0]))
+    add('error', 'dispatch', 'dispatchTagSummary 没有调 dispatchStaminaFactor —— 体力后果会跟实际扣费对不上');
+  if (!/dispatchEmptyFactor\s*\(\s*npc\s*\)/.test(summaryFn77[0]))
+    add('error', 'dispatch', 'dispatchTagSummary 没有调 dispatchEmptyFactor —— 空手率后果会跟实际判定对不上');
+  if (!/dispatchQualityFactor\s*\(\s*npc\s*\)/.test(summaryFn77[0]))
+    add('error', 'dispatch', 'dispatchTagSummary 没有调 dispatchQualityFactor —— 品质后果会跟实际战利品对不上');
+  if (!/dispatchLootBias\s*\(\s*npc\s*\)/.test(summaryFn77[0]))
+    add('error', 'dispatch', 'dispatchTagSummary 没有调 dispatchLootBias —— 品类偏置后果会跟实际战利品对不上');
+  if (/Math\.random\s*\(/.test(summaryFn77[0]))
+    add('error', 'dispatch', 'dispatchTagSummary 抽了随机数 —— 它是纯查表，抽数会把种子流往后推');
+  if (!/effects/.test(summaryFn77[0]))
+    add('warn', 'dispatch', 'dispatchTagSummary 没有逐标签明细 —— 玩家看不出「哪个标签贡献了什么」');
+}
+/* 面板数据必须下发标签与后果 */
+if (!/dispatchTraits\s*:/.test(shopCode))
+  add('error', 'dispatch', '派遣面板没有下发委托人的标签后果 —— 机制在跑，界面一个字都拿不到');
+if (!/tags\s*:\s*tags,/.test(shopCode))
+  add('error', 'dispatch', '派遣面板没有下发委托人的标签');
+/* 界面必须看得见 */
+if (!/wl-trait-tag/.test(uiCode))
+  add('error', 'dispatch', '派遣面板不显示委托人的标签 —— 玩家不知道派的是个什么人');
+if (!/他出门带着这些/.test(uiCode))
+  add('error', 'dispatch', '派遣面板不显示标签的逐条后果 —— 玩家知道「可靠」两个字，不知道它有什么用');
+if (!/用不上/.test(uiCode))
+  add('error', 'dispatch', '派遣面板不提示「这个专长在这个档位用不上」 —— 偏置静默失效不说，玩家派出去才发现白搭');
+/* 偏置失效的判定必须与 _biasPool 同源 */
+if (!/function dispatchTierHasCategory/.test(coreCode))
+  add('error', 'dispatch', 'core 没有 dispatchTierHasCategory —— 界面无从判断某个专长在这个档位派不派得上');
+else {
+  const hasFn77 = coreCode.match(/function dispatchTierHasCategory[\s\S]*?\n  \}/);
+  if (hasFn77 && !/_DISPATCH_LOOT/.test(hasFn77[0]))
+    add('error', 'dispatch', 'dispatchTierHasCategory 没查 _DISPATCH_LOOT —— 另抄一份清单，迟早跟 _biasPool 走散');
+}
+/* 派得上的档位不许判成派不上 —— 由契约测试实测（见 tests/dispatch-merchant-trait-visibility-contract.cjs） */
+
 /* ── 8. NPC 标签系统是否接入主循环 ───────────────────────── */
 const tagReads = (shopCode.match(/\.tags\b/g) || []).length;
 console.log('[npc] shop.js 中 .tags 读取 ' + tagReads + ' 次');

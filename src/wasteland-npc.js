@@ -788,6 +788,76 @@
     return {categories: cats};
   }
 
+  /* 缺陷 D77：派遣标签的**后果**必须能一句话说清。
+   *
+   * 以前这些后果分散在四个函数里（dispatchStaminaFactor /
+   * dispatchEmptyFactor / dispatchQualityFactor / dispatchLootBias），
+   * 每个只管一维，而**没有任何一个函数把它们合起来**。
+   *
+   * 结果是：界面上要么不显示，要么只能显示标签的名字。
+   * 玩家在派遣面板上看到一颗写着「老山猫」的芯片，
+   * 不知道他空手率低 4 个百分点、带回的货品质高 1 级、
+   * 而且挖药比一般人熟练 —— 这些**全是真的**，一个都看不见。
+   *
+   * 现在合成一个结构化摘要（纯查表，不抽随机数）：
+   *   {
+   *     staminaFactor: 0.7,          // 体力乘数（<1 = 更省）
+   *     emptyDelta: -0.08,           // 空手率偏移
+   *     qualityShift: 1,             // 品质偏移
+   *     lootCategories: ['medicine'],// 擅长的品类
+   *     effects: [ {tag:'武装', kind:'empty', value:-0.08, text:'空手率 -8 个百分点'}, ... ]
+   *   }
+   *
+   * effects 是**逐标签**的明细 —— 跟 D74 柜台侧的 tagBreakdown 一个路子：
+   * 玩家要看到「哪个标签贡献了什么」，而不是一个合计数。
+   *
+   * 【PRNG 契约】纯查表，一个随机数都不抽。 */
+  function dispatchTagSummary(npc) {
+    var tags = (npc && npc.tags) || [];
+    var summary = {
+      staminaFactor: dispatchStaminaFactor(npc),
+      emptyDelta: dispatchEmptyFactor(npc),
+      qualityShift: dispatchQualityFactor(npc),
+      lootCategories: dispatchLootBias(npc).categories,
+      effects: []
+    };
+    for (var i = 0; i < tags.length; i++) {
+      var tag = tags[i];
+      var eff = TAG_EFFECTS[tag];
+      if (!eff) continue;
+      if (typeof eff.dispatchStamina === 'number') {
+        summary.effects.push({
+          tag: tag, kind: 'stamina', value: eff.dispatchStamina,
+          text: '体力 ×' + eff.dispatchStamina.toFixed(2)
+        });
+      }
+      if (typeof eff.dispatchEmpty === 'number') {
+        var pct = Math.round(eff.dispatchEmpty * 100);
+        summary.effects.push({
+          tag: tag, kind: 'empty', value: eff.dispatchEmpty,
+          text: '空手率 ' + (pct > 0 ? '+' : '') + pct + ' 个百分点'
+        });
+      }
+      if (typeof eff.dispatchQuality === 'number') {
+        var q = eff.dispatchQuality;
+        summary.effects.push({
+          tag: tag, kind: 'quality', value: q,
+          text: '带回的货品质 ' + (q > 0 ? '+' : '') + q + ' 级'
+        });
+      }
+      var cats = [];
+      if (eff.lootCategory) cats.push(eff.lootCategory);
+      if (eff.lootCategory2) cats.push(eff.lootCategory2);
+      if (cats.length) {
+        summary.effects.push({
+          tag: tag, kind: 'loot', value: cats.slice(),
+          text: '更常带回 ' + cats.join('、')
+        });
+      }
+    }
+    return summary;
+  }
+
   // ── 5. createReputation() ────────────────────────────────────────────────
   // FACTIONS 定义在上面（与 ROLE_FACTION_TAG 同一张表）。
 
@@ -1042,6 +1112,10 @@
     dispatchEmptyFactor:dispatchEmptyFactor,
     dispatchQualityFactor:dispatchQualityFactor,
     dispatchLootBias:dispatchLootBias,
+    /* 缺陷 D77：派遣标签后果的**合并摘要**。
+     * 界面要显示「这个人带着什么好处出门」，
+     * 必须有一个把所有派遣侧标签效果合起来的入口。 */
+    dispatchTagSummary:dispatchTagSummary,
     createReputation:createReputation,
     applyEffect:applyEffect,
     // 阵营表必须导出：静态审计要靠它核对
