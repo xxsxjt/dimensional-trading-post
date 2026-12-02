@@ -1857,6 +1857,24 @@
           }
           info.appendChild(el('small', {class:'wl-dispatch-row__empty'}, emptyLine));
         }
+        /* 缺陷 D78：这趟带回的货是什么品质 —— 等待期就该知道。
+         *
+         * 存的是**实际区间**（偏移被夹过之后的结果），
+         * 不是笼统的「+1 级」。旧存档没有这两个字段（undefined），
+         * 所以要容错。 */
+        if (trip.qualityEffective && trip.qualityEffective.length >= 2) {
+          var qLine = '货品质 ' + _qRangeText(trip.qualityEffective);
+          if (trip.qualityBase && trip.qualityBase.length >= 2 &&
+              (trip.qualityBase[0] !== trip.qualityEffective[0] ||
+               trip.qualityBase[1] !== trip.qualityEffective[1])) {
+            qLine += '（基准 ' + _qRangeText(trip.qualityBase) + '）';
+            if (trip.qualityCollapsed) qLine += '，这一带只能这样';
+            else if (trip.qualityClamped) {
+              qLine += '，' + (trip.qualityEffective[1] > trip.qualityBase[1] ? '顶端' : '底端') + '那档没变';
+            }
+          }
+          info.appendChild(el('small', {class:'wl-dispatch-row__quality'}, qLine));
+        }
         row.appendChild(info);
         row.appendChild(el('span', {class:'wl-dispatch-row__status'}, statusLabels[trip.status] || trip.status || '—'));
         container.appendChild(row);
@@ -1906,6 +1924,14 @@
     function _catLabel(cat) {
       var core = window.WastelandCore;
       return (core && core.CATEGORY_NAMES && core.CATEGORY_NAMES[cat]) || cat;
+    }
+    /* 缺陷 D78：品质区间 → 人话。
+     * 单点写「2 级」，区间写「2-3 级」——
+     * 「必然 2 级」和「2 到 3 级之间」是两件不同的事，不能写成同一个形状。 */
+    function _qRangeText(r) {
+      if (!r || r.length < 2) return '?';
+      if (r[0] === r[1]) return r[0] + ' 级';
+      return r[0] + '-' + r[1] + ' 级';
     }
     function _renderTraits() {
       while (traitPanel.firstChild) traitPanel.removeChild(traitPanel.firstChild);
@@ -2090,6 +2116,45 @@
             deadText += '，只有「' + bias.useful.map(_catLabel).join('、') + '」用得上';
           }
           metaParts.push(deadText);
+        }
+        /* 缺陷 D78：这个档位带回的货**是什么品质**。
+         *
+         * 以前面板上只有「品质 +1 级」这种**偏移量**说法（来自 D77 的逐条后果），
+         * 但：
+         *   1. 档位自己的品质区间**从来没写过** ——
+         *      玩家不知道派去近郊会带回 1–3 级的货还是 3–5 级的货；
+         *   2. 偏移是被夹在档位区间里的 ——
+         *      sect_outskirts 基准 [1,2]，「可靠」+1 → [2,2]（**必然 2 级**）；
+         *      deepzone 基准 [2,5]，「可靠」+1 → [3,5]（顶端那档一点没涨）。
+         *      同一个「可靠」在两个档位是两件完全不同的事，
+         *      而面板上写的是同一句「+1 级」。
+         *
+         * 现在把**实际区间**写出来，并说明夹取：
+         *   「品质 2-3 级（基准 1-3，靠得住 +1 级）」
+         *   「品质 2 级（基准 1-2，这一带只能这样，靠得住 +1 级）」
+         *
+         * 数据来自 shop 下发的 tier.qualityByNpc[委托人id]，
+         * 口径是 core 的 dispatchQualityRange。 */
+        var qual = (tier.qualityByNpc && tier.qualityByNpc[chosenId]) || null;
+        if (qual && qual.effective && qual.base) {
+          var qText = '品质 ' + _qRangeText(qual.effective);
+          /* 只有当这个人的标签真的改了品质时才提偏移 —— */
+          /* 没改的人（shift=0）只报区间，不说「+0 级」。 */
+          if (qual.shift) {
+            var up = qual.shift > 0;
+            qText += '（基准 ' + _qRangeText(qual.base) + '，' +
+              (up ? '好' : '差') + ' ' + Math.abs(qual.shift) + ' 级';
+            if (qual.collapsed) {
+              /* 塌成单点 —— 承诺比「±1 级」强得多 */
+              qText += '，这一带只能这样';
+            } else if (qual.clamped) {
+              /* 被夹 —— 区间顶端（或底端）那档的货一点没变。
+               * 方向要说清楚：+1 被夹的是**顶端**，-1 被夹的是**底端**。 */
+              qText += '，但' + (up ? '顶端' : '底端') + '那档没变';
+            }
+            qText += '）';
+          }
+          metaParts.push(qText);
         }
         var meta = el('small', {class:'wl-dispatch__dest-meta'}, metaParts.join(' · '));
         var wrap = el('div', {class:'wl-dispatch__dest-wrap'});

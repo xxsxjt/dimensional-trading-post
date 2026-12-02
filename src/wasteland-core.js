@@ -966,6 +966,70 @@
     return false;
   }
 
+  /* 缺陷 D78：品质偏移被档位区间夹住之后，**实际**是什么区间？
+   *
+   * 生成逻辑（_generateDispatchLoot）里，品质是这么算的：
+   *     quality = randInt(range[0], range[1])
+   *     quality += qualityShift
+   *     if (quality < range[0]) quality = range[0]   ← 夹回下限
+   *     if (quality > range[1]) quality = range[1]   ← 夹回上限
+   *
+   * 也就是说**偏移被夹在档位自己的品质区间里**。
+   * 这不是 bug —— D58 就有注释说明「档位的品质区间是那条档位的性质，
+   * 不该被人的标签改掉」。但**夹到什么程度，从来没人说**：
+   *
+   *   · 区间宽度 1（sect_outskirts [1,2]）：
+   *       「可靠」+1 → [2,2]  = 品质是**确定的**，必然 2 级
+   *       「不可靠」-1 → [1,1] = 必然 1 级
+   *     这比「+1 级」强得多，也差得多。
+   *   · 区间宽度 > 1：
+   *       deepzone [2,5] +1 → 2→3, 3→4, 4→5, 5→5（夹回上限）
+   *     也就是**区间顶端那一档的货一点没涨** ——
+   *     「可靠」在这里实际只值 +0.5 级（期望值口径）。
+   *
+   * 界面上写的却是「带回的货品质 +1 级」——
+   * 那是**偏移量**，不是**实际区间**，数字对不上。
+   *
+   * 现在把这个口径导出来（纯算术，不抽随机数）：
+   *   dispatchQualityRange(tierKey, qualityShift)
+   *     → {base:[lo,hi], effective:[lo,hi], shifted:bool,
+   *        collapsed:bool, clamped:bool, effectValue:number}
+   *
+   * effectValue 是**期望口径**的实际收益：
+   *   基准期望 = (base[0]+base[1])/2
+   *   实际期望 = (effective[0]+effective[1])/2
+   *   effectValue = 实际期望 - 基准期望
+   * 夹成单点时 effectValue 是 ±1（满额），被夹时是 ±0.5 —— 一目了然。
+   *
+   * 【PRNG 契约】纯算术，一个随机数都不抽。 */
+  function dispatchQualityRange(tierKey, qualityShift) {
+    var spec=_DISPATCH_LOOT[tierKey]||_DISPATCH_LOOT.suburb;
+    var range=spec.qualityRange||[1,3];
+    var base=[range[0],range[1]];
+    var shift=(typeof qualityShift==='number'&&isFinite(qualityShift))?qualityShift:0;
+    var eff=[base[0]+shift,base[1]+shift];
+    if(eff[0]<base[0])eff[0]=base[0];
+    if(eff[1]>base[1])eff[1]=base[1];
+    var baseMean=(base[0]+base[1])/2;
+    var effMean=(eff[0]+eff[1])/2;
+    return {
+      tierKey:tierKey,
+      base:base,
+      effective:eff,
+      shift:shift,
+      /* 偏移完全没生效（夹回后区间跟基准一模一样） */
+      dead:(eff[0]===base[0]&&eff[1]===base[1]&&shift!==0),
+      /* 塌成单点 —— 品质是确定的，不是「区间」 */
+      collapsed:(eff[0]===eff[1]),
+      /* 被夹 —— 区间宽度比基准窄 */
+      clamped:(eff[1]-eff[0])<(base[1]-base[0]),
+      /* 期望口径的实际收益（可能是 0.5 这种「只值一半」的数） */
+      effectValue:Math.round((effMean-baseMean)*100)/100,
+      baseMean:baseMean,
+      effectiveMean:effMean
+    };
+  }
+
   /* 缺陷 D58：战利品按委托人的偏好**偏置**。
    *
    * 关键约束：**抽取次数一位都不能多**。
@@ -1862,6 +1926,10 @@
      * 必须能查这个档位到底出什么货。 */
     dispatchLootSpec: dispatchLootSpec,
     dispatchTierHasCategory: dispatchTierHasCategory,
+    /* 缺陷 D78：品质偏移被夹住之后的**实际**区间。
+     * 界面要能说出「这个人在这个档位带回的货到底是几级」，
+     * 而不只是笼统的「+1 级」。 */
+    dispatchQualityRange: dispatchQualityRange,
     MACHINE_DEFS: MACHINE_DEFS,
     MACHINE_MAX_LEVEL: MACHINE_MAX_LEVEL,
     machineZoneRows: machineZoneRows,

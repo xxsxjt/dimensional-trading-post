@@ -288,6 +288,7 @@ const TEST_SUITES = [
   ['dispatch-stamina-visibility-contract', 'tests/dispatch-stamina-visibility-contract.cjs'],
   ['dispatch-empty-rate-visibility-contract', 'tests/dispatch-empty-rate-visibility-contract.cjs'],
   ['dispatch-merchant-trait-visibility-contract', 'tests/dispatch-merchant-trait-visibility-contract.cjs'],
+  ['dispatch-quality-range-visibility-contract', 'tests/dispatch-quality-range-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -5171,6 +5172,120 @@ ok('D77 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /dispatch-merchant-trait-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── 5d. 缺陷 D78：派遣的品质必须说清楚「实际是几级」 ────────────
+ *
+ * D58 接上了「可靠 / 不可靠 / 擅长搜索 → 品质 ±1 级」。
+ * D77 把它写到了界面上（「带回的货品质 +1 级」）。
+ *
+ * 但 core 里品质是**夹在档位区间里**的：
+ *   sect_outskirts 基准 [1,2]，「可靠」+1 → [2,2]（**必然 2 级**）
+ *   deepzone 基准 [2,5]，「可靠」+1 → [3,5]（顶端那档一点没涨）
+ *
+ * 界面报的是**偏移量**，不是**实际值** ——
+ * 同一个「可靠」在两个档位是两件完全不同的事，界面写的是同一句。
+ * 而且档位自己的品质区间在派遣面板上从来没写过。
+ */
+const coreSrc78 = src('src/wasteland-core.js');
+const shopSrc78 = src('src/wasteland-shop.js');
+const uiSrc78 = src('src/wasteland-ui.js');
+
+ok('D78 core 必须导出实际品质区间的真值源',
+  /function dispatchQualityRange\s*\(/.test(coreSrc78) &&
+  /dispatchQualityRange\s*:\s*dispatchQualityRange/.test(coreSrc78),
+  '实际区间要有唯一出处 —— 不许各算各的');
+ok('D78 真值源必须复刻 core 的夹取逻辑（与 _generateDispatchLoot 同源）',
+  (() => {
+    const i = coreSrc78.indexOf('function dispatchQualityRange');
+    if (i < 0) return false;
+    const body = coreSrc78.slice(i, i + 1600);
+    return /if\s*\(\s*eff\[0\]\s*<\s*base\[0\]\s*\)\s*eff\[0\]\s*=\s*base\[0\]/.test(body) &&
+           /if\s*\(\s*eff\[1\]\s*>\s*base\[1\]\s*\)\s*eff\[1\]\s*=\s*base\[1\]/.test(body) &&
+           /_DISPATCH_LOOT/.test(body) && /qualityRange/.test(body);
+  })(),
+  '夹取逻辑另抄一份 = 界面说的和实际判的会走散');
+ok('D78 真值源必须标出「塌成单点」与「被夹」',
+  (() => {
+    const i = coreSrc78.indexOf('function dispatchQualityRange');
+    if (i < 0) return false;
+    const body = coreSrc78.slice(i, i + 1600);
+    return /collapsed/.test(body) && /clamped/.test(body);
+  })(),
+  '不标出来 = 界面没法说「这一带只能这样」');
+ok('D78 真值源不许抽随机数（PRNG 契约）',
+  (() => {
+    const i = coreSrc78.indexOf('function dispatchQualityRange');
+    if (i < 0) return false;
+    return !/Math\.random\s*\(/.test(coreSrc78.slice(i, i + 1600));
+  })(),
+  '抽随机数会把种子流往后推');
+ok('D78 面板数据必须下发每个档位的实际品质区间',
+  /qualityByNpc/.test(shopSrc78) && /qualityRange/.test(shopSrc78),
+  '档位的品质区间从来没下发给界面');
+ok('D78 面板数据必须用 core 的真值源算实际区间',
+  /Core\.dispatchQualityRange\s*\(\s*t\.key\s*,/.test(shopSrc78),
+  'shop 不许自己另算一套夹取');
+ok('D78 面板数据必须下发「塌成单点」与「被夹」的事实',
+  /collapsed:\s*qr\.collapsed/.test(shopSrc78) && /clamped:\s*qr\.clamped/.test(shopSrc78),
+  '不下发 = 界面没法区分「必然」和「区间」');
+ok('D78 界面必须写出实际品质区间',
+  /品质\s*'\s*\+\s*_qRangeText/.test(uiSrc78) && /_qRangeText/.test(uiSrc78),
+  '界面报的是偏移量 +1 级，不是实际区间');
+ok('D78 界面必须写出基准区间',
+  /基准\s*'\s*\+\s*_qRangeText\(qual\.base\)/.test(uiSrc78),
+  '不写基准 = 玩家不知道自己省了多少');
+ok('D78 界面必须说明「这一带只能这样」（塌成单点）',
+  /这一带只能这样/.test(uiSrc78),
+  '宗门山外的品质是确定的 —— 必须说出来');
+ok('D78 界面必须说明被夹的方向（顶端/底端那档没变）',
+  /那档没变/.test(uiSrc78),
+  '只说被夹不说方向 = 玩家不知道哪一端没变');
+ok('D78 界面必须把单点写成单点',
+  (() => {
+    const i = uiSrc78.indexOf('function _qRangeText');
+    if (i < 0) return false;
+    const body = uiSrc78.slice(i, i + 400);
+    return /r\[0\]\s*===\s*r\[1\]/.test(body);
+  })(),
+  '「必然 2 级」和「2-3 级」是两件事，不能写成同一个形状');
+ok('D78 派出时必须把实际品质区间存进存档',
+  /trip\.qualityEffective\s*=/.test(shopSrc78) && /trip\.qualityBase\s*=/.test(shopSrc78),
+  '不存 = 在途那一行写不出来');
+ok('D78 在途派遣必须显示这趟的品质',
+  /wl-dispatch-row__quality/.test(uiSrc78) && /trip\.qualityEffective/.test(uiSrc78),
+  '等待期就该知道回来的货是几级');
+ok('D78 契约测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-quality-range-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D78 变异测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-quality-range-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D78 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/dispatch-quality-range-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D78 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:dispatch:quality'] &&
+              pkg.scripts['test:dispatch:quality:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D78 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /dispatch-quality-range-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

@@ -2592,6 +2592,24 @@
     var bias = (NPC.dispatchLootBias && NPC.dispatchLootBias(candidate)) || {categories: []};
     var qShift = (NPC.dispatchQualityFactor && NPC.dispatchQualityFactor(candidate)) || 0;
     trip.bias = { categories: bias.categories || [], quality: qShift };
+    /* 缺陷 D78：这趟带回的货**是什么品质**，在派出这一刻就定下来。
+     *
+     * 品质偏移会被夹在档位区间里：
+     *   sect_outskirts 基准 [1,2]，「可靠」+1 → [2,2]（必然 2 级）
+     *   deepzone 基准 [2,5]，「可靠」+1 → [3,5]（顶端那档没涨）
+     * 而 D77 界面上写的是笼统的「+1 级」—— 那是偏移量不是实际值。
+     *
+     * 现在把**实际区间**随队存下来，
+     * 在途那一行就能写出「这趟带回 N-M 级的货」。 */
+    var qRange = Core.dispatchQualityRange
+      ? Core.dispatchQualityRange(destination, qShift)
+      : null;
+    if (qRange) {
+      trip.qualityBase = qRange.base.slice();
+      trip.qualityEffective = qRange.effective.slice();
+      trip.qualityClamped = !!qRange.clamped;
+      trip.qualityCollapsed = !!qRange.collapsed;
+    }
     if (!Array.isArray(state.dispatches)) state.dispatches = [];
     state.dispatches.push(trip);
 
@@ -7181,6 +7199,32 @@
           });
           biasByNpc[npc.id] = {useful: useful, dead: dead};
         });
+        /* 缺陷 D78：按档位 × 按委托人的**实际品质区间**。
+         *
+         * 品质偏移（可靠 +1 / 不可靠 -1）会被夹在档位自己的品质区间里，
+         * 夹完可能只剩一半、甚至塌成单点：
+         *   sect_outskirts 基准 [1,2]，「可靠」+1 → [2,2]
+         *   deepzone       基准 [2,5]，「可靠」+1 → [3,5]
+         *
+         * 口径用 core 的 dispatchQualityRange（与 _generateDispatchLoot
+         * 同一套夹取），shop 不自己另算一套。 */
+        var qualityByNpc = {};
+        dispatchVisitors.forEach(function (npc) {
+          var summary = _dispatchTagSummary(npc);
+          var shift = summary.qualityShift || 0;
+          var qr = Core.dispatchQualityRange
+            ? Core.dispatchQualityRange(t.key, shift)
+            : null;
+          qualityByNpc[npc.id] = qr ? {
+            base: qr.base,
+            effective: qr.effective,
+            shift: qr.shift,
+            dead: qr.dead,
+            collapsed: qr.collapsed,
+            clamped: qr.clamped,
+            effectValue: qr.effectValue
+          } : null;
+        });
         tiersWithStamina[k] = {
           key: t.key, label: t.label, fee: t.fee, days: t.days,
           emptyHanded: t.emptyHanded, world: t.world,
@@ -7196,7 +7240,18 @@
           biasByNpc: biasByNpc,
           /* 这个档位本身的品质区间 —— 品质偏移夹在区间里，
            * 夹完没变就是没变化，界面要能说出来。 */
-          qualityRange: (Core.dispatchLootSpec ? (Core.dispatchLootSpec(t.key).qualityRange) : null)
+          qualityRange: (Core.dispatchLootSpec ? (Core.dispatchLootSpec(t.key).qualityRange) : null),
+          /* 缺陷 D78：按档位 × 按委托人的**实际品质区间**。
+           *
+           * 品质偏移是被夹在档位区间里的：
+           *   sect_outskirts 基准 [1,2]，「可靠」+1 → [2,2]（必然 2 级）
+           *   deepzone 基准 [2,5]，「可靠」+1 → [3,5]（顶端那档没涨）
+           * 界面如果只写「品质 +1 级」，那是**偏移量**不是**实际值** ——
+           * 同一个「可靠」在两个档位是两件完全不同的事，界面却写同一句。
+           *
+           * 口径用 core 的 dispatchQualityRange（与 _generateDispatchLoot
+           * 同一套夹取逻辑），shop 不自己另算。 */
+          qualityByNpc: qualityByNpc
         };
       });
       /* 缺陷 D77：每个委托人身上的**派遣后果**必须下发给界面。
