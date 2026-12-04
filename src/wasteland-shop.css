@@ -894,6 +894,9 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 
 .wl-offer-shelf { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--wl-rule); }
 .wl-offer-shelf__title { margin-bottom: 8px; font-size: 12px; font-weight: 650; color: var(--wl-amber); }
+/* 缺陷 D82：仿品率提示 —— 前期唯一进货来源有 10% 的概率是仿品，
+   这个赌注的规模必须写在货架上，不能让玩家自己猜。 */
+.wl-offer-shelf__risk { margin: 0 0 10px; font-size: 10px; line-height: 1.6; color: #ff9aa8; opacity: .92; }
 .wl-offer-row { display: flex; align-items: center; gap: 12px; padding: 9px 11px; border: 1px solid var(--wl-rule); border-radius: 5px; background: #132330; }
 .wl-offer-row + .wl-offer-row { margin-top: 8px; }
 .wl-offer-icon { flex: 0 0 auto; font-size: 20px; line-height: 1; }

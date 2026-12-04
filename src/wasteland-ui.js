@@ -554,6 +554,40 @@
     if (carried.length) {
       var shelf = el('section', {class:'wl-offer-shelf'});
       shelf.appendChild(el('h3', {class:'wl-offer-shelf__title'}, npc.name + ' 带来的货'));
+      /* 缺陷 D82：仿品率必须写在货架上。
+       *
+       * 商旅带来的货**每一件都有 10% 的概率是仿品** ——
+       * 而这是前期**唯一的进货来源**。
+       * 界面上从来没写过这件事，于是玩家既不知道有假货，
+       * 也不知道一柜子货里大概有几件是假的、买满会亏多少。
+       *
+       * D41 刻意封掉了「看价格就知道真假」那条漏底（那是对的），
+       * 但它把**唯一剩下的那条信息通路**（明说仿品率）一起封了 ——
+       * 玩家现在只能赌。
+       *
+       * 所以明说三件事：
+       *   ① 他带来的货里有仿品（概率）；
+       *   ② 一件假货卖出去只值 35%（亏 65%）；
+       *   ③ 买满这一柜的期望损失是多少。
+       *
+       * 数据来自商店下发的 visitorFakeChance（与真正判真伪的那一处同源）。 */
+      if (Number.isFinite(s.visitorFakeChance) && s.visitorFakeChance > 0) {
+        var fc = s.visitorFakeChance;
+        /* 折价口径也来自商店（界面不许硬编码 0.35），
+         * 拿不到就退回 1.0（不谎报损失）。 */
+        var fp = Number.isFinite(s.fakeSellFactor) ? s.fakeSellFactor : 1;
+        var totalPieces = carried.reduce(function (a, o) { return a + (o.qty || 1); }, 0);
+        var expectedFake = totalPieces * fc;
+        var expectedLoss = expectedFake * (1 - fp);
+        var fakeLine = el('p', {class:'wl-offer-shelf__risk'});
+        fakeLine.textContent = '他带来的货里有 ' + Math.round(fc * 100) + '% 的概率是仿品' +
+          '（' + totalPieces + ' 件里期望 ' + expectedFake.toFixed(1) + ' 件是假的）' +
+          '。假货只能按 ' + Math.round(fp * 100) + '% 的价出手，等于每件假货亏 ' +
+          Math.round((1 - fp) * 100) + '%' +
+          '，买齐这一柜期望损失约 ' + Math.round(expectedLoss * 100) + '% 的货值。' +
+          '买回来自己查，第一次免费。';
+        shelf.appendChild(fakeLine);
+      }
       carried.forEach(function (offer) {
         var conf = typeConf(offer.category);
         var margin = offer.listPrice > 0

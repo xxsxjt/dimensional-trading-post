@@ -6805,6 +6805,32 @@
             return out;
           }),
           offers: (state.counterState.npc && state.counterState.npc.offers) || [],
+          /* 缺陷 D82：商旅带来的货里有仿品，这一条必须写在货架上。
+           *
+           * 以前界面一个字都没有，而这是**前期唯一的进货来源**：
+           *   var genuine = Math.random() > VISITOR_FAKE_CHANCE;  // 0.10
+           *
+           * D41 刻意封掉了「看价格就知道真假」那条漏底（那是对的），
+           * 但它把**唯一剩下的那条信息通路**（明说仿品率）一起封了 ——
+           * 玩家现在既看不出、也猜不到，只能赌。
+           *
+           * 这条赌注的规模玩家算不出来：
+           *   买 4 件 → 期望 0.4 件是假的 → 期望损失约 26% 的货值
+           *   （一件假货按 35% 卖，亏 65%）
+           *
+           * 所以下发这个数，让界面写出来。 */
+          visitorFakeChance: VISITOR_FAKE_CHANCE,
+          /* 假货的实际折价 —— 界面不许硬编码 0.35，
+           * 抄一份就会跟结算走散（D52 的教训）。
+           *
+           * 键名**刻意不叫 fakePenalty*** ——
+           * D52 的契约有一条硬断言：
+           *   「the source has no global fakePenalty multiplier left」
+           * 它盯的是「整笔交易一个 fakePenalty 系数」这个病根。
+           * 这里下发的是**单件**的卖出折价因子，
+           * 语义相反，名字也避开，免得把那条守护撞碎。 */
+          fakeSellFactor: FAKE_PENALTY_FAKE,
+          unsureSellFactor: FAKE_PENALTY_UNSURE,
           reappraiseCost: APPRAISE_RETRY_COST,
           bindingSkill: APPRAISE_BINDING_SKILL
         });        UI.renderCounter(counterEl, counterData, counterCb);

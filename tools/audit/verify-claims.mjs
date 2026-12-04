@@ -292,6 +292,7 @@ const TEST_SUITES = [
   ['dispatch-loot-odds-visibility-contract', 'tests/dispatch-loot-odds-visibility-contract.cjs'],
   ['machine-fail-rate-contract', 'tests/machine-fail-rate-contract.cjs'],
   ['machine-fail-output-contract', 'tests/machine-fail-output-contract.cjs'],
+  ['visitor-fake-chance-visibility-contract', 'tests/visitor-fake-chance-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -5593,6 +5594,111 @@ ok('D81 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /machine-fail-output-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── 缺陷 D82：商旅带来的货里有 10% 是仿品，界面上必须看得见 ──
+ *
+ * 缺陷形状：
+ *   shop 的 _generateVisitorOffers 里：
+ *     var genuine = Math.random() > VISITOR_FAKE_CHANCE;   // 0.10
+ *   —— **上门商旅带来的每一件货，都有 10% 的概率是仿品**，
+ *   而这是**前期唯一的进货来源**。
+ *
+ *   界面上一个字都没有：货架只写品类 / 品质 / 剩 N 件 / 要价 / 市场价 / 转手%。
+ *
+ *   D41 刻意封掉了「看价格就知道真假」那条漏底（那是对的），
+ *   但它把**唯一剩下的那条信息通路**（明说仿品率）一起封了 ——
+ *   玩家现在既看不出、也猜不到，只能赌。
+ *
+ *   而这条赌注的规模玩家算不出来：
+ *     买 4 件 → 期望 0.4 件是假的 → 期望损失约 26% 的货值。
+ *
+ * 还要守住：折价口径也不许硬编码（D52 的教训），
+ * 且不许把概率泄露到**单件**上（那会破掉 D41 的封堵）。 */
+const shopSrc82 = src('src/wasteland-shop.js');
+const uiSrc82 = src('src/wasteland-ui.js');
+ok('D82 仿品率必须定义在 shop',
+  /var\s+VISITOR_FAKE_CHANCE\s*=\s*0?\.\d+/.test(shopSrc82),
+  '没有定义 = 概率从哪来都不知道');
+ok('D82 判真伪的那一处必须走 VISITOR_FAKE_CHANCE',
+  (() => {
+    const m = shopSrc82.match(/var\s+genuine\s*=\s*([^;]+);/);
+    return !!m && /VISITOR_FAKE_CHANCE/.test(m[1]);
+  })(),
+  '判定写死另一个数 = 界面写的仿品率是假的');
+ok('D82 shop 必须下发仿品率与折价',
+  /visitorFakeChance\s*:\s*VISITOR_FAKE_CHANCE/.test(shopSrc82) &&
+  /fakeSellFactor\s*:\s*FAKE_PENALTY_FAKE/.test(shopSrc82) &&
+  /unsureSellFactor\s*:\s*FAKE_PENALTY_UNSURE/.test(shopSrc82),
+  '不下发 = 界面拿不到');
+ok('D82 界面必须从下发数据取仿品率与折价',
+  /s\.visitorFakeChance/.test(uiSrc82) && /s\.fakeSellFactor/.test(uiSrc82),
+  '界面自己抄一份 = 口径会跟结算走散');
+ok('D82 界面不许硬编码折价（期望损失不许写死 0.35）',
+  (() => {
+    const code = uiSrc82.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    const i = code.indexOf('expectedLoss');
+    if (i < 0) return false;
+    return !/0\.35/.test(code.slice(Math.max(0, i - 600), i + 400));
+  })(),
+  '硬编码 = 改一个数就静默走散');
+ok('D82 界面必须写出仿品率',
+  /概率是仿品/.test(uiSrc82),
+  '不写 = 玩家不知道有假货');
+ok('D82 界面必须写出假货的折价与亏损',
+  /的价出手/.test(uiSrc82) && /每件假货亏/.test(uiSrc82),
+  '不写 = 玩家算不出赌注多大');
+ok('D82 界面必须写出期望损失',
+  /期望损失约/.test(uiSrc82) && /expectedLoss/.test(uiSrc82),
+  '不写 = 玩家买满一柜也不知道会亏多少');
+ok('D82 界面必须对老存档兜底（拿不到就不许编）',
+  /Number\.isFinite\(s\.visitorFakeChance\)/.test(uiSrc82),
+  '拿不到就编一个 = 谎报');
+ok('D82 不许把概率泄露到单件上（D41 的封堵不能被破）',
+  (() => {
+    const code = uiSrc82.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    if (/offer\.[a-zA-Z]*chance/.test(code)) return false;
+    const s = code.indexOf('他带来的货');
+    const e = code.indexOf('renderSlots', s);
+    if (s < 0) return true;
+    const seg = code.slice(s, e > 0 ? e : s + 4000);
+    const tags = (seg.match(/meta\.appendChild/g) || []).length;
+    const batch = seg.indexOf('概率是仿品');
+    const each = seg.indexOf('carried.forEach');
+    return tags <= 5 && (batch < 0 || batch < each);
+  })(),
+  '逐件标概率 = 玩家一眼看出哪件是假的，D41 白做了');
+ok('D82 契约测试文件存在',
+  existsSync(resolve(root, 'tests/visitor-fake-chance-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D82 变异测试文件存在',
+  existsSync(resolve(root, 'tests/visitor-fake-chance-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D82 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/visitor-fake-chance-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D82 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:visitor:fakechance'] &&
+              pkg.scripts['test:visitor:fakechance:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D82 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /visitor-fake-chance-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
