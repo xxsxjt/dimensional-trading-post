@@ -294,6 +294,7 @@ const TEST_SUITES = [
   ['machine-fail-output-contract', 'tests/machine-fail-output-contract.cjs'],
   ['visitor-fake-chance-visibility-contract', 'tests/visitor-fake-chance-visibility-contract.cjs'],
   ['market-shock-duration-visibility-contract', 'tests/market-shock-duration-visibility-contract.cjs'],
+  ['counter-bid-multiplier-visibility-contract', 'tests/counter-bid-multiplier-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -1909,7 +1910,7 @@ const coreSrc27 = stripComments(src('src/wasteland-core.js'));
 const retIdx = shopSrc27.indexOf('function _returnCounterItems');
 ok('D27 _returnCounterItems 必须存在', retIdx >= 0, '柜台退货函数不见了');
 if (retIdx >= 0) {
-  const fn = shopSrc27.slice(retIdx, retIdx + 900);
+  const fn = shopSrc27.slice(retIdx, retIdx + 2200);
   ok('D27 _returnCounterItems 必须报出滞留件数',
     /stranded/.test(fn) && /return\s*\{\s*returned:\s*returned\s*,\s*stranded:\s*stranded\s*\}/.test(fn),
     '不报 stranded = 结算只能说「全退进去了」');
@@ -2087,7 +2088,15 @@ ok('D33 基地界面必须显示累计失窃',
   ok('D34 柜台态度必须由基线乘心情得出',
     /baseline\s*\*\s*mood/.test(shopSrc27), '柜台态度与「他是谁」无关');
   ok('D34 柜台态度必须夹在合理区间',
-    /Math\.max\(0\.5,\s*Math\.min\(2,/.test(shopSrc27),
+    (() => {
+      /* 夹紧必须走常量，且常量本身必须是 0.5 / 2.0 ——
+       * 「有没有夹紧」与「夹在哪」是两件事，这里两件都查。
+       * （D84 把这两个数提到了模块根，内联的写法也是允许的。） */
+      if (!/var\s+COUNTER_ATTITUDE_MIN\s*=\s*0\.5/.test(shopSrc27)) return false;
+      if (!/var\s+COUNTER_ATTITUDE_MAX\s*=\s*2\.0/.test(shopSrc27)) return false;
+      return /Math\.max\(COUNTER_ATTITUDE_MIN,\s*Math\.min\(COUNTER_ATTITUDE_MAX,/.test(shopSrc27) ||
+             /Math\.max\(0\.5,\s*Math\.min\(2,/.test(shopSrc27);
+    })(),
     '跑飞了 = 出价能算出离谱的价');
 }
 
@@ -5837,6 +5846,192 @@ ok('D83 契约必须进默认 test 链',
     return /market-shock-duration-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
+
+/* ── D84：柜台出价公式有八个乘数，界面只解释了其中两个 ─────────
+ *
+ * shop 的 evaluateCounterOffer 里，最终出价是八个乘数相乘：
+ *
+ *   var multiplier = npc.premium * cs.attitude * wantBonus * bulkBonus *
+ *                    agedBonus * negotiateBonus * tagBonus.multiplier * repFactor;
+ *
+ *   ① npc.premium      身份定价   1.00~1.45（拾荒者 → 散修，差 45%）
+ *   ② cs.attitude      今日态度   角色基线 × 当日心情（±5%）
+ *   ③ wantBonus        达成率加成 1.00~1.30
+ *   ④ bulkBonus        整单批发   ×1.25
+ *   ⑤ agedBonus        陈年酒加成 ×1.30（藏家 + 陈年 >10 天）
+ *   ⑥ negotiateBonus   议价本事   1.00~1.06
+ *   ⑦ tagBonus.multiplier 标签系数   D74 已可见
+ *   ⑧ repFactor        声誉系数       D62 已可见
+ *
+ * 而柜台上玩家能看到的只有 ⑦⑧。①②③④⑤⑥ —— 一个字都没提。
+ *
+ * 后果是具体的：
+ *   · 技能面板写着「嘴皮子越利，出价越高」，柜台上从不说它加了多少；
+ *   · 陈年酒 +30% 完全隐形，玩家把酒放十天再卖给藏家，多拿三却不知道；
+ *   · 「整单凑齐，出价含批发加成」说了加成的存在，不说它是 ×1.25；
+ *   · 同一批货，藏家给你 ×1.40 的身份定价、拾荒者只给 ×1.00 ——
+ *     而这件事玩家看不到，于是「这批货该卖给谁」根本没法回答。
+ *
+ * 修法（口径单一来源）：八个乘数写进柜台状态（cs.priceBreakdown），
+ * 界面只负责显示，不许自己另算一套。
+ *
+ * 这一轮和前面几轮一样：不光查源码结构，还要**真的跑一遍变异套件**。 */
+const shopSrc84 = src('src/wasteland-shop.js');
+const uiSrc84 = src('src/wasteland-ui.js');
+const cssSrc84 = src('src/wasteland-shop.css');
+const code84 = shopSrc84.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
+const uiCode84 = uiSrc84.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
+
+ok('D84 八个乘数必须写成命名常量',
+  /var\s+COUNTER_WANT_BONUS_MAX\s*=\s*0\.3/.test(code84) &&
+  /var\s+COUNTER_BULK_BONUS\s*=\s*1\.25/.test(code84) &&
+  /var\s+COUNTER_AGED_BONUS\s*=\s*1\.30/.test(code84) &&
+  /var\s+COUNTER_AGED_DAYS\s*=\s*10/.test(code84) &&
+  /var\s+COUNTER_NEGOTIATE_MAX\s*=\s*0\.06/.test(code84),
+  '没有常量 = 公式、界面、测试三处各写一份，走散只是时间问题');
+ok('D84 出价公式里的乘数必须走常量（不许硬编码）',
+  /var\s+bulkBonus\s*=.*\?\s*COUNTER_BULK_BONUS\s*:\s*1\.0/.test(code84) &&
+  /var\s+wantBonus\s*=\s*1\.0\s*\+\s*COUNTER_WANT_BONUS_MAX\s*\*/.test(code84) &&
+  /var\s+negotiateBonus\s*=\s*1\s*\+\s*COUNTER_NEGOTIATE_MAX\s*\*/.test(code84) &&
+  /agedDays\s*>\s*COUNTER_AGED_DAYS/.test(code84) &&
+  /agedBonus\s*=\s*AGED_BONUS/.test(code84),
+  '硬编码 = 改一个数就静默走散');
+ok('D84 出价公式必须还是那八项（不许偷偷加减一项）',
+  (() => {
+    const m = code84.match(/var multiplier = ([\s\S]*?);/);
+    if (!m) return false;
+    const names = m[1].split('*').map(s => s.trim()).filter(Boolean);
+    return names.length === 8;
+  })(),
+  '八项是这一刀的核心：少一项 = 玩家少一个可判断的依据');
+ok('D84 分解必须由单一函数产出（界面不许抄一份）',
+  /function\s+_priceBreakdown/.test(code84) &&
+  /return\s+_priceBreakdown\(npc,\s*\{/.test(code84) &&
+  /cs\.priceBreakdown\s*=\s*priceBreakdown/.test(code84),
+  '两处各写一份 = 早晚有一处不跟公式走');
+ok('D84 分解里必须有全部八项且顺序固定',
+  (() => {
+    const keys = ['premium', 'attitude', 'wantBonus', 'bulkBonus', 'agedBonus', 'negotiate', 'tag', 'rep'];
+    const idx = keys.map(k => code84.indexOf("key: '" + k + "'"));
+    if (!idx.every(v => v >= 0)) return false;
+    for (let i = 1; i < idx.length; i++) if (idx[i] <= idx[i - 1]) return false;
+    return true;
+  })(),
+  '少一项 = 少一个可判断的依据；顺序错 = 最重要的那项不在最前');
+ok('D84 分解的值必须来自出价公式用的那几个变量',
+  (() => {
+    const m = code84.match(/var priceBreakdown = _priceBreakdown\(npc,\s*\{([\s\S]*?)\}\);/);
+    if (!m) return false;
+    const body = m[1];
+    const pairs = {
+      premium: /premium:\s*npc\.premium/,
+      attitude: /attitude:\s*cs\.attitude/,
+      wantBonus: /wantBonus:\s*wantBonus/,
+      bulkBonus: /bulkBonus:\s*bulkBonus/,
+      agedBonus: /agedBonus:\s*agedBonus/,
+      negotiate: /negotiate:\s*negotiateBonus/,
+      tag: /tag:\s*tagBonus\.multiplier/,
+      rep: /rep:\s*repFactor/
+    };
+    return Object.keys(pairs).every(k => pairs[k].test(body));
+  })(),
+  '界面显示的数和真正乘进公式的数不是同一个 = 玩家被界面骗了');
+ok('D84 商旅上台那一刻就要摆出分解（摆货前就该看得见）',
+  /state\.counterState\.priceBreakdown\s*=\s*_baselineBreakdown\(npc\)/.test(code84),
+  '摆完货才知道 = 玩家没法在摆货前判断「该跟谁谈」');
+ok('D84 摆货前的基准分解必须走同一个函数',
+  /function\s+_baselineBreakdown/.test(code84) &&
+  /_baselineBreakdown[\s\S]{0,900}return\s+_priceBreakdown\(npc,\s*\{/.test(code84),
+  '自己另抄一份 = 摆货前和摆货后两套口径');
+ok('D84 摆货前的达成率加成必须是「无缺口」的 1.30',
+  /wantBonus:\s*1\.0\s*\+\s*COUNTER_WANT_BONUS_MAX\s*\*\s*1\.0/.test(code84),
+  '写死 1.0 = 玩家以为「凑齐了也不加价」');
+ok('D84 摆货前的议价加成必须跟着技能走',
+  /negotiate:\s*1\s*\+\s*COUNTER_NEGOTIATE_MAX\s*\*\s*\(negotiateSkill\s*\/\s*100\)/.test(code84),
+  '写死 1.0 = 技能在柜台上白练');
+ok('D84 界面必须读柜台下发的分解',
+  /priceBreakdown/.test(uiCode84),
+  '界面不读 = 分解只是摆设');
+ok('D84 界面不许自己算这些乘数（只显示，不另算）',
+  (() => {
+    const i = uiCode84.indexOf('priceBreakdown');
+    if (i < 0) return false;
+    const body = uiCode84.slice(i, i + 2000);
+    return !/1\.25|1\.30|1\.06|\b0\.3\b|\b0\.06\b/.test(body);
+  })(),
+  '界面自己抄一份 = 公式改了就只有界面没跟上');
+ok('D84 界面必须写出总乘数（八项相乘的结果）',
+  /reduce\(function\s*\(acc/.test(uiCode84) && /一共值原来的/.test(uiSrc84),
+  '不写总乘数 = 玩家得自己拿计算器');
+ok('D84 陈年酒的门槛天数必须说清楚',
+  /agedBonusDays/.test(uiSrc84) && /放满/.test(uiSrc84),
+  '不说门槛 = 玩家永远不知道酒该放多久');
+ok('D84 陈年加成生效时必须说「已经算进价里」',
+  /已经算进价里/.test(uiSrc84),
+  '只提「陈年」两个字 = 玩家不知道这一行是在解释当前出价');
+ok('D84 陈年的门槛与倍数不许在界面写死',
+  (() => {
+    const i = uiCode84.indexOf('agedBonusPotential');
+    if (i < 0) return false;
+    const body = uiCode84.slice(Math.max(0, i - 800), i + 800);
+    return !/1\.30/.test(body);
+  })(),
+  '写死 = 门槛改了界面没跟上');
+ok('D84 分解区的样式必须存在（不是死样式）',
+  /\.wl-counter-price\b/.test(cssSrc84) && /\.wl-counter-price__value\b/.test(cssSrc84),
+  '整套 CSS 是死样式 = 界面其实什么都没画');
+ok('D84 界面用的类名必须与 CSS 对得上',
+  (() => {
+    const m = uiSrc84.match(/el\('div',\s*\{class:\s*'(wl-counter-price)'\}\)/);
+    if (!m) return false;
+    const esc = m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('\\.' + esc + '(?![\\w-])').test(cssSrc84);
+  })(),
+  '类名对不上 = 那一块拿不到样式，看着像没写');
+ok('D84 柜台清空时必须把分解一起清掉',
+  (() => {
+    const a = (code84.match(/cs\.priceBreakdown\s*=\s*\[\]/g) || []).length;
+    const b = (code84.match(/counterState\.priceBreakdown\s*=\s*\[\]/g) || []).length;
+    return a + b >= 3;
+  })(),
+  '不清 = 下一位商旅上台时带着上一位的身份定价');
+ok('D84 旧存档读档后必须补齐新字段',
+  /if\s*\(!Array\.isArray\(state\.counterState\.priceBreakdown\)\)/.test(code84) &&
+  /if\s*\(!Number\.isFinite\(state\.counterState\.agedBonusPotential\)/.test(code84),
+  '不补 = 老存档读档直接崩');
+ok('D84 契约测试文件存在',
+  existsSync(resolve(root, 'tests/counter-bid-multiplier-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D84 变异测试文件存在',
+  existsSync(resolve(root, 'tests/counter-bid-multiplier-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D84 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/counter-bid-multiplier-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D84 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:counter:bid:mult'] &&
+              pkg.scripts['test:counter:bid:mult:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D84 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /counter-bid-multiplier-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
 
 /* 6c. 报告声明的「audit:verify 项数」必须等于本脚本自身的检查项数
 

@@ -11,6 +11,28 @@
   var host           = null;
   var selectedItemId = null;
 
+  /* ── 缺陷 D84：柜台出价公式的八个乘数，写成命名常量 ────────────
+   *
+   * 柜台出价 = 总估值 × 身份定价 × 今日态度 × 清单达成率
+   *           × 整单加成 × 陈年加成 × 议价本事 × 标签 × 名声
+   *
+   * 这八项以前有六项从来没在界面上露过面（D84 的本体）。
+   * 写死它们的地方有三处：出价公式、界面文案、契约测试 ——
+   * 三处各写一份就有一处会走散。
+   *
+   * 所以在这里定一份**命名常量**，公式与文案都从这里取。
+   *
+   * 【PRNG 契约】这些都是常量，不涉及随机数。 */
+  var COUNTER_PREMIUM_DEFAULT = 1.0;  /* 身份定价的兜底 */
+  var COUNTER_WANT_BONUS_MAX  = 0.3;  /* 达成率加成最多 +30% */
+  var COUNTER_BULK_BONUS      = 1.25; /* 凑齐整单的批发加成 */
+  var COUNTER_AGED_BONUS      = 1.30; /* 陈年酒加成 */
+  var COUNTER_AGED_DAYS       = 10;   /* 陈年多少天才算陈 */
+  var COUNTER_NEGOTIATE_MAX   = 0.06; /* 议价本事最多 +6% */
+  var COUNTER_ATTITUDE_MIN    = 0.5;  /* 今日态度的下限 */
+  var COUNTER_ATTITUDE_MAX    = 2.0;  /* 今日态度的上限 */
+  var AGED_BONUS              = COUNTER_AGED_BONUS;
+
   // ── 物品类目颜色映射（供 adaptGrid 使用）─────────────────────
   var CATEGORY_COLOR = {
     water:     '#79c7ee',
@@ -3576,7 +3598,14 @@
         /* 缺陷 D62：声誉系数。与标签规则一样**一开始就存在** ——
          * 以前这里没有它，商旅刚上台时它是 undefined，
          * 界面读到 undefined 就把「为什么这个价低」整条咽下去了。 */
-        repFactor:       1.0
+        repFactor:       1.0,
+        /* 缺陷 D84：出价公式的八项分解。与上面一样一开始就存在 ——
+         * 商旅刚上台时柜台上就要摆出「他本人给你多少倍」。 */
+        priceBreakdown:  [],
+        agedBonusActive: false,
+        agedBonusPotential: 1.0,
+        agedBonusDays: 10,
+        agedBonusReady:  false
       },
       /* 缺陷 D36：连续欠债天数（欠债缓冲期的计数）。 */
       debtDays:    0,
@@ -4263,6 +4292,13 @@
     /* 缺陷 D62：声誉系数也得跟着柜台一起清 ——
      * 留着的话，下一位商旅上台时会带着上一位的声誉系数。 */
     cs.repFactor       = 1.0;
+    /* 缺陷 D84：八项分解也得跟着柜台一起清 ——
+     * 留着的话，下一位商旅上台时会带着上一位的身份定价。 */
+    cs.priceBreakdown  = [];
+    cs.agedBonusActive = false;
+    cs.agedBonusPotential = 1.0;
+    cs.agedBonusDays = COUNTER_AGED_DAYS;
+    cs.agedBonusReady  = false;
     return {returned: returned, stranded: stranded};
   }
 
@@ -4354,6 +4390,57 @@
      * 否则「我该把这批货卖给谁」这个问题无法回答。 */
     cs.tagBreakdown = Array.isArray(bonus.breakdown) ? bonus.breakdown.slice() : [];
     return bonus;
+  }
+
+  /* 缺陷 D84：出价公式的**八项分解** —— 单一来源。
+   *
+   * 柜台出价 = 总估值 × premium × attitude × wantBonus × bulkBonus
+   *           × agedBonus × negotiateBonus × tagMultiplier × repFactor
+   *
+   * 这八项里有六项（①~⑥）以前从来没在界面上出现过，
+   * 于是玩家看着一个出价数字，答不出「这批货卖给谁更划算」。
+   *
+   * 这里把分解**算一次**、存进柜台状态，界面只负责显示 ——
+   * 界面自己再算一份就会跟这里走散（D61 的教训）。
+   *
+   * @param npc   当面的商旅
+   * @param parts 各乘数的值（由调用方给出，因为有的只有柜台算得出）
+   * @return [{key,label,value}] 顺序固定 = 出价公式里的顺序 */
+  function _priceBreakdown(npc, parts) {
+    var p = parts || {};
+    return [
+      { key: 'premium',   label: (npc && npc.label ? npc.label : '他') + '的身份定价',
+        value: p.premium },
+      { key: 'attitude',  label: '他今天的态度',   value: p.attitude },
+      { key: 'wantBonus', label: '清单达成率加成', value: p.wantBonus },
+      { key: 'bulkBonus', label: '整单批发加成',   value: p.bulkBonus },
+      { key: 'agedBonus', label: '陈年酒加成',     value: p.agedBonus },
+      { key: 'negotiate', label: '你的议价本事',   value: p.negotiate },
+      { key: 'tag',       label: '他的标签',       value: p.tag },
+      { key: 'rep',       label: '你的名声',       value: p.rep }
+    ];
+  }
+
+  /* 缺陷 D84：谈判还没开始时（柜台上还没货）的那份分解。
+   *
+   * 摆货之前玩家就该知道「这个人本身给我多少倍」——
+   * 否则他只能等摆完货才知道对方值不值得谈。
+   *
+   * 这时候的达成率按「无缺口」算（wantRatio = 1.0），
+   * 整单加成和陈年加成都还没拿到 —— 摆上货后 evaluateCounterOffer 会重算。 */
+  function _baselineBreakdown(npc) {
+    var cs = state.counterState;
+    var negotiateSkill = (state.playerSkill && state.playerSkill.negotiate) || 0;
+    return _priceBreakdown(npc, {
+      premium:   npc.premium,
+      attitude:  cs.attitude,
+      wantBonus: 1.0 + COUNTER_WANT_BONUS_MAX * 1.0,
+      bulkBonus: 1.0,
+      agedBonus: 1.0,
+      negotiate: 1 + COUNTER_NEGOTIATE_MAX * (negotiateSkill / 100),
+      tag:       cs.tagMultiplier,
+      rep:       _repFactor()
+    });
   }
 
   /* 缺陷 D62：总体声誉 → 议价系数。纯查表，不抽随机数。
@@ -4589,10 +4676,10 @@
     });
     var wantRatio = demandTotal > 0 ? (filledTotal / demandTotal) : 1.0;
     // 整单凑齐的批发加成。清单里有需求却一件没凑齐，就不给。
-    var bulkBonus = (demandTotal > 0 && filledTotal >= demandTotal) ? 1.25 : 1.0;
+    var bulkBonus = (demandTotal > 0 && filledTotal >= demandTotal) ? COUNTER_BULK_BONUS : 1.0;
     // 卖价锚定市价并略高于它（对味的货再加成）：商铺不是做慈善，
     // 拿到手的东西哪怕对方并不急需，也不该低于市价出手。
-    var wantBonus = 1.0 + 0.3 * wantRatio;
+    var wantBonus = 1.0 + COUNTER_WANT_BONUS_MAX * wantRatio;
 
     /* 缺陷 D58：柜台出价必须接上 NPC 的标签。
      *
@@ -4625,7 +4712,7 @@
     // 系数从 1.0（没技能）到 1.06（满技能），只在小数点后第二位，
     // 不会把行情破坏掉，但连续成交几十次之后能感觉到差别。
     var negotiateSkill = (state.playerSkill && state.playerSkill.negotiate) || 0;
-    var negotiateBonus = 1 + 0.06 * (negotiateSkill / 100);
+    var negotiateBonus = 1 + COUNTER_NEGOTIATE_MAX * (negotiateSkill / 100);
 
     /* 缺陷 D62：总体声誉 → 议价系数。
      *
@@ -4780,12 +4867,49 @@
 
     // 陈年酒加成（collector）
     var agedBonus = 1.0;
+    var hasAged = false;
     if (npc.wantAged) {
-      var hasAged = items.some(function (item) {
-        return item.category === 'alcohol' && item.agedDays != null && item.agedDays > 10;
+      hasAged = items.some(function (item) {
+        return item.category === 'alcohol' && item.agedDays != null && item.agedDays > COUNTER_AGED_DAYS;
       });
-      if (hasAged) agedBonus = 1.3;
+      if (hasAged) agedBonus = AGED_BONUS;
     }
+
+    /* 缺陷 D84：出价公式有**八个**乘数，柜台上只讲了其中两个。
+     *
+     *   multiplier = npc.premium      ① 角色定价基线（1.00~1.45，差 45%）
+     *                * cs.attitude     ② 角色态度基线 × 当日心情（±5%）
+     *                * wantBonus       ③ 清单达成率加成（1.00~1.30）
+     *                * bulkBonus       ④ 整单凑齐的批发加成（×1.25）
+     *                * agedBonus       ⑤ 陈年酒加成（×1.30）
+     *                * negotiateBonus  ⑥ 议价技能加成（1.00~1.06）
+     *                * tagBonus.multiplier ⑦ 标签系数（D74 已可见）
+     *                * repFactor      ⑧ 声誉系数（D62 已可见）
+     *
+     * 界面只解释了 ⑦⑧。①~⑥ 六项一个字都没提 ——
+     *   · 议价技能面板写着「嘴皮子越利，出价越高」，柜台上从不说它加了多少；
+     *   · 陈年酒 +30% 完全隐形，玩家把酒放十天再卖给藏家，多拿三成却不知道；
+     *   · 达成率写着 78%，但「凑得越齐他越急着买」这条因果没写；
+     *   · 「整单凑齐，出价含批发加成」说了加成的**存在**，不说它是 ×1.25。
+     *
+     * 结果：玩家看见一个出价数字，却**答不出「这批货该卖给谁更划算」**。
+     *
+     * 修法（口径单一来源）：
+     *   这里把八个乘数逐项**记进柜台状态**（cs.priceBreakdown），
+     *   界面只负责把这些数字**显示出来**，不许自己另算一套 ——
+     *   抄一份就会走散（D61 的教训）。
+     *
+     * 【PRNG 契约】本函数不新增任何随机数调用。 */
+    var priceBreakdown = _priceBreakdown(npc, {
+      premium:   npc.premium,
+      attitude:  cs.attitude,
+      wantBonus: wantBonus,
+      bulkBonus: bulkBonus,
+      agedBonus: agedBonus,
+      negotiate: negotiateBonus,
+      tag:       tagBonus.multiplier,
+      rep:       repFactor
+    });
 
     // 最终出价 = totalValue × premium × attitude × wantBonus × bulkBonus
     //            × agedBonus × 议价技能 × 标签系数 × 声誉系数
@@ -4796,6 +4920,18 @@
      * 一件仿品只压它自己那件，不会把同柜的真货连坐打折。 */
     var multiplier = npc.premium * cs.attitude * wantBonus * bulkBonus *
                      agedBonus * negotiateBonus * tagBonus.multiplier * repFactor;
+    /* 缺陷 D84：八项分解也落进柜台状态，界面才有东西可显示。 */
+    cs.priceBreakdown = priceBreakdown;
+    /* 陈年酒的触发条件也要落下来 —— 玩家要知道自己**为什么**多拿了三成，
+     * 以及「再放几天就能沾上这个加成」。
+     *
+     * agedBonusPotential = 「沾上之后能拿到的倍数」——
+     * 界面用它写「再放放能多拿三成」，不许自己写死 1.30。 */
+    cs.agedBonusActive = hasAged;
+    cs.agedBonusPotential = agedBonus;
+    cs.agedBonusDays = COUNTER_AGED_DAYS;
+    cs.agedBonusReady  = !!npc.wantAged && !hasAged &&
+      items.some(function (item) { return item.category === 'alcohol'; });
     cs.offer = Math.max(1, Math.min(
       npc.budget,
       Math.round(totalValue * multiplier)
@@ -4838,6 +4974,12 @@
     cs.tagBreakdown    = [];
     /* 缺陷 D62：声誉系数跟着柜台一起清空。 */
     cs.repFactor       = 1.0;
+    /* 缺陷 D84：八项分解跟着柜台一起清空。 */
+    cs.priceBreakdown  = [];
+    cs.agedBonusActive = false;
+    cs.agedBonusPotential = 1.0;
+    cs.agedBonusDays = COUNTER_AGED_DAYS;
+    cs.agedBonusReady  = false;
     state._counterItems = {};
   }
 
@@ -5212,7 +5354,7 @@
      */
     var baseline = Number.isFinite(npc.attitude) ? npc.attitude : 1.0;
     var mood = 0.95 + Math.random() * 0.10; // 0.95–1.05
-    state.counterState.attitude = Math.max(0.5, Math.min(2, baseline * mood));
+    state.counterState.attitude = Math.max(COUNTER_ATTITUDE_MIN, Math.min(COUNTER_ATTITUDE_MAX, baseline * mood));
     // 新商旅上台，需求进度重置（缺陷 D13）。
     state.counterState.demands       = [];
     state.counterState.bulkMet       = false;
@@ -5238,6 +5380,18 @@
      * 否则玩家在**摆货之前**看不到自己名声差多少 ——
      * 而「为什么这个价低」正是决定他要不要继续谈的关键信息。 */
     state.counterState.repFactor = _repFactor();
+    /* 缺陷 D84：八项分解也要在商旅**上台那一刻**就摆到柜台上。
+     *
+     * 否则玩家在**摆货之前**看不到「这个人本身值多少倍」——
+     * 而「该跟谁谈」正是摆货前就该回答的问题。
+     *
+     * 摆货前的基准：达成率按无缺口算（×1.30），
+     * 整单加成和陈年加成都还没拿到 —— 摆上货后 evaluateCounterOffer 重算。 */
+    state.counterState.priceBreakdown = _baselineBreakdown(npc);
+    state.counterState.agedBonusActive = false;
+    state.counterState.agedBonusPotential = 1.0;
+    state.counterState.agedBonusDays = COUNTER_AGED_DAYS;
+    state.counterState.agedBonusReady  = !!npc.wantAged;
 
     state.todayEvents.push(_makeEvent('npc_activated', npc.name + ' 上柜台',
       '等待出价，需求：' + (npc.wants.length
@@ -7738,6 +7892,47 @@
           tagNote.textContent = '他给你的价受这些标签影响 —— ' + tagParts.join('，') + '。';
           wrap.appendChild(tagNote);
         }
+        /* 缺陷 D84：出价的八项分解也要说清楚 ——
+         * 内嵌 fallback 是 UI 模块缺失时走的路，
+         * 两条路显示的东西必须一样。 */
+        var priceParts = Array.isArray(cs.priceBreakdown) ? cs.priceBreakdown : [];
+        if (priceParts.length) {
+          var priceNote = document.createElement('p');
+          priceNote.style.cssText = 'font-size:12px;color:#91a4bf;margin:0 0 4px;';
+          var priceTexts = priceParts.map(function (part) {
+            var v = Number(part && part.value);
+            if (!isFinite(v)) return null;
+            return (part.label || '') + ' ×' + v.toFixed(2);
+          }).filter(Boolean);
+          priceNote.textContent = '这个价是怎么算出来的 —— ' + priceTexts.join('，') + '。';
+          wrap.appendChild(priceNote);
+          var priceTotal = priceParts.reduce(function (acc, part) {
+            var v = Number(part && part.value);
+            return isFinite(v) ? acc * v : acc;
+          }, 1);
+          if (isFinite(priceTotal) && priceTotal > 0) {
+            var totalNote = document.createElement('p');
+            totalNote.style.cssText = 'font-size:12px;color:#dce7ed;margin:0 0 10px;';
+            totalNote.textContent = '这些乘起来，你的货一共值原来的 ×' + priceTotal.toFixed(2) + '。';
+            wrap.appendChild(totalNote);
+          }
+        }
+        /* 缺陷 D84：陈年酒的门槛也要说清楚。 */
+        if (cs.agedBonusActive) {
+          var agedNote = document.createElement('p');
+          agedNote.style.cssText = 'font-size:12px;color:#85edbc;font-weight:600;margin:0 0 10px;';
+          agedNote.textContent = '他看出了这批酒陈了十几天 —— 陈年酒加成 ×' +
+            (Number.isFinite(cs.agedBonusPotential) ? cs.agedBonusPotential.toFixed(2) : '') +
+            ' 已经算进价里。';
+          wrap.appendChild(agedNote);
+        } else if (cs.agedBonusReady && Number.isFinite(cs.agedBonusPotential)) {
+          var agedReady = document.createElement('p');
+          agedReady.style.cssText = 'font-size:12px;color:#91a4bf;margin:0 0 10px;';
+          agedReady.textContent = '他对陈年酒出得起价：酒放满 ' +
+            (Number.isFinite(cs.agedBonusDays) ? cs.agedBonusDays : '') +
+            ' 天再拿来卖，能多拿三成（×' + cs.agedBonusPotential.toFixed(2) + '）。';
+          wrap.appendChild(agedReady);
+        }
         var confirmBtn = document.createElement('button');
         confirmBtn.className   = 'wl-btn wl-btn--primary wl-btn--sm';
         confirmBtn.type        = 'button';
@@ -8109,6 +8304,17 @@
     if (!Number.isFinite(state.counterState.repFactor) || state.counterState.repFactor <= 0) {
       state.counterState.repFactor = _repFactor();
     }
+    /* 缺陷 D84：旧存档没有八项分解这个字段，补成空数组。
+     * 读档后商旅上台时 activateNpc 会重算它。 */
+    if (!Array.isArray(state.counterState.priceBreakdown)) state.counterState.priceBreakdown = [];
+    if (typeof state.counterState.agedBonusActive !== 'boolean') state.counterState.agedBonusActive = false;
+    if (!Number.isFinite(state.counterState.agedBonusPotential) || state.counterState.agedBonusPotential <= 0) {
+      state.counterState.agedBonusPotential = 1.0;
+    }
+    if (!Number.isFinite(state.counterState.agedBonusDays) || state.counterState.agedBonusDays <= 0) {
+      state.counterState.agedBonusDays = COUNTER_AGED_DAYS;
+    }
+    if (typeof state.counterState.agedBonusReady !== 'boolean') state.counterState.agedBonusReady = false;
     if (!Number.isFinite(state.gold)) state.gold = 0;
     if (!state.baseState) {
       state.baseState = {

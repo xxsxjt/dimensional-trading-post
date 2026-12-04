@@ -177,8 +177,7 @@ const MUTATIONS = [
     /* D62：柜台清空时系数不复位 —— 下一位商旅继承上一位的 */
     name: 'M14 柜台清空时系数不复位',
     file: SHOP,
-    from: `    cs.repFactor       = 1.0;
-    return {returned: returned, stranded: stranded};`,
+    from: `    cs.repFactor       = 1.0;`,
     to: `    /* mutated: the factor is not reset when the counter is cleared */`
   },
   {

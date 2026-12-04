@@ -788,6 +788,17 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-counter-offer small { margin-right: 12px; font-size: 12px; font-weight: 400; color: var(--wl-muted); }
 .wl-counter-footer .wl-btn--primary { flex: 1; background: #b5d5d1; color: #122c32; }
 .wl-counter-footer .wl-btn--primary:disabled { opacity: .45; cursor: default; }
+/* 缺陷 D84：出价的八项分解。
+ * 这一块必须能一眼读出「八项各乘多少」—— 玩家要靠它判断该跟谁谈。 */
+.wl-counter-price { padding: 10px 12px; border: 1px solid var(--wl-rule); border-left: 2px solid var(--wl-accent); border-radius: 5px; background: #0f1e2a; }
+.wl-counter-price__title { margin: 0 0 6px; font-size: 11px; letter-spacing: .06em; color: var(--wl-muted); font-weight: 600; }
+.wl-counter-price__list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 14px; }
+.wl-counter-price__row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 12px; }
+.wl-counter-price__name { color: var(--wl-muted); }
+.wl-counter-price__value { font-variant-numeric: tabular-nums; font-weight: 650; color: var(--wl-amber); }
+.wl-counter-price__total { margin: 8px 0 0; font-size: 12px; color: #dce7ed; }
+/* 陈年酒加成生效时的提示（是他看出来了，所以是好消息） */
+.wl-counter-hint--good { color: var(--wl-good); font-weight: 600; }
 .wl-overflow-slots { font-size: 11px; color: var(--wl-muted); }
 .wl-overflow-slots summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; }
 .wl-market-board { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

@@ -534,6 +534,67 @@
         '你的名声不好（总体声誉为负），对方压价 ×' +
         s.repFactor.toFixed(2) + '。'));
     }
+    /* 缺陷 D84：出价的**八项分解**必须摆出来。
+     *
+     * 柜台出价 = 总估值 × 身份定价 × 今日态度 × 清单达成率
+     *           × 整单加成 × 陈年加成 × 议价本事 × 标签 × 名声
+     *
+     * 以前这八项里只有**两项**在界面上露过面：
+     *   标签（D74 修的）和名声（D62 修的）。
+     * 其余六项 —— 身份定价、当日态度、清单达成率、整单加成、
+     * 陈年酒加成、议价本事 —— 一个字都没提。
+     *
+     * 后果是具体的：
+     *   · 技能面板写着「嘴皮子越利，出价越高」，柜台上从不说它加了多少；
+     *   · 陈年酒 +30% 完全隐形，玩家把酒放十天再卖给藏家，多拿三成却不知道；
+     *   · 「整单凑齐，出价含批发加成」说了加成的**存在**，不说它是 ×1.25；
+     *   · 同一批货，藏家给你 ×1.40 的身份定价、拾荒者只给 ×1.00 ——
+     *     而这件事玩家**看不到**，于是「这批货该卖给谁」根本没法回答。
+     *
+     * 口径统一：数字全部来自商店下发的 priceBreakdown，
+     * 界面**只负责显示**，不许自己另算一套 —— 抄一份就会走散（D61 的教训）。 */
+    var priceParts = Array.isArray(s.priceBreakdown) ? s.priceBreakdown : [];
+    if (priceParts.length) {
+      var priceBox = el('div', {class:'wl-counter-price'});
+      priceBox.appendChild(el('h4', {class:'wl-counter-price__title'}, '这个价是怎么算出来的'));
+      var priceList = el('ul', {class:'wl-counter-price__list'});
+      priceParts.forEach(function (part) {
+        var v = Number(part && part.value);
+        if (!isFinite(v)) return;
+        var row = el('li', {class:'wl-counter-price__row'});
+        row.appendChild(el('span', {class:'wl-counter-price__name'}, part.label || ''));
+        row.appendChild(el('b', {class:'wl-counter-price__value'}, '×' + v.toFixed(2)));
+        priceList.appendChild(row);
+      });
+      priceBox.appendChild(priceList);
+      /* 总乘数：八项相乘的结果 —— 玩家一眼看出「他一共给我多少倍」。 */
+      var total = priceParts.reduce(function (acc, part) {
+        var v = Number(part && part.value);
+        return isFinite(v) ? acc * v : acc;
+      }, 1);
+      if (isFinite(total) && total > 0) {
+        priceBox.appendChild(el('p', {class:'wl-counter-price__total'},
+          '这些乘起来，你的货一共值原来的 ×' + total.toFixed(2) + '。'));
+      }
+      container.appendChild(priceBox);
+    }
+    /* 缺陷 D84：陈年酒的门槛也要说清楚 ——
+     * 玩家得知道「再放几天就能沾上这个加成」，否则他只会把酒
+     * 一次性全卖出去，永远吃不到三成溢价。
+     *
+     * 倍数与天数都从柜台状态下发（agedBonusPotential / agedBonusDays），
+     * 界面不写死 —— 写死就有一处跟公式走散的地方。 */
+    if (s.agedBonusActive) {
+      container.appendChild(el('p', {class:'wl-counter-hint wl-counter-hint--good'},
+        '他看出了这批酒陈了十几天 —— 陈年酒加成 ×' +
+        (Number.isFinite(s.agedBonusPotential) ? s.agedBonusPotential.toFixed(2) : '') +
+        ' 已经算进价里。'));
+    } else if (s.agedBonusReady && Number.isFinite(s.agedBonusPotential)) {
+      container.appendChild(el('p', {class:'wl-counter-hint'},
+        '他对陈年酒出得起价：酒放满 ' +
+        (Number.isFinite(s.agedBonusDays) ? s.agedBonusDays : '') +
+        ' 天再拿来卖，能多拿三成（×' + s.agedBonusPotential.toFixed(2) + '）。'));
+    }
     container.appendChild(el('p', {class:'wl-counter-hint'}, '点击仓库货物上柜台，再次点击台面货物可取回。'));
     /* 他不收的货要看得见。
      * 缺陷 D13 的另一半：evaluateCounterOffer 一直把「他不收的货有几件」
