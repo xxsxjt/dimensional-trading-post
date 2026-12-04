@@ -290,6 +290,7 @@ const TEST_SUITES = [
   ['dispatch-merchant-trait-visibility-contract', 'tests/dispatch-merchant-trait-visibility-contract.cjs'],
   ['dispatch-quality-range-visibility-contract', 'tests/dispatch-quality-range-visibility-contract.cjs'],
   ['dispatch-loot-odds-visibility-contract', 'tests/dispatch-loot-odds-visibility-contract.cjs'],
+  ['machine-fail-rate-contract', 'tests/machine-fail-rate-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -5397,6 +5398,99 @@ ok('D79 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /dispatch-loot-odds-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── 缺陷 D80：机器升级降的失败率，界面上必须看得见 ──────────────
+ *
+ * 缺陷形状：
+ *   core 的 recipeFailChance(recipe, machineLevel) 写死了
+ *   「机器越好越稳」—— 每升一级减免 4 个百分点的失败率。
+ *   但机器区的配方卡写的是 recipe.failChance（**配方基准值**），
+ *   跟这台机器的等级一点关系都没有。
+ *
+ *   于是：
+ *     · 一台 LV3 的机器，实际失败率比面板写的低 8 个百分点；
+ *     · 面板上每台机器写的是同一个数；
+ *     · 升级按钮只写「升级 LV3 ¤420」，那 8 个百分点一个字都没提。
+ *
+ * 还要守住：判失败的那一处与界面上写的那一处必须是同一个数。 */
+const coreSrc80 = src('src/wasteland-core.js');
+const shopSrc80 = src('src/wasteland-shop.js');
+const uiSrc80 = src('src/wasteland-ui.js');
+ok('D80 失败率口径必须有单一真值源',
+  /function machineFailRates\s*\(/.test(coreSrc80) &&
+  /machineFailRates\s*:\s*machineFailRates/.test(coreSrc80),
+  '没有唯一出处 = 界面会自己抄一份公式');
+ok('D80 真值源必须走 recipeFailChance（不许抄第二份公式）',
+  (() => {
+    const i = coreSrc80.indexOf('function machineFailRates');
+    if (i < 0) return false;
+    const j = coreSrc80.indexOf('\n  function ', i + 10);
+    const body = coreSrc80.slice(i, j > 0 ? j : i + 2000);
+    return /recipeFailChance\s*\(/.test(body) && !/0\.04/.test(body);
+  })(),
+  '口径分叉 = 界面写的和实际判的不是一回事');
+ok('D80 shop 不许自己算机器失败率',
+  (() => {
+    const code = shopSrc80.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    return !code.split(/\r?\n/).some(l => /0\.04/.test(l) && /machine|level|fail/i.test(l));
+  })(),
+  '抄一份减免系数 = 口径分叉');
+ok('D80 面板数据必须下发实际失败率与升级后失败率',
+  /failRates\s*:/.test(shopSrc80) && /failRatesNext\s*:/.test(shopSrc80) &&
+  /Core\.machineFailRates/.test(shopSrc80),
+  '不下发 = 界面写不出这台机器的真实失败率');
+ok('D80 界面必须写这台机器的实际失败率',
+  /m\.failRates/.test(uiSrc80) &&
+  !/Math\.round\(\s*\(?\s*recipe\.failChance/.test(uiSrc80),
+  '显示配方基准值 = D80 原始缺陷');
+ok('D80 界面必须说明等级减免了多少',
+  /个百分点/.test(uiSrc80),
+  '玩家花 ¤160~¤1420 换来的那 8 个百分点，面板上一个字都没提');
+ok('D80 升级按钮必须写出「升级后失败率」',
+  /升级后失败率/.test(uiSrc80),
+  '升级收益看不见 = 升级按钮只是个花钱按钮');
+ok('D80 判失败的那一处必须按 job.machineLevel 走',
+  /var\s+failed\s*=\s*Math\.random\(\)\s*<\s*recipeFailChance\(recipe,job\.machineLevel\);/.test(coreSrc80),
+  '写死等级 = 机器升级白升');
+ok('D80 机器等级必须进生产快照',
+  /machineLevel\s*:\s*machineLevel\s*\|\|\s*1/.test(coreSrc80) &&
+  /createProductionJob\(recipeId,\s*machineId,\s*machine\.level/.test(shopSrc80),
+  '快照丢了等级 = 回来结算时算的是旧值');
+ok('D80 界面必须对老存档兜底（不许崩）',
+  /m\.failRates\s*&&\s*m\.failRates\[rid\]\s*!=\s*null/.test(uiSrc80),
+  '老存档会崩');
+ok('D80 契约测试文件存在',
+  existsSync(resolve(root, 'tests/machine-fail-rate-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D80 变异测试文件存在',
+  existsSync(resolve(root, 'tests/machine-fail-rate-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D80 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/machine-fail-rate-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D80 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:machine:failrate'] &&
+              pkg.scripts['test:machine:failrate:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D80 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /machine-fail-rate-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

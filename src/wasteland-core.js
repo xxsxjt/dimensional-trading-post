@@ -1449,6 +1449,49 @@
     return Math.max(0.02,base-relief);
   }
 
+  /* 缺陷 D80：机器等级减免失败率的**口径查询**。
+   *
+   * 以前这个口径只存在于两个地方：
+   *   · core 的 recipeFailChance（真正判失败的那一处）；
+   *   · 界面上直接写 recipe.failChance（**配方基准值**）。
+   *
+   * 于是机器升级（每级减免 4 个百分点）这件事在界面上**完全隐形**：
+   *   · 一台 LV3 的机器，实际失败率比面板写的低 8 个百分点；
+   *   · 面板上每台机器写的是同一个数（配方基准），
+   *     一台升满级的机器和一台没升过的看起来一模一样；
+   *   · 升级按钮只写「升级 LV3 ¤420」，
+   *     玩家花 ¤420 换来的那 8 个百分点，面板上一个字都没提。
+   *
+   * 现在把口径收在一处，界面只查表：
+   *   machineFailRates(machineKey, level) → {recipeId: 实际失败率}
+   *
+   * 【PRNG 契约】纯算术，一个随机数都不抽。
+   *
+   * 顺带把浮点尾巴处理掉：
+   *   base 0.2、relief 0.04 → 0.2 - 0.08 = 0.12000000000000001。
+   *   这在显示上会变成「12.000000000000001%」这种难看的串，
+   *   所以这里统一保留 4 位小数（万分之一的失败率差别没有意义）。
+   */
+  function machineFailRates(machineKey, level){
+    var def=MACHINE_DEFS[machineKey];
+    var out={};
+    if(!def)return out;
+    var rids=def.recipes||[];
+    for(var i=0;i<rids.length;i++){
+      var r=RECIPE_DEFS[rids[i]];
+      if(!r)continue;
+      out[rids[i]]=Math.round(recipeFailChance(r,level)*10000)/10000;
+    }
+    return out;
+  }
+
+  /* 单个配方在某等级下的失败率（界面按需查表用）。
+   * 与 recipeFailChance 同源，只多了浮点收尾。 */
+  function recipeFailRate(recipe,level){
+    if(!recipe)return 0;
+    return Math.round(recipeFailChance(recipe,level)*10000)/10000;
+  }
+
   function createMachine(machineKey,overrides){
     var def=MACHINE_DEFS[machineKey];
     if(!def)throw new Error('Unknown machine: '+machineKey);
@@ -2052,6 +2095,9 @@
     machineDef: machineDef,
     recipeDef: recipeDef,
     recipeFailChance: recipeFailChance,
+    /* 缺陷 D80：机器等级 → 实际失败率的查询口径（界面只查表，不自己算） */
+    machineFailRates: machineFailRates,
+    recipeFailRate: recipeFailRate,
     createMachine: createMachine,
     createProductionJob: createProductionJob,
     resolveProduction: resolveProduction,

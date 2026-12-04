@@ -2671,6 +2671,36 @@
         var upBtn = el('button', {type:'button',class:'wl-btn wl-btn--sm',
           'aria-label':'把' + m.name + '升到 LV' + ((m.level || 1) + 1)},
           '升级 LV' + ((m.level || 1) + 1) + ' ¤' + m.upgradeCost);
+        /* 缺陷 D80：升级按钮必须写出**这笔钱买到了什么**。
+         *
+         * 以前只写「升级 LV3 ¤420」—— 玩家知道要花多少钱，
+         * 但不知道机器升级到底带来了什么。
+         * 实际上机器升级唯一的收益就是**降低失败率**
+         * （core 的 recipeFailChance，每级减免 4 个百分点），
+         * 而这个收益在界面上一个字都没有。
+         *
+         * 现在写「升级后失败率 X%」，玩家能拿它跟自己现在那台比。
+         * 有几道配方会变，就报几道（全是同一个数时只报一个）。 */
+        var nextRates = m.failRatesNext || null;
+        if (nextRates) {
+          var pairs = [];
+          Object.keys(nextRates).forEach(function (rid) {
+            var cur = (m.failRates && m.failRates[rid] != null) ? m.failRates[rid] : null;
+            if (cur == null) return;
+            if (Math.abs(cur - nextRates[rid]) < 0.0001) return;
+            pairs.push([rid, cur, nextRates[rid]]);
+          });
+          if (pairs.length) {
+            var rateTxt = pairs.map(function (p) {
+              var r = recipes[p[0]];
+              return (r && r.label ? r.label : p[0]) + ' ' +
+                Math.round(p[1] * 100) + '%→' + Math.round(p[2] * 100) + '%';
+            }).join('、');
+            upBtn.title = '升级后失败率：' + rateTxt;
+            acts.appendChild(el('small', {class:'wl-machine__upgrade-gain'},
+              '升级后失败率 ' + rateTxt));
+          }
+        }
         upBtn.disabled = (d.gold || 0) < m.upgradeCost;
         on(upBtn, 'click', function () { if (cb.onUpgrade) cb.onUpgrade(m.id); });
         acts.appendChild(upBtn);
@@ -2723,9 +2753,29 @@
           return (sku ? sku.name : need.skuId) + '×' + need.qty;
         }).join(' + ');
         var outSku = cat[recipe.output.skuId];
+        /* 缺陷 D80：失败率要写**这台机器的实际值**。
+         *
+         * 以前写的是 recipe.failChance —— 配方基准值，与机器等级无关。
+         * 于是「机器越好越稳」（每级减免 4 个百分点）在界面上完全隐形：
+         * 一台 LV3 的机器实际失败率比这里写的低 8 个百分点，
+         * 而每台机器写的都是同一个数。
+         *
+         * 现在用商店下发的 failRates（与真正判失败的那一处同源），
+         * 拿不到就退回基准值（不崩、不说谎）。 */
+        var actualFail = (m.failRates && m.failRates[rid] != null)
+          ? m.failRates[rid]
+          : (recipe.failChance || 0);
+        var failLabel = '失败率 ' + Math.round(actualFail * 100) + '%';
+        /* 有等级减免时明说「比基础低 N 个百分点」——
+         * 玩家这才知道这台机器为什么比别台稳。 */
+        var baseFail = recipe.failChance || 0;
+        if (baseFail - actualFail > 0.0001) {
+          failLabel += '（基础 ' + Math.round(baseFail * 100) + '%，LV' + (m.level || 1) +
+            ' 低 ' + Math.round((baseFail - actualFail) * 100) + ' 个百分点）';
+        }
         label.appendChild(el('small', {},
           ins + ' → ' + (outSku ? outSku.name : recipe.output.skuId) + '×' + recipe.output.qty +
-          ' · ' + recipe.days + ' 天 · 失败率 ' + Math.round((recipe.failChance || 0) * 100) + '%'));
+          ' · ' + recipe.days + ' 天 · ' + failLabel));
         row.appendChild(label);
         var btn = el('button', {type:'button',class:'wl-btn wl-btn--sm',
           'aria-label':'在' + m.name + '上开始' + recipe.label}, '开工');

@@ -7468,6 +7468,32 @@
          * 现在由商店给出权威判断，界面直接用。 */
         canRun:    _machineCanRun(machine),
         busy:      !!job,
+        /* 缺陷 D80：这道配方在**这台机器**上的实际失败率。
+         *
+         * 以前界面上写的是 recipe.failChance（**配方基准值**），
+         * 与这台机器的等级无关 ——
+         * 于是「机器越好越稳」（每级减免 4 个百分点）这条机制
+         * 在界面上完全隐形：
+         *   · 一台 LV3 的机器实际失败率比面板写的低 8 个百分点；
+         *   · 每台机器写的是同一个数，升没升级看起来一模一样；
+         *   · 升级按钮只写「升级 LV3 ¤420」，
+         *     玩家花的钱换来的那 8 个百分点，面板上一个字都没提。
+         *
+         * 口径收在 core 的 machineFailRates（与真正判失败的那一处同源），
+         * shop 不自己另算一套。 */
+        failRates: (Core.machineFailRates
+          ? Core.machineFailRates(machine.machineKey, machine.level || 1)
+          : null),
+        /* 升级后（下一级）的失败率表 ——
+         * 升级按钮上要写「升级后失败率 X%」，
+         * 玩家才看得见这笔钱买到了什么。 */
+        failRatesNext: (function () {
+          var lv = machine.level || 1;
+          if (lv >= (Core.MACHINE_MAX_LEVEL || 3)) return null;
+          return Core.machineFailRates
+            ? Core.machineFailRates(machine.machineKey, lv + 1)
+            : null;
+        })(),
         running:    job ? { recipeId: job.recipeId, daysLeft: job.daysLeft, totalDays: job.totalDays } : null
       };
     });

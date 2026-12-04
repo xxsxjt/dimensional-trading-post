@@ -1021,6 +1021,9 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 /* 拆解 / 升级按钮 */
 .wl-machine__actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
 .wl-machine__max { font-size: 10px; color: var(--wl-good); align-self: center; }
+/* 缺陷 D80：升级按钮旁边写明「这笔钱买到了什么」——
+   机器升级唯一的收益就是降低失败率，它以前在界面上一个字都没有。 */
+.wl-machine__upgrade-gain { flex: 0 0 100%; font-size: 10px; line-height: 1.5; color: var(--wl-muted); }
 .wl-btn--danger { border-color: rgba(255, 126, 142, .45); color: #ff9aa8; background: rgba(255, 126, 142, .07); }
 .wl-btn--danger:hover { background: rgba(255, 126, 142, .14); border-color: rgba(255, 126, 142, .7); }
 .wl-btn--danger:disabled { opacity: .45; cursor: not-allowed; }
