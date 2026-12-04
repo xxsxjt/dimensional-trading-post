@@ -5,6 +5,7 @@
  * 如果某个变异漏网，说明那条契约是空的。
  */
 'use strict';
+require('./lib/mutation-guard.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');

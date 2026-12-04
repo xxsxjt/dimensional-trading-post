@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 界门交易行 · 行情系数回归
  *
  * 覆盖一个此前完全没有测试盯着的地带：行情系数（market.coefficients）。

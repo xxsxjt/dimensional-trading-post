@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 界门交易行 · 拍卖回归
  *
  * 覆盖此前完全没有单测、而且每一条都能把游戏卡死或让玩法失效的地带：
@@ -347,6 +348,109 @@ function nextAuction(s) {
   assert.ok(prize,
     'the auction prize must be stored even when the only free space is in the far edge of the grid');
   console.log('PASS the auction prize is stored even when only the far edge of the grid is free');
+}
+
+/* ══ 五之二、仓库放不下时，一分钱都不能扣 ═══════════════════
+ *
+ * 这条是补上的一条**回归漏洞**（不是重复已有断言）。
+ *
+ * 上面第四条里有一段：
+ *   if (!prize) {
+ *     assert.equal(paid, 0, 'a prize that cannot be stored must not be charged for');
+ *     refused++;
+ *     continue;
+ *   }
+ *
+ * 看着像是守住了「仓库放不下就不扣钱」这条契约，
+ * 但那条分支**从来没有被执行过** ——
+ * 那 120 局里仓库从来塞不满，`refused` 恒为 0，
+ * 断言是**空转**的。
+ *
+ * 而实现里「先入库，再扣钱」这个顺序本来就是对的，
+ * 一旦被改坏（先扣钱再入库），这条空转断言**抓不住** ——
+ * 变异测试 M6 就是这么漏网的。
+ *
+ * 现在这条测试**主动把仓库塞满**，强制走进「放不下」那条路，
+ * 断言：钱一分没少、货没入库、拍卖结果如实记成 refused。
+ */
+{
+  let s = createSession(undefined, makeRnd(0xBEEF));
+  const Core = s.window.WastelandCore;
+  advanceToAuction(s);
+
+  /* 把仓库**彻底填满** —— 连一个空格都不留。
+   * 用 1×1 的小物件逐格填，连成一片，任何尺寸的货都放不进去。 */
+  s = rewrite(s, live => {
+    const g = live.grid;
+    g.cells = new Array(g.cols * g.rows).fill(null);
+    g.items = {};
+    for (let r = 0; r < g.rows; r++) {
+      for (let c = 0; c < g.cols; c++) {
+        const it = Core.createItem('junk_metal', {quality: 1});
+        it.id = 'full_' + r + '_' + c;
+        it.w = 1; it.h = 1;
+        g.cells[r * g.cols + c] = it.id;
+        g.items[it.id] = {item: it, x: c, y: r};
+      }
+    }
+  });
+
+  /* 确认真的塞满了：任何位置都放不下 1×1 的东西 */
+  const g0 = s.state().grid;
+  let freeSpots = 0;
+  for (let r = 0; r < g0.rows; r++) {
+    for (let c = 0; c < g0.cols; c++) {
+      if (!g0.cells[r * g0.cols + c]) freeSpots++;
+    }
+  }
+  assert.equal(freeSpots, 0,
+    'the warehouse must actually be full for this test to mean anything');
+
+  /* 开一局新拍卖，钱给足，玩家顶价到赢 */
+  s = nextAuction(s);
+  s = setGold(s, 1000000);
+  const idsBefore = new Set(Object.keys(s.state().grid.items || {}));
+  const goldBefore = s.state().gold;
+
+  let g = 0;
+  while (g++ < 30) {
+    const a = s.state().auction;
+    if (!a || a.done) break;
+    s.callbacks.auction.cb.onBid(a.currentBid + a.minIncrement);
+  }
+
+  const st = s.state();
+  const a = st.auction;
+  assert.ok(a, 'the auction must have concluded');
+  /* 仓库塞满 → 货交付不了 → outcome = 'refused'，
+   * playerWon 必须是 false（「拍到了」= 真的拿到货）。
+   * 这不是「玩家没赢」，是「赢了但交不了货」——
+   * 两条路都由实现自己判定，测试只断言它没谎报。 */
+  assert.equal(a.outcome, 'refused',
+    'the auction must report "refused" when the prize cannot be delivered, got ' + a.outcome);
+  assert.equal(a.playerWon, false,
+    'the player must not be reported as having won when nothing was delivered');
+
+  /* 货没入库 —— 仓库本来就是满的 */
+  let prize = null;
+  Object.keys(st.grid.items || {}).forEach(id => {
+    if (idsBefore.has(id)) return;
+    const it = st.grid.items[id].item;
+    if (it && it.origin === 'auction' && !prize) prize = it;
+  });
+  assert.equal(prize, null,
+    'the prize must not be stored when the warehouse is full');
+
+  /* ★ 关键断言：仓库放不下时，一分钱都不能扣。
+   * 顺序反了（先扣钱再入库）的话，这里就是 paid > 0。 */
+  const paid = goldBefore - st.gold;
+  assert.equal(paid, 0,
+    'a prize that cannot be stored must not be charged for (paid ¤' + paid + ')');
+
+  /* 拍卖结果必须如实记成「没成交」，而不是「拍到了」 */
+  assert.notEqual(a.outcome, 'won',
+    'the auction must not report a win when nothing was delivered');
+  console.log('PASS a prize that cannot be stored is not charged for, and the auction does not report a win');
 }
 
 /* ══ 六、卡死的拍卖不能进存档 ═══════════════════════════════ */

@@ -1,3 +1,4 @@
+require('./lib/mutation-guard.cjs');
 /* 变异测试：把缺陷 D65 的修复逐条撤掉，
  * 确认 tests/auction-crate-awareness-contract.cjs **真的报红**。
  *

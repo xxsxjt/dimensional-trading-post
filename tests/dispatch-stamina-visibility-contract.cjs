@@ -31,6 +31,7 @@
  *   ⑤ 面板上看得见体力代价，且 staminaCost 不再是只写不读
  */
 'use strict';
+require('./lib/test-read-gate.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');

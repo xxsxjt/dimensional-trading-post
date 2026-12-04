@@ -39,6 +39,7 @@
  *   ⑤ 在途派遣必须写出这趟的品质；旧存档 / 残缺数据必须容错
  */
 'use strict';
+require('./lib/test-read-gate.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');

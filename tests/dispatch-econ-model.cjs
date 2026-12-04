@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 派遣经济模型 —— 测试与实现同源
  *
  * 为什么单独抽一个文件：

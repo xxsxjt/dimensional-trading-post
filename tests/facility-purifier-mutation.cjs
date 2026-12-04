@@ -1,3 +1,4 @@
+require('./lib/mutation-guard.cjs');
 /* 变异测试：把缺陷 D11 的修复逐条撤掉，确认回归测试会**失败**。
  *
  * 写测试不算事 —— 只有能证明「缺陷重犯后会红」的测试才算数。
@@ -25,14 +26,27 @@ function crlf(s) { return s.replace(/\r?\n/g, '\r\n'); }
 
 const MUTATIONS = [
   {
+    /* 【锚点漂移修正】
+     * 原来锚在 `if (!_purifierRunning()) return false;` 上 ——
+     * 那是老版本的提价判据。
+     * 后来 D72 把提价口径搬到了 `_purifierPosture()`（姿态是唯一真值源，
+     * 界面显示、审计工具、提价都问它），于是那一行变成了
+     * `if (!posture.active) return false;`，锚点失配 ——
+     * 变异静默没注进去，套件却报 PASS。
+     *
+     * 新的变异点：`_purifierRunning()` 里的**滤芯判据**。
+     * 把它去掉就等于回到「装好 + 通电」的老样子 ——
+     * 缺滤芯时照样提价，假停摆回来了，滤芯成了纯装饰（缺陷 D11）。
+     *
+     * 注意不能改成 `_facilityActive('water_purifier')` ——
+     * 那条路已经被 M2 的变异堵住了（_facilityActive 里也判滤芯），
+     * 那样这个变异在语义上等价于原代码，测不出任何东西。 */
     name: 'M1 提价不判滤芯（假停摆回来了）',
     file: SHOP,
-    /* 注意这里不能写成 _facilityActive('water_purifier') ——
-     * 那条路已经被 M2 的修复堵住了（_facilityActive 里也判滤芯），
-     * 那样这个变异在语义上等价于原代码，测不出任何东西。
-     * 这里要**绕开**所有判据，直接回到「装好 + 通电」的老样子。 */
-    from: `    if (!_purifierRunning()) return false;`,
-    to: `    if (!(_slot('water_purifier') && _slot('water_purifier').installed && _powerOnline())) return false;`
+    from: `    if (!state.baseState.timers) return false;
+    return (state.baseState.timers.filter || 0) > 0;`,
+    to: `    /* 变异：不看滤芯了 —— 装好 + 通电就当在运转。 */
+    return true;`
   },
   {
     name: 'M2 设施生效不判滤芯（停摆时界面照样说运行）',

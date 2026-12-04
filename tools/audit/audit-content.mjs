@@ -49,6 +49,19 @@ const html = src('wasteland.html');
 import {createRequire} from 'node:module';
 const require2 = createRequire(import.meta.url);
 const { stripComments } = require2('./strip-comments.cjs');
+
+/* ── 0. 收尸：把上一次被杀的变异测试留下的污染还原掉 ────────
+ *
+ * 变异测试会临时改 src/ 里的源码。如果进程在「改完、还没还原」时被杀，
+ * 源码就留在被变异的状态 —— 审计会报出一堆莫名其妙的红。
+ *
+ * 变异测试的看门狗（tests/lib/mutation-guard.cjs）在下一次启动时
+ * 读日志还原。审计工具也 require 一下 —— 它是这条链上最常跑的一环，
+ * 收尸越早越好。 */
+try {
+  require2('../../tests/lib/mutation-guard.cjs');
+} catch (e) { /* 看门狗不在也不该挡住审计 */ }
+
 const shopCode = stripComments(shopSrc);
 const coreCode = stripComments(coreSrc);
 const uiCode = stripComments(uiSrc);

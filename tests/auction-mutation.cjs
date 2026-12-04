@@ -1,3 +1,4 @@
+require('./lib/mutation-guard.cjs');
 /* 变异测试：把每个修复逐条撤掉，确认对应的回归测试会**失败**。
  *
  * 写测试不算事 —— 只有能证明「缺陷重犯后会红」的测试才算数。
@@ -77,12 +78,20 @@ const MUTATIONS = [
       }`
   },
   {
+    /* 【锚点漂移修正】
+     * 原来锚在 `state.gold -= auc.currentBid;` 上。
+     * 后来 D17（出价封顶在奖池价值上限内）把扣款改成了
+     * `state.gold -= charge;`（charge = min(currentBid, prizeValue)），
+     * 锚点失配 —— 变异静默没注进去，套件却报 PASS。
+     *
+     * 变异语义不变：先扣钱再入库 ——
+     * 仓库放不下时钱已经扣了，货却没到手。 */
     name: 'M6 先扣钱再入库（仓库放不下就白扣钱）',
     file: SHOP,
     from: `      if (placed) {
         // 先入库，再扣钱。顺序反过来的话，玩家会「付了钱货却没了」。
-        state.gold -= auc.currentBid;`,
-    to: `      state.gold -= auc.currentBid;
+        state.gold -= charge;`,
+    to: `      state.gold -= charge;
       if (placed) {`
   }
 ];

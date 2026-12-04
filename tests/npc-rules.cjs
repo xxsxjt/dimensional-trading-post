@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 界门交易行 · NPC 判定与延迟反馈回归
  *
  * 覆盖两块此前完全没有单测的地带：

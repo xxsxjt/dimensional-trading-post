@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 构建 · 孤儿哈希产物捞回回归
  *
  * scripts/build.mjs 承诺过一件事：

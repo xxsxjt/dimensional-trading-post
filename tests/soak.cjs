@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 界门交易行 · 多日推演（soak）回归
  *
  * 目的：静态审计（tools/audit）只看「接线」，看不到「跑起来以后」的状态漂移。

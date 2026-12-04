@@ -2613,6 +2613,20 @@
     if (!Array.isArray(state.dispatches)) state.dispatches = [];
     state.dispatches.push(trip);
 
+    /* 缺陷 D79：这一趟能带回几件货、多大概率撞上稀有货 —— 随队存下来。
+     *
+     * 以前面板上**一个字**都没说这两件事：
+     *   · 玩家不知道这趟是必得 1 件还是可能带回 4 件；
+     *   · 更不知道「稀有货」这种好东西有多大概率出现。
+     *
+     * 口径用 core 的 dispatchLootOdds（与 _generateDispatchLoot 同源），
+     * shop 不自己另算一套。 */
+    var odds = Core.dispatchLootOdds ? Core.dispatchLootOdds(destination) : null;
+    if (odds) {
+      trip.lootCount = odds.count.slice();
+      trip.rareChance = odds.rareChance;
+    }
+
     state.todayEvents.push(_makeEvent('dispatch', '派遣 ' + candidate.name + ' 前往' + tier.label,
       '支出补给费 ¤' + tier.fee + '，消耗体力 ' + staminaCost.actual + ' 点' +
       (staminaCost.discounted ? '（基准 ' + staminaCost.base + ' 点，省了 ' +
@@ -7225,6 +7239,29 @@
             effectValue: qr.effectValue
           } : null;
         });
+        /* 缺陷 D79：撞上稀有货时，每个委托人的品类偏置还派不派得上。
+         *
+         * 稀有命中会把池子换成稀有池，偏置是之后才施加的 ——
+         * 某个委托人的专长品类一件都不在稀有池里时，
+         * 他撞上稀有货的那一趟，带回的东西跟他**完全没关系**。
+         *
+         * 口径用 core 的 dispatchRarePoolCategories（与实际生成同源）。 */
+        var rareBiasByNpc = {};
+        var rarePoolCats = Core.dispatchRarePoolCategories
+          ? Core.dispatchRarePoolCategories(t.key)
+          : null;
+        if (rarePoolCats) {
+          dispatchVisitors.forEach(function (npc) {
+            var summary = _dispatchTagSummary(npc);
+            var cats = summary.lootCategories || [];
+            var works = [], fails = [];
+            cats.forEach(function (c) {
+              if (rarePoolCats[c]) works.push(c);
+              else fails.push(c);
+            });
+            rareBiasByNpc[npc.id] = {works: works, fails: fails};
+          });
+        }
         tiersWithStamina[k] = {
           key: t.key, label: t.label, fee: t.fee, days: t.days,
           emptyHanded: t.emptyHanded, world: t.world,
@@ -7251,7 +7288,21 @@
            *
            * 口径用 core 的 dispatchQualityRange（与 _generateDispatchLoot
            * 同一套夹取逻辑），shop 不自己另算。 */
-          qualityByNpc: qualityByNpc
+          qualityByNpc: qualityByNpc,
+          /* 缺陷 D79：这个档位的战利品件数与稀有率 —— 面板要能说出来。
+           *
+           * 口径用 core 的 dispatchLootOdds（与 _generateDispatchLoot 同源）。 */
+          lootOdds: (Core.dispatchLootOdds ? Core.dispatchLootOdds(t.key) : null),
+          /* 缺陷 D79：撞上稀有货时，每个委托人的品类偏置还派不派得上。
+           *
+           * 稀有命中会把 SKU 池**换成**稀有池（见 core 的 _generateDispatchLoot），
+           * 偏置是**之后**才施加的。所以某个委托人的专长品类
+           * 如果一件都不在稀有池里 —— 撞上稀有货时他的偏置**完全失效**，
+           * 而且是静默失效：面板、事件、结算都不提。
+           *
+           * 现在按档位把「稀有池里有哪些品类」算出来，
+           * 与每个人的擅长品类对照，把失效的那些明确告诉玩家。 */
+          rareBiasByNpc: rareBiasByNpc
         };
       });
       /* 缺陷 D77：每个委托人身上的**派遣后果**必须下发给界面。

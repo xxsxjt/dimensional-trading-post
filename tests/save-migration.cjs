@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 界门交易行 · 存档迁移与行情基线回归
  *
  * 缺陷 D15：存档读不进来（grid / market 缺失直接崩）

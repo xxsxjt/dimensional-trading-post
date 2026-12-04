@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 派遣子系统回归测试
  *
  * 覆盖四条缺陷：

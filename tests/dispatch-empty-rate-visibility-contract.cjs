@@ -24,6 +24,7 @@
  *   ⑤ emptyHanded 不再是只写不读的字段
  */
 'use strict';
+require('./lib/test-read-gate.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');

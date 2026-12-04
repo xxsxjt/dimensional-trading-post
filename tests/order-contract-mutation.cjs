@@ -1,3 +1,4 @@
+require('./lib/mutation-guard.cjs');
 /* 变异测试：把缺陷 D18 / D19 / D20 / D21 的修复逐条撤掉，
  * 确认回归测试会**失败**。
  *

@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 存档迁移契约回归（缺陷 D67）
  *
  * D66 把拍卖箱子的违禁判据统一到了 Core.isContraband，

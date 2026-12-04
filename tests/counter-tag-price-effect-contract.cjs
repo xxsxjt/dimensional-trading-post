@@ -17,6 +17,7 @@
  *   ④ 界面显示的乘数必须与 NPC 侧算出来的一致（不许各算各的）
  */
 'use strict';
+require('./lib/test-read-gate.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');

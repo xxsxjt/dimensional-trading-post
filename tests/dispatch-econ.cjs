@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 派遣经济回归测试 —— 真实实现值模型
  *
  * 这个套件和 dispatch-rules.cjs 的分工：
@@ -298,7 +299,20 @@ test('门槛条件不得用 chance>0（会把 0 判成假，整道门槛被跳�
    * 正确写法是不判断 chance 的真假，只判断 rare 对象在不在。 */
   const src = require('node:fs').readFileSync(
     require('node:path').join(__dirname, '..', 'src', 'wasteland-core.js'), 'utf8');
-  const gateIdx = src.indexOf('spec.rare&&');
+  /* 【锚点漂移修正】
+   * 原来用 `src.indexOf('spec.rare&&')` 取**第一个**出现位置，
+   * 假定那就是门槛条件那一行。
+   * 但 D79 往 core 里加了几个 `spec.rare&&...` 的读取点
+   * （dispatchLootSpec / dispatchLootOdds / dispatchRarePoolCategories），
+   * 于是 indexOf 命中的是**新加的那几行**，不是真正的门槛条件。
+   *
+   * 症状：这条断言查的是「某个读稀有表的行里有没有 chance>0」，
+   * 而真正的门槛条件（`spec.rare&&spec.rare.skus&&spec.rare.skus.length`）
+   * 从来没被查过 —— 变异改了它，测试照样绿。
+   *
+   * 现在直接锚在门槛条件的**完整写法**上。 */
+  const gateMarker = 'spec.rare&&spec.rare.skus&&spec.rare.skus.length';
+  const gateIdx = src.indexOf(gateMarker);
   assert.ok(gateIdx >= 0, 'the rare gate condition must exist in core');
   /* 取条件那一行（到行尾），只查条件本身，不查注释。 */
   const lineStart = src.lastIndexOf('\n', gateIdx);

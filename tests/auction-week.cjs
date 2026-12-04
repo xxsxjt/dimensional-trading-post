@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 界门交易行 · 拍卖整周生命周期回归
  *
  * 之前那套拍卖回归（tests/auction-rules.cjs）盯的是**一局之内**：

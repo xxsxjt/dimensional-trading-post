@@ -946,6 +946,85 @@
     };
   }
 
+  /* 缺陷 D79：这趟能带回**几件**货、能撞上**多少**稀有货 —— 必须能问出来。
+   *
+   * 派出去之前，玩家要判断「这趟值不值 ¤96」，
+   * 需要三个数：
+   *   1. 件数（槽位数）—— 1 件和 5 件的货值差好几倍；
+   *   2. 稀有命中率 —— 稀有品是单品价值差一个数量级的那一批；
+   *   3. 最坏情况 —— 最少几件 × 最便宜的货 = 这趟的下限。
+   *
+   * 这三个数以前一个都拿不到：
+   *   · count / rare.chance 在 _DISPATCH_LOOT 里，模块私有；
+   *   · D77 导出了 rareChance，但 shop 和 ui 一次都没读过 ——
+   *     **写了没人读**，等于没写。
+   *
+   * 口径必须和 _generateDispatchLoot 同源：
+   *   · 件数范围 = spec.count（_randInt(lo,hi)，闭区间）；
+   *   · 稀有门槛 = spec.rare.chance，**逐槽位**掷；
+   *   · 期望稀有件数 = 件数期望 × chance。
+   *
+   * 【PRNG 契约】纯算术，一个随机数都不抽。 */
+  function dispatchLootOdds(tierKey){
+    var spec=_DISPATCH_LOOT[tierKey]||_DISPATCH_LOOT.suburb;
+    var count=(spec.count||[1,1]).slice();
+    var chance=(spec.rare&&typeof spec.rare.chance==='number')?spec.rare.chance:0;
+    var rareSkus=(spec.rare&&spec.rare.skus)||[];
+    var expectedCount=(count[0]+count[1])/2;
+    /* 至少撞上一个稀有槽的概率：1-(1-p)^n，n 从最小件数到最大件数。
+     * 取最小件数的那个值当**下限**，取最大件数的当**上限** ——
+     * 因为件数本身也是随机的，玩家看到的是一个区间。 */
+    var anyLow=(chance>0)?(1-Math.pow(1-chance,count[0])):0;
+    var anyHigh=(chance>0)?(1-Math.pow(1-chance,count[1])):0;
+    var anyExpected=(chance>0)?(1-Math.pow(1-chance,expectedCount)):0;
+    return {
+      tierKey:tierKey,
+      /* 件数范围 —— 这趟带回几件 */
+      count:count,
+      countMin:count[0],
+      countMax:count[1],
+      countFixed:(count[0]===count[1]),
+      expectedCount:expectedCount,
+      /* 稀有门槛 */
+      rareChance:chance,
+      hasRare:chance>0,
+      rareSkuCount:rareSkus.length,
+      /* 至少撞上一个的概率（下限 / 期望 / 上限） */
+      rareAnyLow:Math.round(anyLow*10000)/10000,
+      rareAnyExpected:Math.round(anyExpected*10000)/10000,
+      rareAnyHigh:Math.round(anyHigh*10000)/10000,
+      /* 期望能撞上几个稀有槽 */
+      expectedRareSlots:Math.round(expectedCount*chance*1000)/1000,
+      /* 这个档位**有可能**撞上的稀有品（最多几件） */
+      maxRareItems:(count[1]>=rareSkus.length)?rareSkus.length:count[1],
+      /* 普通池 / 稀有池各自的品类 —— 用来判断「撞到稀有时专长还派不派得上」。
+       *
+       * 关键：偏置是**叠在稀有过滤之后**的（见 _generateDispatchLoot），
+       * 所以稀有命中时池子里**只有稀有品**。
+       * 一个品类只存在于普通池 → 撞到稀有槽时偏置完全失效。
+       * 这条机制任何地方都没写过。 */
+      commonCategories:_poolCategories(spec.skus||[]),
+      rareCategories:_poolCategories(rareSkus)
+    };
+  }
+
+  /* 缺陷 D79：一个池子里有哪些品类。
+   *
+   * 普通池要**排掉稀有品** —— 因为 _generateDispatchLoot 在不命中稀有时
+   * 用的是 `spec.skus.filter(不是稀有品)`，池子比 skus 少。
+   * 如果这里不排，D77 那句「这个品类在档位里派得上吗」就会把
+   * 一个只在普通池存在的品类误判成稀有池也有。 */
+  function _poolCategories(skus){
+    var cats={};
+    for(var i=0;i<skus.length;i++){
+      var sku=ITEM_CATALOG[skus[i]];
+      var cat=sku?sku.category:'';
+      if(!cat)continue;
+      cats[cat]=(cats[cat]||0)+1;
+    }
+    return cats;
+  }
+
   /* 缺陷 D77：某个品类在这个档位上「派得上」吗？
    *
    * 偏置的机制在 _biasPool：把偏好品类的 SKU 在池子里多放一份。
@@ -964,6 +1043,37 @@
       }
     }
     return false;
+  }
+
+  /* 缺陷 D79：这个人的专长在**稀有槽**上派不派得上？
+   *
+   * core 的生成顺序是：
+   *     稀有门槛 → _biasPool
+   * 也就是稀有命中时，池子里**只有稀有品**，偏置叠在稀有池上。
+   *
+   * 于是有一条谁也没写过的机制：
+   *   一个品类只存在于**普通池** → 撞到稀有槽时，这个人的专长
+   *   **完全失效**（那槽位里一件他擅长的都没有）。
+   *
+   * 实测（探针 D79-b）：
+   *   deepzone 稀有池 = 弹药/黑货/血清/手术包
+   *     → 「搜索:电子」「搜索:食物」「搜索:机械」撞到稀有就废
+   *   midrange 稀有池 = 抗生素/电压表/电路板
+   *     → 只剩「搜索:医疗」在稀有槽上还有用
+   *
+   * 玩家完全无从知道这一点 ——
+   * 界面上写的是「他擅长挖药」，但没说「撞到稀有货时他就不行了」。
+   *
+   * 口径必须与 _generateDispatchLoot 的稀有过滤同源：
+   *   稀有池 = spec.rare.skus；
+   *   普通池 = spec.skus 排掉稀有品。
+   *
+   * 【PRNG 契约】纯查表，一个随机数都不抽。 */
+  function dispatchRarePoolCategories(tierKey){
+    var spec=_DISPATCH_LOOT[tierKey]||_DISPATCH_LOOT.suburb;
+    var rareSkus=(spec.rare&&spec.rare.skus)||[];
+    if(!rareSkus.length)return null;
+    return _poolCategories(rareSkus);
   }
 
   /* 缺陷 D78：品质偏移被档位区间夹住之后，**实际**是什么区间？
@@ -1930,6 +2040,11 @@
      * 界面要能说出「这个人在这个档位带回的货到底是几级」，
      * 而不只是笼统的「+1 级」。 */
     dispatchQualityRange: dispatchQualityRange,
+    /* 缺陷 D79：这趟带回几件 + 撞上稀有的概率。
+     * 界面要能回答「这趟值不值 ¤96」，就得先能问出件数和稀有率。 */
+    dispatchLootOdds: dispatchLootOdds,
+    /* 缺陷 D79：稀有槽里有哪些品类 —— 判断「撞到稀有时专长还灵不灵」。 */
+    dispatchRarePoolCategories: dispatchRarePoolCategories,
     MACHINE_DEFS: MACHINE_DEFS,
     MACHINE_MAX_LEVEL: MACHINE_MAX_LEVEL,
     machineZoneRows: machineZoneRows,

@@ -1,3 +1,4 @@
+require('./lib/mutation-guard.cjs');
 /* 变异测试：把缺陷 D55 / D56 的修复逐条撤掉，
  * 确认 tests/counter-consequence-contract.cjs 会**真的报红**。
  *

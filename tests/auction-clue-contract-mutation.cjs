@@ -1,3 +1,4 @@
+require('./lib/mutation-guard.cjs');
 /* 变异测试：把缺陷 D44 / D45 / D46 的修复逐条撤掉，
  * 确认 tests/auction-clue-contract.cjs **真的报红**。
  *

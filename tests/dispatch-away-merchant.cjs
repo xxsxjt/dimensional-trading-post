@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 派遣出去的商旅，不能同时站在柜台上谈生意（缺陷 D8）
  *
  * 场景：

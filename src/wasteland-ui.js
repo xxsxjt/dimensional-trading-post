@@ -1875,6 +1875,24 @@
           }
           info.appendChild(el('small', {class:'wl-dispatch-row__quality'}, qLine));
         }
+        /* 缺陷 D79：这趟大概能带回几件货 —— 等待期就该知道。
+         *
+         * 件数是这趟货值量级的直接决定因素（1 件和 5 件差好几倍），
+         * 以前面板上从来没写过，玩家只能等回来才知道。
+         *
+         * 存的是**件数区间**（count:[lo,hi]），不是某个具体数 ——
+         * 因为件数本身就是随机的。旧存档没有这个字段（undefined），
+         * 所以要容错。 */
+        if (trip.lootCount && trip.lootCount.length >= 2) {
+          var cntLine = '预计带回 ' + _countText({countMin: trip.lootCount[0],
+            countMax: trip.lootCount[1], countFixed: trip.lootCount[0] === trip.lootCount[1]});
+          if (trip.rareChance > 0) {
+            var rLo = Math.round((1 - Math.pow(1 - trip.rareChance, trip.lootCount[0])) * 100);
+            var rHi = Math.round((1 - Math.pow(1 - trip.rareChance, trip.lootCount[1])) * 100);
+            cntLine += ' · 稀有货 ' + (rLo === rHi ? rLo + '%' : rLo + '-' + rHi + '%');
+          }
+          info.appendChild(el('small', {class:'wl-dispatch-row__count'}, cntLine));
+        }
         row.appendChild(info);
         row.appendChild(el('span', {class:'wl-dispatch-row__status'}, statusLabels[trip.status] || trip.status || '—'));
         container.appendChild(row);
@@ -1932,6 +1950,23 @@
       if (!r || r.length < 2) return '?';
       if (r[0] === r[1]) return r[0] + ' 级';
       return r[0] + '-' + r[1] + ' 级';
+    }
+    /* 缺陷 D79：件数 → 人话。
+     * 「固定 2 件」和「1-3 件」是两件不同的事 —— 同样不能写成同一个形状。 */
+    function _countText(o) {
+      if (!o) return '?';
+      if (o.countFixed) return '固定 ' + o.countMin + ' 件';
+      return o.countMin + '-' + o.countMax + ' 件';
+    }
+    /* 缺陷 D79：稀有命中率 → 人话。
+     * 至少撞上一个的概率是个**区间**（因为件数本身随机），
+     * 写成区间比写一个期望值诚实。 */
+    function _rareText(o) {
+      if (!o || !o.hasRare) return null;
+      var lo = Math.round(o.rareAnyLow * 100);
+      var hi = Math.round(o.rareAnyHigh * 100);
+      if (lo === hi) return '稀有货 ' + lo + '%';
+      return '稀有货 ' + lo + '-' + hi + '%';
     }
     function _renderTraits() {
       while (traitPanel.firstChild) traitPanel.removeChild(traitPanel.firstChild);
@@ -2155,6 +2190,52 @@
             qText += '）';
           }
           metaParts.push(qText);
+        }
+        /* 缺陷 D79：这趟带回**几件**、能不能撞上**稀有**货。
+         *
+         * 以前这一行只有「¤费 · N天 · 体力 · 空手率 · 品质 · 专长」，
+         * 没有一样跟「这趟能带回多少货」有关。
+         * 但 core 的战利品表里每个档位都声明了 count:[lo,hi] ——
+         * 1 件和 5 件的货值差好几倍。
+         *
+         * 更要紧的是**稀有门槛**：
+         * 每个档位自己声明 rare:{chance,skus}，chance 是**逐槽位**掷的，
+         * 而稀有品是单品价值差一个数量级的那一批
+         * （宗门遗迹的普通货均价 ¤164，稀有货均价 ¤791）。
+         *
+         * 这两个数以前一个都拿不到：
+         *   · count / rare.chance 在 core 的 _DISPATCH_LOOT 里，模块私有；
+         *   · D77 导出了 rareChance，但 shop 和 ui 一次都没读过 ——
+         *     写了没人读，等于没写。
+         *
+         * 现在写清楚：
+         *   「1-3 件 · 稀有货 30-76%」
+         *
+         * 数据来自 shop 下发的 tier.lootOdds，口径是 core 的 dispatchLootOdds。 */
+        var odds = tier.lootOdds || null;
+        if (odds) {
+          metaParts.push(_countText(odds));
+          var rareTxt = _rareText(odds);
+          if (rareTxt) metaParts.push(rareTxt);
+        }
+        /* 缺陷 D79：撞到**稀有**槽时，这个人的专长还灵不灵？
+         *
+         * core 的生成顺序是「稀有门槛 → _biasPool」：
+         * 稀有命中时池子里**只有稀有品**，偏置叠在稀有池上。
+         * 所以一个只存在于普通池的品类，撞到稀有槽时**完全失效**。
+         *
+         * 实测（探针 D79-b）：深入禁区的稀有池是弹药/黑货/血清/手术包 ——
+         * 「搜索:电子」「搜索:食物」「搜索:机械」撞到稀有就废。
+         *
+         * 这条机制任何地方都没写过。 */
+        var rb = (tier.rareBiasByNpc && tier.rareBiasByNpc[chosenId]) || null;
+        if (rb && rb.fails && rb.fails.length) {
+          var rbText = '撞上稀有货时他的「' + rb.fails.map(_catLabel).join('、') +
+            '」专长失效（稀有池里没有这些）';
+          if (rb.works && rb.works.length) {
+            rbText += '，只有「' + rb.works.map(_catLabel).join('、') + '」还在';
+          }
+          metaParts.push(rbText);
         }
         var meta = el('small', {class:'wl-dispatch__dest-meta'}, metaParts.join(' · '));
         var wrap = el('div', {class:'wl-dispatch__dest-wrap'});

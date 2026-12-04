@@ -1,3 +1,4 @@
+require('./lib/mutation-guard.cjs');
 /* 界门交易行 · 拍卖整周回归的变异验证
  *
  * 写测试不算事 —— 只有能证明「缺陷重犯后会红」的测试才算数。
@@ -20,11 +21,17 @@ const crlf = s => s.replace(/\r?\n/g, '\r\n');
 
 const MUTATIONS = [
   {
+    /* 【锚点漂移修正】
+     * 原来锚在「结清 → 直接开新局」这两行相邻上。
+     * 但后来 D17 在这两行之间插进了**收租**逻辑
+     * （结拍卖 → 收租 → 开新局，理由见 shop.js:6454 附近的注释），
+     * 于是这两行再也不相邻，锚点失配 —— 变异静默没注进去，
+     * 而套件照样报「PASS」，看起来像在守门，其实没守。
+     *
+     * 锚点只取**第一行**（结清那一句），它到现在也没变过。 */
     name: 'M1 换局时直接覆盖旧拍卖（不结清）—— 拍卖凭空消失',
-    from: crlf(`      _settlePendingAuction();
-      state.auction = _createAuctionState();`),
-    to:   crlf(`      // 变异：恢复成「直接覆盖」，旧的一局就这么被扔掉。
-      state.auction = _createAuctionState();`)
+    from: crlf(`      _settlePendingAuction();`),
+    to:   crlf(`      // 变异：恢复成「直接覆盖」，旧的一局就这么被扔掉。`)
   },
   {
     name: 'M2 结清旧拍卖时让 NPC 举牌（玩家不在场就被抬价抢走胜局）',
@@ -69,13 +76,14 @@ const MUTATIONS = [
       auc.settledBy = 'week';`)
   },
   {
+    /* 【锚点漂移修正】同 M1 —— 结清与开新局之间现在隔着收租逻辑。
+     * 变异改成「在结清**之前**先推一拍每日推进」。
+     * 锚点同样只取结清那一句。 */
     name: 'M6 换周时先做每日推进再结清（NPC 在玩家不在场时抢走领先）',
-    from: crlf(`      _settlePendingAuction();
-      state.auction = _createAuctionState();`),
+    from: crlf(`      _settlePendingAuction();`),
     to:   crlf(`      // 变异：先让每日推进跑一拍（NPC 举牌），再结清。
       _advanceAuctionDaily();
-      _settlePendingAuction();
-      state.auction = _createAuctionState();`)
+      _settlePendingAuction();`)
   }
 ];
 

@@ -1,3 +1,4 @@
+require('./lib/mutation-guard.cjs');
 /* 存档迁移契约的变异套件（缺陷 D67）
  *
  * 每条变异注入一个「D67 复发」的具体形态，

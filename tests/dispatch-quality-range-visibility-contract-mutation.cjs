@@ -8,6 +8,7 @@
  * 所以先统一成 LF 再比对，写回时再还原原来的行尾。
  */
 'use strict';
+require('./lib/mutation-guard.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');

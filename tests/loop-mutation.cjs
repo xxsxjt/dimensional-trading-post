@@ -1,3 +1,4 @@
+require('./lib/mutation-guard.cjs');
 /* 界门交易行 · 基础玩法回归的变异验证
  *
  * 写测试不算事 —— 只有能证明「缺陷重犯后会红」的测试才算数。
@@ -45,9 +46,15 @@ const MUTATIONS = [
        改成盯真正可观测的那条保证：**已付款的订单必须真的到货，
        不会被 _deliverOrders 悄悄吃掉。** */
     name: 'M3 到货的订单被悄悄吃掉（已付款的货没有进仓库）',
-    from: crlf(`      var arrived = 0;
-      for (var n = 0; n < order.qty; n++) {`),
-    to:   crlf(`      var arrived = 0;
+    /* 【锚点漂移修正】
+     * 原来锚在 `var arrived = 0;` 上。
+     * 后来订单到货要同时统计「入库 / 溢出 / 到达」三件事，
+     * 那一行改成了 `var arrived = 0, stored = 0, overflow = 0;`，
+     * 锚点失配 —— 变异静默没注进去，套件却报 PASS。
+     *
+     * 新锚点：紧跟着的 for 循环那一行，它到现在没变过。 */
+    from: crlf(`      for (var n = 0; n < order.qty; n++) {`),
+    to:   crlf(`      /* 变异：到货的订单直接丢掉 —— 已付款的货没有进仓库。 */
       if (order.qty > 0) { state.orders = remaining; return; }
       for (var n = 0; n < order.qty; n++) {`)
   },
@@ -58,10 +65,27 @@ const MUTATIONS = [
        既不在仓库里（玩家看不到、卖不掉），也不在柜台的结算范围里。
        现在是无条件归还，变异把它改回有条件。 */
     name: 'M4 结算时柜台货因为 npcId 为空而退不回来（货凭空消失）',
-    from: crlf(`    // 现在的写法是无条件归还：槽位里有就退，没就什么都不做。
-    _returnCounterItems();`),
+    /* 【锚点漂移修正 —— 这条锚了三次才钉对】
+     *
+     * 第一版锚在「换世界」那一处的注释上。
+     *   → 换世界那段后来加了滞留计数（strandedBefore / stranded），
+     *     注释被改写，锚点失配。
+     *
+     * 第二版锚在「停业」那一处（state.counterState = null 分支）。
+     *   → 那一处确实是缺陷修过的地方，但 loop-rules.cjs 的断言
+     *     走的是**日结算**路径，根本不经过停业分支 ——
+     *     所以变异注回去了，回归测试却照样绿。
+     *
+     * 第三版（现在）：锚在**日结算**那一处 ——
+     *   `var returned = _returnCounterItems();`
+     * 这才是 loop-rules.cjs 断言真正走过的路径。
+     * （D27 给它加了返回值，所以是 `var returned =` 而不是裸调用。）
+     *
+     * 这一处锚点必须唯一：裸的 `_returnCounterItems();` 全文出现 3 次，
+     * 变异套件会判「不唯一」而 SKIP（等于没测）。 */
+    from: crlf(`    var returned = _returnCounterItems();`),
     to:   crlf(`    // 变异：恢复成「有客人才退」。
-    if (state.counterState.npcId) _returnCounterItems();`)
+    var returned = state.counterState.npcId ? _returnCounterItems() : {returned: 0, stranded: 0};`)
   },
   {
     name: 'M5 破产判定无视仓库现货（仓库有货也算没生意）',

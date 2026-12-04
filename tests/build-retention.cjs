@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 界门交易行 · 构建保留策略回归
  *
  * 构建脚本的承诺（scripts/build.mjs 注释里写着的）：

@@ -1,3 +1,4 @@
+require('./lib/test-read-gate.cjs');
 /* 界门交易行 · 估值一致性契约回归（缺陷 D50 / D51）
  *
  * ── D50：computePrice 的纯度分支漏掉 genuineMult ─────────────

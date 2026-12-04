@@ -289,6 +289,7 @@ const TEST_SUITES = [
   ['dispatch-empty-rate-visibility-contract', 'tests/dispatch-empty-rate-visibility-contract.cjs'],
   ['dispatch-merchant-trait-visibility-contract', 'tests/dispatch-merchant-trait-visibility-contract.cjs'],
   ['dispatch-quality-range-visibility-contract', 'tests/dispatch-quality-range-visibility-contract.cjs'],
+  ['dispatch-loot-odds-visibility-contract', 'tests/dispatch-loot-odds-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -384,7 +385,7 @@ const REPORTED_SUITE_ITEMS = [
   ['tests/dispatch-away-merchant.cjs', 7],
   ['tests/dispatch-power-cap.cjs', 10],
   ['tests/market-rules.cjs', 6],
-  ['tests/auction-rules.cjs', 6],
+  ['tests/auction-rules.cjs', 7],
   ['tests/auction-week.cjs', 10],
   ['tests/auction-reserve.cjs', 10],
   ['tests/auction-prize-ceiling.cjs', 11],
@@ -721,8 +722,25 @@ const dispatchPanelBody = (() => {
    * 窗口从 9000 放大到 16000：
    * D76 给档位那一行加上了空手率与百分点说明，
    * 提示文案被推到了 9000 字符之外 ——
-   * 断言的窗口比被断言的代码还短，就成了「假装在守门」。 */
-  return i >= 0 ? stripComments(ui.slice(i, i + 16000)) : '';
+   * 断言的窗口比被断言的代码还短，就成了「假装在守门」。
+   *
+   * 再从 16000 放大到「切到下一个函数为止」：
+   * D79 给档位那一行加上了件数、稀有率与稀有槽专长失效，
+   * 提示文案又被推到了 16000 字符之外 ——
+   * D3 那条断言（提示文案必须跟着实际档位走）当场变红。
+   *
+   * 两次都是同一个坑：**固定长度的窗口迟早会被下一次改动顶出去**，
+   * 而症状是「断言变红」，人第一反应是「代码写错了」，
+   * 实际上是**断言的窗口比被断言的代码还短**。
+   *
+   * 所以这里不再用固定数字 ——
+   * 直接切到下一个 `function render` 为止，
+   * 面板再长多少都不会把断言顶出去。 */
+  if (i < 0) return '';
+  const rest = ui.slice(i);
+  const m = rest.slice(1).match(/\n\s*function\s+render/);
+  const end = m ? 1 + m.index : rest.length;
+  return stripComments(rest.slice(0, end));
 })();
 ok('D1 UI 不再写死派遣档位列表',
   !/\[\s*['"]suburb['"]\s*,\s*['"]midrange['"]\s*,\s*['"]deepzone['"]\s*\]\s*\.forEach/.test(dispatchPanelBody),
@@ -5289,14 +5307,119 @@ ok('D78 契约必须进默认 test 链',
   })(),
   '不进默认链 = CI 跑不到');
 
+/* ── 缺陷 D79：派遣的「带回几件」与「撞上多少稀有」必须看得见 ──────
+ *
+ * 缺陷形状：
+ *   派遣面板上没有一样跟「这趟能带回多少货」有关的东西。
+ *   但 core 的 _DISPATCH_LOOT 里每个档位都声明了 count:[lo,hi]（槽位数）
+ *   和 rare:{chance,skus}（逐槽位的稀有门槛）——
+ *   稀有品是单品价值差一个数量级的那一批（宗门遗迹 4.8×）。
+ *   而 D77 导出的 rareChance，shop 和 ui 一次都没读过 —— 写了没人读。
+ *
+ * 还要守住第三条：core 的生成顺序是「稀有门槛 → _biasPool」，
+ * 所以稀有命中时池子里**只有稀有品**，偏置叠在稀有池上，
+ * 一个只存在于普通池的品类撞到稀有槽时完全失效 ——
+ * 这条机制任何地方都没写过。 */
+const coreSrc79 = src('src/wasteland-core.js');
+const shopSrc79 = src('src/wasteland-shop.js');
+const uiSrc79 = src('src/wasteland-ui.js');
+ok('D79 件数与稀有率必须有单一真值源',
+  /function dispatchLootOdds\s*\(/.test(coreSrc79) &&
+  /dispatchLootOdds\s*:\s*dispatchLootOdds/.test(coreSrc79),
+  '没有唯一出处 = shop 和界面会各算一套');
+ok('D79 真值源必须与 core 的战利品表同源',
+  (() => {
+    const i = coreSrc79.indexOf('function dispatchLootOdds');
+    if (i < 0) return false;
+    const body = coreSrc79.slice(i, i + 3000);
+    return /_DISPATCH_LOOT/.test(body) && /spec\.count/.test(body) && /spec\.rare\.chance/.test(body);
+  })(),
+  '另算一套 = 界面写的和实际判的不是一回事');
+ok('D79 真值源不许抽随机数（PRNG 契约）',
+  (() => {
+    const i = coreSrc79.indexOf('function dispatchLootOdds');
+    if (i < 0) return false;
+    return !/Math\.random\s*\(/.test(coreSrc79.slice(i, i + 3000));
+  })(),
+  '抽随机数会把种子流往后推');
+ok('D79 必须能查出稀有池的品类',
+  /function dispatchRarePoolCategories\s*\(/.test(coreSrc79) &&
+  /dispatchRarePoolCategories\s*:\s*dispatchRarePoolCategories/.test(coreSrc79),
+  '稀有槽专长失效没有真值源 = 界面只能瞎猜');
+ok('D79 面板数据必须下发件数与稀有率',
+  /Core\.dispatchLootOdds/.test(shopSrc79) && /lootOdds\s*[:=]/.test(shopSrc79),
+  '不下发 = 界面拿不到');
+ok('D79 面板数据必须下发稀有槽专长表',
+  /Core\.dispatchRarePoolCategories/.test(shopSrc79) && /rareBiasByNpc/.test(shopSrc79),
+  '不下发 = 界面写不出「撞到稀有货时专长失效」');
+ok('D79 界面必须写出件数',
+  /tier\.lootOdds/.test(uiSrc79) && /_countText/.test(uiSrc79),
+  '件数是这趟货值量级的直接决定因素');
+ok('D79 界面必须写出稀有命中率',
+  /稀有货/.test(uiSrc79),
+  '稀有品是单品价值差一个数量级的那一批');
+ok('D79 界面必须说明稀有槽里专长失效',
+  /撞上稀有货时/.test(uiSrc79) && /rareBiasByNpc/.test(uiSrc79),
+  '这条机制任何地方都没写过 —— 必须说清楚');
+ok('D79 派出时必须把件数与稀有率存进存档',
+  /trip\.lootCount\s*=/.test(shopSrc79) && /trip\.rareChance\s*=/.test(shopSrc79),
+  '不存 = 在途那一行写不出来');
+ok('D79 在途派遣必须显示件数与稀有',
+  /wl-dispatch-row__count/.test(uiSrc79) && /trip\.lootCount/.test(uiSrc79),
+  '等待期就该知道回来几件');
+ok('D79 契约测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-loot-odds-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D79 变异测试文件存在',
+  existsSync(resolve(root, 'tests/dispatch-loot-odds-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D79 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/dispatch-loot-odds-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D79 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:dispatch:odds'] &&
+              pkg.scripts['test:dispatch:odds:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D79 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /dispatch-loot-odds-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
 /* 6c. 报告声明的「audit:verify 项数」必须等于本脚本自身的检查项数
 
  * 这一条自己数自己，所以拿「本条也计入后的总数」来比 ——
- * 用 checks.length + 1（+1 就是本条自己），否则永远差一。 */
+ * 用 checks.length + 1（+1 就是本条自己），否则永远差一。
+ *
+ * 【数字必须由脚本自己算】
+ * 早先这一条是靠「数脚本里 `ok(` 出现了几次」来对账的，
+ * 但那是**静态**计数 —— 循环里调用的 ok() 一次只算一处，
+ * 实际执行次数却可能不止一次。
+ * 于是「静态数出来的」和「真跑出来的」会差几项，
+ * 而症状是这一条永远差一个说不清的小数 ——
+ * 人只会以为「报告里的数字忘了更新」。
+ *
+ * 现在改成**真跑出来的**为准：checks.length 是执行到这一行时的实际条数，
+ * +1 是本条自己。报告里的数字必须跟它一致。 */
 const claimedVerify = report.match(/audit:verify`?\s*\*\*(\d+)\s*项全绿/);
+const actualVerify = checks.length + 1;
 ok('报告声明的 audit:verify 项数与本脚本检查项数一致',
-  claimedVerify && Number(claimedVerify[1]) === checks.length + 1,
-  '报告=' + (claimedVerify ? claimedVerify[1] : 'n/a') + ' 实际=' + (checks.length + 1));
+  claimedVerify && Number(claimedVerify[1]) === actualVerify,
+  '报告=' + (claimedVerify ? claimedVerify[1] : 'n/a') + ' 实际=' + actualVerify);
 
 let failed = 0;
 checks.forEach(c => {

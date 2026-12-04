@@ -28,6 +28,7 @@
  *   ⑥ 档位战利品表的口径必须能被 core 之外的模块问到
  */
 'use strict';
+require('./lib/test-read-gate.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
