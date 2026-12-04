@@ -5,6 +5,34 @@
   var VERSION='2';
   var SAVE_KEY='xxsxWastelandShopV1';
 
+  /* ─── 行情冲击（缺陷 D83）────────────────────────────────────
+   *
+   * 每天有 MARKET_EVENT_CHANCE 的概率给某个品类挂一条冲击：
+   * 缺货 / 涌入 / 断供。三条都会**精确回到基线**（基线机制 D16 修过），
+   * 也就是说它们都是**临时**的。
+   *
+   * 而行情板只写当前系数（×1.50 / ×3.00），不写**还剩几天** ——
+   * 玩家看到「食物 ×1.50」时不知道这是冲击的尾巴（明天就回落）
+   * 还是刚开头（还能涨五天），于是会在高位囤货，
+   * 而货到的时候行情已经回到基准。
+   *
+   * 以前这三组数字是**内联**在 advanceDay 里的（0.15 / _randInt(3,5) /
+   * _randInt(2,3) / _randInt(5,7)），界面没法问「这个冲击还剩几天」——
+   * 它只能看到 state.market 里剩下的东西。
+   *
+   * 现在提到常量，界面与测试都从这一处取。 */
+  var MARKET_EVENT_CHANCE = 0.15;
+  var MARKET_STOCKOUT_COEF = 3.0;
+  var MARKET_SHOCKS = {
+    /* 缺货：系数抬 50%，持续 3~5 天 */
+    shortage: {delta: 0.5, duration:[3,5]},
+    /* 涌入：系数压 40%，持续 2~3 天 */
+    surplus:  {delta:-0.4, duration:[2,3]}
+  };
+  /* 彻底断供不是冲击，是**另一种**机制：系数直接钉在 3.0，
+   * 持续 5~7 天，落在 market.stockout[cat] 里（不是 pendingShocks）。 */
+  var MARKET_STOCKOUT_DURATION = [5,7];
+
   /* ─── 纯度系统 ─────────────────────────────────────────────────── */
   var PURITY_NAMES={1:'污染',2:'低纯',3:'标准',4:'净化',5:'纯净'};
   var PURITY_MULT={1:0.2,2:0.5,3:1.0,4:1.5,5:2.5};
@@ -1788,7 +1816,7 @@
         // 断供期间该品类被钉在 3.0（断供就暴涨，这是设计意图）。
         // 断供优先级高于冲击：断供是「彻底没有货」，不是「货多了一点」。
         if(market.stockout && market.stockout[cat]>0){
-          market.coefficients[cat]=3.0;
+          market.coefficients[cat]=MARKET_STOCKOUT_COEF;
           return;
         }
         market.coefficients[cat]=_clamp(base+sum,0.5,3);
@@ -1970,22 +1998,22 @@
         }
       });
 
-      if(Math.random()<0.15){
+      if(Math.random()<MARKET_EVENT_CHANCE){
         var cats=Object.keys(market.coefficients);
         var cat=cats[Math.floor(Math.random()*cats.length)];
         var evType=Math.floor(Math.random()*3);
         if(evType===0){
-          var dur0=_randInt(3,5);
-          market.pendingShocks.push(_newShock(cat, 0.5, dur0));
+          var dur0=_randInt(MARKET_SHOCKS.shortage.duration[0],MARKET_SHOCKS.shortage.duration[1]);
+          market.pendingShocks.push(_newShock(cat, MARKET_SHOCKS.shortage.delta, dur0));
           _recompute(cat);
-          result.events.push({type:'market',text:'「'+categoryName(cat)+'」类物资出现缺货，价格上涨。',category:cat,coeff:1.5});
+          result.events.push({type:'market',text:'「'+categoryName(cat)+'」类物资出现缺货，价格上涨（持续 '+dur0+' 天）。',category:cat,coeff:1.5});
         }else if(evType===1){
-          var dur1=_randInt(2,3);
-          market.pendingShocks.push(_newShock(cat, -0.4, dur1));
+          var dur1=_randInt(MARKET_SHOCKS.surplus.duration[0],MARKET_SHOCKS.surplus.duration[1]);
+          market.pendingShocks.push(_newShock(cat, MARKET_SHOCKS.surplus.delta, dur1));
           _recompute(cat);
-          result.events.push({type:'market',text:'「'+categoryName(cat)+'」类物资大量涌入，价格暴跌。',category:cat,coeff:0.6});
+          result.events.push({type:'market',text:'「'+categoryName(cat)+'」类物资大量涌入，价格暴跌（持续 '+dur1+' 天）。',category:cat,coeff:0.6});
         }else{
-          var dur2=_randInt(5,7);
+          var dur2=_randInt(MARKET_STOCKOUT_DURATION[0],MARKET_STOCKOUT_DURATION[1]);
           // 断供也要记住基线，到期才还原得回去。
           // 基线用和冲击同一份（baselines），这样断供与冲击并存时
           // 还原之后冲击的效果还在。
@@ -2001,7 +2029,7 @@
           }
           market.stockout[cat]=dur2;
           _recompute(cat);
-          result.events.push({type:'market',text:'「'+categoryName(cat)+'」类物资彻底断供，价格飙升。',category:cat,coeff:3.0});
+          result.events.push({type:'market',text:'「'+categoryName(cat)+'」类物资彻底断供，价格飙升（持续 '+dur2+' 天）。',category:cat,coeff:3.0});
         }
       }
     }
@@ -2068,6 +2096,75 @@
 
   function _clamp(v,lo,hi){return Math.max(lo,Math.min(hi,v));}
 
+  /* ─── 行情冲击的剩余天数（缺陷 D83）───────────────────────────
+   *
+   * 界面要回答的是三个问题：
+   *   ① 现在这个 ×1.50 是**涨**还是**跌**（涨=缺货，跌=涌入）；
+   *   ② 它**还剩几天**（冲击会精确回到基线）；
+   *   ③ 这个品类是不是**断供**中，断供还剩几天。
+   *
+   * 这三件事的原始数据都在 state.market 里：
+   *   · pendingShocks —— 每条冲击的 category / delta / duration
+   *     （duration 是**递减**的，条目里的值就是「还剩几天」）
+   *   · stockout —— 断供剩余天数（>0 即断供中）
+   *
+   * 但让界面自己去扫这两张表，等于把「还剩几天」的算法抄到界面里 ——
+   * 而抄来抄去正是 D80「界面按基准写、判定按等级算」那一族缺陷的来源。
+   * 所以口径放在 core，界面只查表。
+   *
+   * 【纯查表，不抽随机数】—— 和 D81 的 recipeFailOutput 同一个约定：
+   * 口径函数不许有副作用，PRNG 槽位不能被它挪动。
+   *
+   * 返回：{ byCategory: { cat: {...} }, any: bool }
+   *   每个品类一条：
+   *     stockout:  {days: 断供剩余天数}            （断供中才有）
+   *     shocks:    [{delta, days, direction}]      （生效中的冲击，可能多条）
+   *     days:      最长的一条冲击的剩余天数（没有冲击则 0）
+   *     direction: 'up' | 'down' | null            （多取绝对值最大的那条）
+   */
+  function marketShockState(market){
+    var out={byCategory:{},any:false};
+    if(!market||typeof market!=='object')return out;
+    var stocks=market.stockout||{};
+    var shocks=Array.isArray(market.pendingShocks)?market.pendingShocks:[];
+    var cats={};
+    /* 先把断供收进来。断供优先于冲击（断供时系数钉在 3.0）。 */
+    Object.keys(stocks).forEach(function(cat){
+      var d=stocks[cat];
+      if(typeof d!=='number'||!isFinite(d)||d<=0)return;
+      cats[cat]={stockout:{days:Math.round(d)},shocks:[],netDelta:0};
+    });
+    /* 再把生效中的冲击收进来。同品类可能叠多条。 */
+    shocks.forEach(function(sh){
+      if(!sh||!sh.category)return;
+      var days=sh.duration;
+      if(typeof days!=='number'||!isFinite(days)||days<=0)return;
+      var rec=cats[sh.category]||(cats[sh.category]={stockout:null,shocks:[],netDelta:0});
+      var dir=sh.delta>0?'up':sh.delta<0?'down':null;
+      rec.shocks.push({delta:sh.delta,days:Math.round(days),direction:dir});
+      rec.netDelta+=sh.delta;
+    });
+    Object.keys(cats).forEach(function(cat){
+      var rec=cats[cat];
+      /* 「还有几天回到基准」= 断供与所有冲击里**最晚**结束的那一条。
+       * 断供结束时冲击可能还在生效，所以不能只看断供的天数。 */
+      var days=rec.stockout?rec.stockout.days:0;
+      rec.shocks.forEach(function(sh){ if(sh.days>days)days=sh.days; });
+      rec.days=days;
+      /* 方向按**净效果**算：同品类叠了 +0.5 与 -0.4，净 +0.1，系数是 1.1，
+       * 那就是涨 —— 不能因为某一条是负的就说它在跌。 */
+      rec.direction=rec.stockout?'up':(rec.netDelta>0?'up':rec.netDelta<0?'down':null);
+      /* 回到基准之后系数是多少 —— 界面要写「之后回到 ×1.00」，
+       * 不能写死 1.00（基线理论上可以是别的值，钳制区间是 [0.5, 3]）。 */
+      var base=(market.baselines&&typeof market.baselines[cat]==='number'&&isFinite(market.baselines[cat]))
+        ? market.baselines[cat] : 1.0;
+      rec.baseCoef=base;
+      out.byCategory[cat]=rec;
+      out.any=true;
+    });
+    return out;
+  }
+
   /* ─── 存档 ────────────────────────────────────────────────────── */
   function saveGame(state){
     try{
@@ -2121,6 +2218,12 @@
     getAt: getAt,
     rotate: rotate,
     findFreeSpot: findFreeSpot,
+    /* 缺陷 D83：行情冲击的**剩余天数**口径（界面只查表，不自己扫 pendingShocks） */
+    marketShockState: marketShockState,
+    MARKET_EVENT_CHANCE: MARKET_EVENT_CHANCE,
+    MARKET_SHOCKS: MARKET_SHOCKS,
+    MARKET_STOCKOUT_DURATION: MARKET_STOCKOUT_DURATION,
+    MARKET_STOCKOUT_COEF: MARKET_STOCKOUT_COEF,
     createMarketState: createMarketState,
     /* 缺陷 D57：排期一条「情报行情」。导出是为了让商店侧能排期，
      * 同时让测试能直接核对「情报说的事情真的会兑现」。 */

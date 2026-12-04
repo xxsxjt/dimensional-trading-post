@@ -293,6 +293,7 @@ const TEST_SUITES = [
   ['machine-fail-rate-contract', 'tests/machine-fail-rate-contract.cjs'],
   ['machine-fail-output-contract', 'tests/machine-fail-output-contract.cjs'],
   ['visitor-fake-chance-visibility-contract', 'tests/visitor-fake-chance-visibility-contract.cjs'],
+  ['market-shock-duration-visibility-contract', 'tests/market-shock-duration-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -5699,6 +5700,141 @@ ok('D82 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /visitor-fake-chance-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── D83：行情冲击的剩余天数，界面上一个字都没写 ──────────────
+ *
+ * core 每天 15% 的概率给某个品类挂一条行情冲击：
+ *   缺货   → delta +0.5，持续 3~5 天
+ *   涌入   → delta -0.4，持续 2~3 天
+ *   断供   → 系数钉在 ×3.0，持续 5~7 天
+ *
+ * 这些冲击**会精确回到基线**（D16 的基线机制），
+ * 所以全是**临时**的 —— 而行情板只写当前系数（×1.50 / ×3.00），
+ * 不写**还剩几天**。
+ *
+ * 于是玩家看到的是一个**快照**，却不知道它是临时的：
+ *   看到「食物 ×1.50」→ 认定涨价了 → 囤一柜
+ *   → 两天后冲击到期回到 ×1.00，囤的货全砸手里。
+ *
+ * 这一轮和前面几轮一样：不光查源码结构，还要**真的跑一遍变异套件**。 */
+const coreSrc83 = src('src/wasteland-core.js');
+const uiSrc83 = src('src/wasteland-ui.js');
+const cssSrc83 = src('src/wasteland-shop.css');
+const code83 = coreSrc83.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
+
+ok('D83 行情事件的概率必须写成常量',
+  /var\s+MARKET_EVENT_CHANCE\s*=\s*0?\.\d+/.test(code83),
+  '没有常量 = 界面与测试都问不出这个概率');
+ok('D83 行情事件的判定必须走常量（不许硬编码 0.15）',
+  (() => {
+    const m = code83.match(/if\s*\(\s*Math\.random\(\)\s*<\s*([^)]+)\)\s*\{\s*\n\s*var cats=Object\.keys\(market\.coefficients\)/);
+    return !!m && /MARKET_EVENT_CHANCE/.test(m[1]);
+  })(),
+  '硬编码 = 改一个数就静默走散');
+ok('D83 两种冲击的时长必须写成常量表',
+  /var\s+MARKET_SHOCKS\s*=\s*\{/.test(code83) &&
+  /shortage\s*:\s*\{\s*delta\s*:\s*0\.5\s*,\s*duration\s*:\s*\[\s*3\s*,\s*5\s*\]/.test(code83) &&
+  /surplus\s*:\s*\{\s*delta\s*:\s*-0\.4\s*,\s*duration\s*:\s*\[\s*2\s*,\s*3\s*\]/.test(code83),
+  '内联 = 界面没法问「还剩几天」');
+ok('D83 断供时长与系数必须写成常量',
+  /var\s+MARKET_STOCKOUT_DURATION\s*=\s*\[\s*5\s*,\s*7\s*\]/.test(code83) &&
+  /var\s+MARKET_STOCKOUT_COEF\s*=\s*3\.0/.test(code83),
+  '内联 = 断供的剩余天数算不出来');
+ok('D83 建冲击时必须用常量表里的时长与 delta',
+  /MARKET_SHOCKS\.shortage\.duration\[0\]/.test(code83) &&
+  /MARKET_SHOCKS\.surplus\.duration\[0\]/.test(code83) &&
+  /MARKET_STOCKOUT_DURATION\[0\]/.test(code83) &&
+  /MARKET_SHOCKS\.shortage\.delta/.test(code83) &&
+  /MARKET_SHOCKS\.surplus\.delta/.test(code83),
+  '常量表被架空 = 表是装饰');
+ok('D83 core 必须导出剩余天数的口径',
+  /function\s+marketShockState/.test(code83) && /marketShockState\s*:\s*marketShockState/.test(code83),
+  '没有口径 = 界面只能自己扫表，那等于把判定抄一份');
+ok('D83 口径函数不许抽随机数（PRNG 契约）',
+  (() => {
+    const i = code83.indexOf('function marketShockState');
+    if (i < 0) return false;
+    const body = code83.slice(i, code83.indexOf('\n  }', i));
+    return !/Math\.random/.test(body);
+  })(),
+  '抽随机数 = 整条种子随机流偏移');
+ok('D83 界面不许自己扫 pendingShocks（口径不许被抄一份）',
+  (() => {
+    /* 剥掉注释 —— 注释里可以提这件事（「不许自己扫 pendingShocks」），
+     * 代码里不许有。 */
+    const code = uiSrc83.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
+    return !/pendingShocks/.test(code);
+  })(),
+  '自己扫 = 早晚有一处算错');
+ok('D83 界面必须从 core 查表拿口径',
+  /marketShockState/.test(uiSrc83),
+  '不查表 = 界面与判定会走散');
+ok('D83 行情板必须写出「还剩几天」',
+  /还剩/.test(uiSrc83) && /之后回到/.test(uiSrc83),
+  '不写 = 玩家在冲击尾巴上高位囤货');
+ok('D83 断供必须写明会恢复供应',
+  /恢复供应/.test(uiSrc83),
+  '不写 = 玩家以为断供是永久的');
+ok('D83 平稳的品类不许写「还剩 0 天」（不谎报）',
+  (() => {
+    /* 剥掉注释 —— 注释里那句「平稳的品类写一句『还剩 0 天』是噪音」
+     * 是在**解释**规矩，不是界面真的写了。 */
+    const code = uiSrc83.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
+    const i = code.indexOf('shockByCat');
+    if (i < 0) return false;
+    const seg = code.slice(i, i + 2500);
+    return !/还剩\s*0\s*天/.test(seg);
+  })(),
+  '写「还剩 0 天」= 噪音');
+ok('D83 冲击行的样式必须存在（不是死样式）',
+  /\.wl-market-card__shock/.test(cssSrc83),
+  '整套 CSS 是死样式 = 界面其实什么都没画');
+ok('D83 界面用的类名必须与 CSS 对得上',
+  (() => {
+    const m = uiSrc83.match(/el\('small',\s*\{class:\s*'([^']+)'\}\s*,\s*note\)/);
+    if (!m) return false;
+    const cls = m[1];
+    const esc = cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('\\.' + esc + '(?![\\w-])').test(cssSrc83);
+  })(),
+  '类名对不上 = 那一行拿不到样式，看着像没写');
+ok('D83 行情事件文案必须写出持续天数',
+  /出现缺货，价格上涨（持续/.test(code83) &&
+  /大量涌入，价格暴跌（持续/.test(code83) &&
+  /彻底断供，价格飙升（持续/.test(code83),
+  '事件不说天数 = 玩家当天就知道涨价了，却不知道它会回落');
+ok('D83 契约测试文件存在',
+  existsSync(resolve(root, 'tests/market-shock-duration-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D83 变异测试文件存在',
+  existsSync(resolve(root, 'tests/market-shock-duration-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D83 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/market-shock-duration-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D83 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:market:shock'] &&
+              pkg.scripts['test:market:shock:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D83 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /market-shock-duration-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

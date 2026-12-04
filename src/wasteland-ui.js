@@ -994,6 +994,20 @@
     container.innerHTML = '';
     container.style.cssText = '';
     container.className = 'wl-market-board';
+    /* 缺陷 D83：行情冲击是**临时**的，行情板必须写出「还剩几天」。
+     *
+     * 以前这张卡只写当前系数（×1.50 / ×3.00），玩家看到的是一个**快照**，
+     * 却不知道它几天后会精确回到基准（缺货 3~5 天 / 涌入 2~3 天 / 断供 5~7 天）。
+     *
+     * 于是玩家会在冲击的尾巴上高位囤货：
+     *   看到「食物 ×1.50」→ 认定食物涨价了 → 囤一柜
+     *   → 两天后冲击到期，系数回到 ×1.00，囤的货全砸手里。
+     *
+     * 口径在 core（Core.marketShockState），界面只查表 ——
+     * 不许在这里自己扫 pendingShocks，那等于把判定抄一份（D80 的教训）。 */
+    var shockInfo = (window.WastelandCore && window.WastelandCore.marketShockState)
+      ? window.WastelandCore.marketShockState(s) : {byCategory:{},any:false};
+    var shockByCat = shockInfo.byCategory || {};
     categories.forEach(function (cat) {
       /* 缺陷 D30：以前这里有一层「老格式兼容」回退：
        *   var legacy = s[cat.key] || s.prices && s.prices[cat.key] || {};
@@ -1017,6 +1031,29 @@
       card.appendChild(el('span', {}, shortage ? '断供' : '基准比'));
       card.appendChild(el('b', {}, '×' + coef.toFixed(2)));
       card.appendChild(el('small', {}, shortage ? '供应紧张' : delta === 0 ? '持平' : (delta > 0 ? '+' : '') + delta + '%'));
+      /* 缺陷 D83：写清楚这个系数**还剩多久**会回到基准。
+       *
+       * 三种情形：
+       *   · 断供中      → 「断供还剩 N 天，之后恢复供应」
+       *   · 有生效冲击  → 「涨价还剩 N 天，之后回到 ×1.00」/「跌价还剩 N 天」
+       *   · 都没有      → 不写这一行（不谎报）
+       *
+       * 只在真的有冲击时才写 —— 平稳的品类写一句「还剩 0 天」是噪音。 */
+      var rec = shockByCat[cat.key] || null;
+      if (rec) {
+        var days = rec.days;
+        var note;
+        if (rec.stockout) {
+          note = '断供还剩 ' + days + ' 天，之后恢复供应';
+        } else if (rec.direction === 'up') {
+          note = '涨价还剩 ' + days + ' 天，之后回到 ×' + (rec.baseCoef || 1).toFixed(2);
+        } else if (rec.direction === 'down') {
+          note = '跌价还剩 ' + days + ' 天，之后回到 ×' + (rec.baseCoef || 1).toFixed(2);
+        } else {
+          note = '行情还剩 ' + days + ' 天';
+        }
+        card.appendChild(el('small', {class:'wl-market-card__shock'}, note));
+      }
       container.appendChild(card);
     });
   }
