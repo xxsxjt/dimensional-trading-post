@@ -291,6 +291,7 @@ const TEST_SUITES = [
   ['dispatch-quality-range-visibility-contract', 'tests/dispatch-quality-range-visibility-contract.cjs'],
   ['dispatch-loot-odds-visibility-contract', 'tests/dispatch-loot-odds-visibility-contract.cjs'],
   ['machine-fail-rate-contract', 'tests/machine-fail-rate-contract.cjs'],
+  ['machine-fail-output-contract', 'tests/machine-fail-output-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -5491,6 +5492,107 @@ ok('D80 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /machine-fail-rate-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── 缺陷 D81：失败的产物，界面上必须看得见 ────────────────────
+ *
+ * 缺陷形状：
+ *   core 的 20 道配方**每一道**都声明了 failOutput
+ *   （炉渣 / 烧毁电路 / 漂白水 / 废丹 / 符纸 / 培养土）。
+ *   resolveProduction 里写的是
+ *     var spec = failed ? (recipe.failOutput || recipe.output) : recipe.output;
+ *   —— 失败时产出的是 failOutput，**不是空**。
+ *
+ *   而机器区的配方卡只写「失败率 8%」：
+ *     失败时出什么货、值多少、占几格，一个字都没有。
+ *
+ *   三件玩家做决策必须知道的事被藏起来了：
+ *     ① 亏多少（自制电台 成功 ¤640 / 失败 ¤24，差 ¤616）；
+ *     ② 堵不堵仓库（疗伤丹失败出 2 格，成品只占 1 格）；
+ *     ③ 这炉在赌什么（开工/结算事件只写「副产物」）。
+ *
+ * 还要守住：成功与失败产物的口径必须收在 core 一处。 */
+const coreSrc81 = src('src/wasteland-core.js');
+const shopSrc81 = src('src/wasteland-shop.js');
+const uiSrc81 = src('src/wasteland-ui.js');
+ok('D81 失败产物口径必须有单一真值源',
+  /function recipeFailOutput\s*\(/.test(coreSrc81) &&
+  /recipeFailOutput\s*:\s*recipeFailOutput/.test(coreSrc81),
+  '没有唯一出处 = 界面会自己抄一份');
+ok('D81 成功产物口径也必须导出（界面要能比）',
+  /function recipeSuccessOutput\s*\(/.test(coreSrc81) &&
+  /recipeSuccessOutput\s*:\s*recipeSuccessOutput/.test(coreSrc81),
+  '没有成功侧 = 界面算不出差多少');
+ok('D81 两个口径函数都不许抽随机数（PRNG 契约）',
+  ['function recipeFailOutput', 'function recipeSuccessOutput'].every(function (sig) {
+    const i = coreSrc81.indexOf(sig);
+    if (i < 0) return false;
+    const j = coreSrc81.indexOf('\n  function ', i + 10);
+    const body = coreSrc81.slice(i, j > 0 ? j : i + 2000);
+    return !/Math\.random\s*\(/.test(body);
+  }),
+  '抽了随机数 = 会把种子流往后推');
+ok('D81 界面不许自己拼失败产物',
+  !/recipe\.failOutput/.test(uiSrc81) && /d\.failOutputs/.test(uiSrc81),
+  '界面自己去读 recipe.failOutput = 口径会跟 core 分叉');
+ok('D81 shop 必须调 core 的口径并下发',
+  /Core\.recipeFailOutput/.test(shopSrc81) &&
+  /failOutputs\s*:/.test(shopSrc81) &&
+  /successOutputs\s*:/.test(shopSrc81),
+  'shop 自己拼 = 口径分叉');
+ok('D81 界面必须写出失败产物是什么',
+  /失败出\s*'/.test(uiSrc81) || /'失败出 '/.test(uiSrc81),
+  '不写 = 玩家不知道自己失败时拿到什么');
+ok('D81 界面必须写出失败产物的价值',
+  /failOut\.totalValue/.test(uiSrc81),
+  '不写 = 玩家算不出亏多少');
+ok('D81 界面必须写出成功值与差额',
+  /okOut\.totalValue/.test(uiSrc81) &&
+  /okOut\.totalValue\s*-\s*failOut\.totalValue/.test(uiSrc81),
+  '不写 = 玩家只知道失败，不知道差多少');
+ok('D81 界面必须写出失败产物占几格',
+  /failOut\.cells/.test(uiSrc81),
+  '不写 = 失败会堵仓库这件事没人知道');
+ok('D81 界面必须对老存档兜底（不许崩）',
+  /d\.failOutputs\s*&&\s*d\.failOutputs\[rid\]/.test(uiSrc81),
+  '老存档会崩');
+ok('D81 开工事件必须点名失败产物',
+  /startFailOut/.test(shopSrc81) && /失败出 /.test(shopSrc81),
+  '只写「失败只出副产物」= 玩家不知道自己赌的是什么');
+ok('D81 结算事件必须点名拿到了什么',
+  /failOutInfo/.test(shopSrc81) && /failOutInfo\.totalValue/.test(shopSrc81),
+  '只写「N 件副产物」= 玩家不知道自己拿到了什么');
+ok('D81 契约测试文件存在',
+  existsSync(resolve(root, 'tests/machine-fail-output-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D81 变异测试文件存在',
+  existsSync(resolve(root, 'tests/machine-fail-output-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D81 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/machine-fail-output-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D81 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:machine:failout'] &&
+              pkg.scripts['test:machine:failout:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D81 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /machine-fail-output-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

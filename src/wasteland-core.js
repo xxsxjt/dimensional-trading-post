@@ -1492,6 +1492,71 @@
     return Math.round(recipeFailChance(recipe,level)*10000)/10000;
   }
 
+  /* 缺陷 D81：失败的产物 —— 配方卡上必须看得见。
+   *
+   * 每道有失败率的配方都声明了 `failOutput`：
+   *   melt_iron    → 炉渣×1        （成功得 铁锭1kg×2）
+   *   alchemy_heal → 废丹×2        （成功得 疗伤丹×1）
+   *   grow_lingcao → 培养土2kg×1   （成功得 灵草×6）
+   *
+   * 失败**不是「什么都没有」** —— 失败时玩家拿到的是一堆废料。
+   * 这件事对损益的影响极大：
+   *   熔炼铁锭：成功 ¤40，失败 ¤6 —— 差 34
+   *   自制电台：成功 ¤640，失败 ¤24 —— 差 616
+   *   洗髓丹：  成功 ¤1200，失败 ¤66 —— 差 1134
+   *
+   * 而机器区的配方卡以前只写「失败率 8%」——
+   * **失败时出什么货、值多少、占几格，一个字都没有。**
+   * 玩家能算出失败率，但算不出失败后手里是什么、
+   * 亏多少、会不会把仓库堵住。
+   *
+   * 而且失败产物**可能比成品还占地方**：
+   *   alchemy_heal   失败 2 格 vs 成品 1 格
+   *   alchemy_marrow 失败 3 格 vs 成品 1 格
+   * 失败不只是亏钱，还堵仓库。
+   *
+   * 口径收在这里（core），界面只查表：
+   *   recipeFailOutput(recipe) → {skuId, qty, name, unitPrice, totalValue, cells}
+   *
+   * 【PRNG 契约】纯查表，一个随机数都不抽。 */
+  function recipeFailOutput(recipe){
+    if(!recipe||!recipe.failOutput)return null;
+    var spec=recipe.failOutput;
+    var item=ITEM_CATALOG[spec.skuId]||{};
+    var qty=spec.qty||1;
+    var unit=item.basePrice||0;
+    return {
+      skuId: spec.skuId,
+      qty: qty,
+      name: item.name||spec.skuId,
+      unitPrice: unit,
+      totalValue: unit*qty,
+      cells: (item.w||1)*(item.h||1)*qty,
+      w: item.w||1,
+      h: item.h||1
+    };
+  }
+
+  /* 一道配方的成功产物（同一口径，界面一起显示才能比）。
+   * 成功产物没有失败率减免的概念，就是目录价 × 数量。 */
+  function recipeSuccessOutput(recipe){
+    if(!recipe||!recipe.output)return null;
+    var spec=recipe.output;
+    var item=ITEM_CATALOG[spec.skuId]||{};
+    var qty=spec.qty||1;
+    var unit=item.basePrice||0;
+    return {
+      skuId: spec.skuId,
+      qty: qty,
+      name: item.name||spec.skuId,
+      unitPrice: unit,
+      totalValue: unit*qty,
+      cells: (item.w||1)*(item.h||1)*qty,
+      w: item.w||1,
+      h: item.h||1
+    };
+  }
+
   function createMachine(machineKey,overrides){
     var def=MACHINE_DEFS[machineKey];
     if(!def)throw new Error('Unknown machine: '+machineKey);
@@ -2098,6 +2163,9 @@
     /* 缺陷 D80：机器等级 → 实际失败率的查询口径（界面只查表，不自己算） */
     machineFailRates: machineFailRates,
     recipeFailRate: recipeFailRate,
+    /* 缺陷 D81：成功 / 失败产物的口径（界面只查表，不自己拼） */
+    recipeFailOutput: recipeFailOutput,
+    recipeSuccessOutput: recipeSuccessOutput,
     createMachine: createMachine,
     createProductionJob: createProductionJob,
     resolveProduction: resolveProduction,

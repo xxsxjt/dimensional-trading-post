@@ -2776,6 +2776,35 @@
         label.appendChild(el('small', {},
           ins + ' → ' + (outSku ? outSku.name : recipe.output.skuId) + '×' + recipe.output.qty +
           ' · ' + recipe.days + ' 天 · ' + failLabel));
+        /* 缺陷 D81：失败时出什么货，必须写在配方卡上。
+         *
+         * 以前只写「失败率 8%」—— 失败时玩家拿到的是一堆废料，
+         * 这个事实对损益的影响极大：
+         *   自制电台 成功 ¤640，失败 烧毁电路×2 = ¤24 —— 差 616
+         *   洗髓丹   成功 ¤1200，失败 废丹×3 = ¤66 —— 差 1134
+         *
+         * 玩家能算出失败率，却算不出失败后手里是什么、亏多少。
+         * 而且失败产物可能**比成品还占仓库格子**：
+         *   疗伤丹 失败 2 格 vs 成品 1 格
+         *   洗髓丹 失败 3 格 vs 成品 1 格
+         * 失败不只是亏钱，还堵仓库。
+         *
+         * 数据来自商店下发的 failOutputs / successOutputs（core 口径）。 */
+        var failOut = (d.failOutputs && d.failOutputs[rid]) || null;
+        if (failOut) {
+          var okOut = (d.successOutputs && d.successOutputs[rid]) || null;
+          var failTxt = '失败出 ' + failOut.name + '×' + failOut.qty +
+            '（约 ¤' + failOut.totalValue + '）';
+          if (okOut) {
+            failTxt += '，成功值约 ¤' + okOut.totalValue +
+              '，这一炉差 ¤' + Math.max(0, okOut.totalValue - failOut.totalValue);
+          }
+          if (failOut.cells > (okOut ? okOut.cells : 0)) {
+            failTxt += '，且占 ' + failOut.cells + ' 格（成品只占 ' +
+              (okOut ? okOut.cells : 1) + ' 格）';
+          }
+          label.appendChild(el('small', {class:'wl-machine__fail-out'}, failTxt));
+        }
         row.appendChild(label);
         var btn = el('button', {type:'button',class:'wl-btn wl-btn--sm',
           'aria-label':'在' + m.name + '上开始' + recipe.label}, '开工');

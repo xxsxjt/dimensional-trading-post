@@ -3410,9 +3410,18 @@
     var job = Core.createProductionJob(recipeId, machineId, machine.level || 1, state.day);
     state.production.push(job);
 
+    /* 缺陷 D81：开工事件必须点名**失败时出什么**。
+     *
+     * 以前只写「配方成功率有限，失败只出副产物」——
+     * 「副产物」是哪几件、值多少，一个字都没有。
+     * 玩家开工时不知道自己在赌什么。 */
+    var startFailOut = Core.recipeFailOutput ? Core.recipeFailOutput(recipe) : null;
     state.todayEvents.push(_makeEvent('produce', '开工：' + recipe.label,
       '预计 ' + recipe.days + ' 天后出结果' +
-      (recipe.failChance ? '。配方成功率有限，失败只出副产物。' : '。')));
+      (recipe.failChance
+        ? '。配方成功率有限，失败出 ' +
+          (startFailOut ? (startFailOut.name + '×' + startFailOut.qty) : '副产物') + '。'
+        : '。')));
     Core.saveGame(state);
     render();
   }
@@ -3448,10 +3457,19 @@
           overflow++;
         }
       });
+      /* 缺陷 D81：失败结算必须点名**拿到了什么**。
+       *
+       * 以前写「只得到 N 件副产物」—— N 是个数，
+       * 但「副产物」是哪几件、值多少、跟成功差多少，一个字都没有。
+       * 玩家看到这一条只知道「亏了」，不知道「亏成了什么样」。 */
+      var failOutInfo = (out.failed && Core.recipeFailOutput && recipe)
+        ? Core.recipeFailOutput(recipe) : null;
       state.todayEvents.push(_makeEvent(out.failed ? 'produce_bad' : 'produce_done',
         (recipe ? recipe.label : '生产') + (out.failed ? '：炼制失败' : '：出货'),
         out.failed
-          ? '这一炉废了，只得到 ' + stored + ' 件副产物。' +
+          ? '这一炉废了，只得到 ' + stored + ' 件副产物' +
+            (failOutInfo ? ('（' + failOutInfo.name + '×' + failOutInfo.qty +
+              '，约 ¤' + failOutInfo.totalValue + '）') : '') + '。' +
             (overflow ? '另有 ' + overflow + ' 件仓库放不下，已转到待领区。' : '') +
             (recipe && recipe.failChance > 0.3 ? '（高难度配方本来就不稳）' : '')
           : '入库 ' + stored + ' 件成品。' + (overflow ? '仓库放不下，' + overflow + ' 件转到待领区。' : '')));
@@ -7503,6 +7521,36 @@
       craftable[rid] = Core.canStartRecipe(state, rid);
     });
 
+    /* 缺陷 D81：失败产物必须下发到界面上。
+     *
+     * 以前配方卡只写「失败率 8%」—— 失败时出什么货、值多少、
+     * 占几格，一个字都没有。
+     * 而失败**不是「什么都没有」**，玩家拿到的是一堆废料：
+     *   自制电台：成功 ¤640，失败 烧毁电路×2 = ¤24 —— 差 616
+     *   洗髓丹：  成功 ¤1200，失败 废丹×3 = ¤66 —— 差 1134
+     *
+     * 而且失败产物可能**比成品还占仓库格子**：
+     *   疗伤丹 失败 2 格 vs 成品 1 格
+     *   洗髓丹 失败 3 格 vs 成品 1 格
+     * 失败不只是亏钱，还堵仓库。
+     *
+     * 口径收在 core 的 recipeFailOutput / recipeSuccessOutput，
+     * shop 不自己拼。 */
+    var failOutputs = {};
+    var successOutputs = {};
+    Object.keys(Core.RECIPE_DEFS || {}).forEach(function (rid) {
+      var rec = Core.RECIPE_DEFS[rid];
+      if (!rec) return;
+      if (Core.recipeFailOutput) {
+        var fo = Core.recipeFailOutput(rec);
+        if (fo) failOutputs[rid] = fo;
+      }
+      if (Core.recipeSuccessOutput) {
+        var so = Core.recipeSuccessOutput(rec);
+        if (so) successOutputs[rid] = so;
+      }
+    });
+
     /* 机器区容量必须让玩家看见 —— 缺陷 D14 之前界面上一个数字都没有，
      * 玩家只看到「已经排满」，却不知道自己有多少格、能不能扩。 */
     var zone = _machineZone();
@@ -7516,6 +7564,9 @@
       available:   available,
       recipes:     Core.RECIPE_DEFS || {},
       craftable:   craftable,
+      /* 缺陷 D81：成功 / 失败产物（界面查表，不自己拼） */
+      failOutputs:  failOutputs,
+      successOutputs: successOutputs,
       gold:        _spendableGold(),
       powerOnline: _powerOnline(),
       worldName:   _worldLabel(worldId),
