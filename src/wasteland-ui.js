@@ -1034,10 +1034,47 @@
        * contacts 列表要带上今天是哪天，否则只能显示 0 天。 */
       var sub = contact.unlocked
         ? '可订购 · 约 ' + contact.leadDays + ' 天到货'
-        : '尚未打通 · 需要更高声誉与更多成交';
+        : '尚未打通';
+      /* 缺陷 D92：解锁进度必须看得见。
+       *
+       * 以前这里只写「尚未打通」后面跟一句**不给数**的话——
+       * 于是玩家不知道要多少声誉、多少笔成交，
+       * 一条锁着的渠道变成了**没有尽头的墙**：
+       * 不知道自己是差 1 声誉还是差 40。
+       *
+       * 现在写清「需要声誉 20（你现在 17，还差 3）· 成交 6 笔（现在 4，还差 2 笔）」——
+       * 一句能行动的话。
+       * 数据由 shop 下发（contact.progress），
+       * 界面不许自己找门槛表、也不许自己算还差多少（D92 的口径单一来源）。 */
+      var prog = contact.progress || null;
+      if (!contact.unlocked && prog) {
+        var needBits = [];
+        if (isFinite(prog.repNeed)) {
+          needBits.push('声誉 ' + prog.repNeed +
+            '（现在 ' + prog.rep + (prog.repLeft > 0 ? '，还差 ' + prog.repLeft : '，已达标') + '）');
+        }
+        if (isFinite(prog.tradesNeed)) {
+          needBits.push('成交 ' + prog.tradesNeed + ' 笔' +
+            '（现在 ' + prog.trades + (prog.tradesLeft > 0 ? '，还差 ' + prog.tradesLeft + ' 笔' : '，已达标') + '）');
+        }
+        if (needBits.length) {
+          sub = '尚未打通 · 需要 ' + needBits.join(' · ');
+        }
+      }
       if (contact.unlocked && contact.since != null) {
         var days = Math.max(0, (currentDay || 0) - contact.since);
         sub += ' · 合作 ' + days + ' 天';
+      }
+      /* 缺陷 D92：折扣带也要摆在**卡片抬头**上 ——
+       * 锁着的那张卡不显示折扣带的话，
+       * 玩家没法比较「值得先打通哪一家」——
+       * 而这恰恰是解锁门槛可见之后**立刻**会问的问题。
+       * （下方逐行那条是给已打通的渠道看的。） */
+      var headTerms = contact.terms || null;
+      if (headTerms && isFinite(headTerms.discountLow) && isFinite(headTerms.discountHigh)) {
+        sub += ' · 折扣带 ×' + Math.round(headTerms.discountLow * 100) +
+          '~×' + Math.round(headTerms.discountHigh * 100) +
+          '（按中点 ×' + Math.round(headTerms.discountMid * 100) + ' 结算）';
       }
       title.appendChild(el('small', {}, sub));
       head.appendChild(title);
@@ -1053,6 +1090,27 @@
           var sub = '预付 \u00A4' + entry.unitCost + ' / 件 · 市价 \u00A4' + entry.listPrice;
           if (entry.brand && entry.brandPremium > 1) {
             sub += ' · 品牌 +' + Math.round((entry.brandPremium - 1) * 100) + '%';
+          }
+          /* 缺陷 D92：这条合约的**折扣带**必须写出来。
+           *
+           * 人脉的折扣是**一条带**（CONTACT_DEFS 里的 discount: [lo, hi]），
+           * 而 _contactUnitCost 取的是**中点**。
+           * 以前界面上只写「预付 ¤X · 市价 ¤Y」，
+           * 玩家于是不知道：
+           *   · 这是一条**带区间的合约**（不是固定百分比）；
+           *   · 自己付的永远是中点（不是下界）；
+           *   · 哪家最划算 —— 五条人脉的中点分别是
+           *     0.80 / 0.765 / 0.78 / 0.725 / 0.825，
+           *     「灰炉五金最便宜」这件事恰恰是**唯一值得比较的数**，
+           *     而它一个字都没写。
+           *
+           * 数据由 shop 下发（contact.terms），
+           * 界面不许自己算中点（那又是一份口径）。 */
+          var terms = contact.terms || null;
+          if (terms && isFinite(terms.discountLow) && isFinite(terms.discountHigh)) {
+            sub += ' · 折扣带 ×' + Math.round(terms.discountLow * 100) +
+              '~×' + Math.round(terms.discountHigh * 100) +
+              '（按中点 ×' + Math.round(terms.discountMid * 100) + ' 结算）';
           }
           label.appendChild(el('small', {}, sub));
           row.appendChild(label);
@@ -1712,21 +1770,78 @@
 
     // Price block
     if (marketPrice != null) {
+      /* 缺陷 D91：价格块上的数必须来自**真实口径**。
+       *
+       * 以前这里写的是：
+       *
+       *   { label: '建议零售', value: Math.round(marketPrice * 1.3),  ... }
+       *   { label: '建议收购', value: Math.round(marketPrice * 0.65), ... }
+       *
+       * 这两个数是界面里**写死**的：
+       *   · 1.3 其实是陈年加成的值（COUNTER_AGED_BONUS），被当成了「零售建议」；
+       *   · 0.65 不对应任何乘数；
+       *   · 而真实结算里根本没有这两个系数 —— 柜台出价是八个乘数的产物，
+       *     进货价是访客报价带 [0.86, 1.12] 的产物。
+       *
+       * 于是玩家被写在账本上的假承诺骗了：
+       * 照着「建议收购 ¤13」摆货，柜台给的是另一个数。
+       *
+       * 现在显示的是 shop 下发的**真实区间**（item.priceGuide）：
+       *   · 建议收购 = 进货区间（acquireLow ~ acquireHigh）
+       *   · 建议零售 = 出货区间（counterLow ~ counterHigh）
+       * 界面只负责显示，不许自己算 —— 抄一份就会走散（D61 的教训）。 */
+      var guide = (item && item.priceGuide) || null;
+      var gAcquireLow  = guide && isFinite(guide.acquireLow)  ? guide.acquireLow  : null;
+      var gAcquireHigh = guide && isFinite(guide.acquireHigh) ? guide.acquireHigh : null;
+      var gCounterLow  = guide && isFinite(guide.counterLow)  ? guide.counterLow  : null;
+      var gCounterHigh = guide && isFinite(guide.counterHigh) ? guide.counterHigh : null;
+      var gBonusLow    = guide && isFinite(guide.bonusLow)    ? guide.bonusLow    : null;
+      var gBonusHigh   = guide && isFinite(guide.bonusHigh)   ? guide.bonusHigh   : null;
+
       var priceBlock = el('div', {
         style: 'border:1px solid ' + PHOSPHOR_DIM + ';padding:6px 8px;display:grid;grid-template-columns:repeat(3,1fr);gap:4px;',
       });
       [
-        { label: '市场均价', value: marketPrice,                    color: PHOSPHOR },
-        { label: '建议零售', value: Math.round(marketPrice * 1.3),  color: AMBER },
-        { label: '建议收购', value: Math.round(marketPrice * 0.65), color: PHOSPHOR_DIM },
-      ].forEach(function (p) {
+        { label: '市场均价', value: marketPrice, color: PHOSPHOR },
+        /* 拿不到真实区间就**不显示这一格** ——
+         * 宁可少一格，也不给一个错的数（D88 的教训）。 */
+        (gCounterLow != null && gCounterHigh != null)
+          ? { label: '建议零售', value: null, color: AMBER,
+              text: '¤ ' + Math.round(marketPrice * gCounterLow).toLocaleString() +
+                    '~' + Math.round(marketPrice * gCounterHigh).toLocaleString() }
+          : null,
+        (gAcquireLow != null && gAcquireHigh != null)
+          ? { label: '建议收购', value: null, color: PHOSPHOR_DIM,
+              text: '¤ ' + Math.round(marketPrice * gAcquireLow).toLocaleString() +
+                    '~' + Math.round(marketPrice * gAcquireHigh).toLocaleString() }
+          : null,
+      ].filter(Boolean).forEach(function (p) {
         var col = el('div', { style: 'text-align:center;' });
         col.appendChild(el('span', { style: 'display:block;font-size:9px;color:' + MUTED + ';letter-spacing:.06em;' }, p.label));
         col.appendChild(el('b', { style: 'display:block;font-size:13px;color:' + p.color + ';' },
-          '¤ ' + p.value.toLocaleString()));
+          p.text != null ? p.text : '¤ ' + p.value.toLocaleString()));
         priceBlock.appendChild(col);
       });
       container.appendChild(priceBlock);
+      /* 区间是多少倍、又是怎么来的，必须写出来 ——
+       * 玩家得知道这不是市价的固定百分比，
+       * 以及「为什么该卖给不同的人」。 */
+      if (gCounterLow != null && gCounterHigh != null) {
+        var guideLines = [];
+        guideLines.push('零售区间（×' + gCounterLow.toFixed(2) + '~×' + gCounterHigh.toFixed(2) +
+          '）是柜台出价**基础**部分：这个人本身给多少倍（身份定价 × 今天的态度）。' +
+          '实际成交还要乘上你能争取的加成。');
+        if (gBonusLow != null && gBonusHigh != null) {
+          guideLines.push('加成区间 ×' + gBonusLow.toFixed(2) + '~×' + gBonusHigh.toFixed(2) +
+            '：清单达成率、整单凑齐、陈年酒、议价本事、他的标签、你的名声 —— ' +
+            '凑齐清单、拿到陈年酒、把名声养回来，都是往上涨的路。');
+        }
+        guideLines.push('收购区间（×' + gAcquireLow.toFixed(2) + '~×' + gAcquireHigh.toFixed(2) +
+          '）是商旅的报价带：他急着脱手就压价，惜售就抬价。');
+        container.appendChild(el('p', {class:'wl-detail__price-guide',
+          style:'margin:4px 0 0;font-size:11px;color:#91a4bf;'},
+          guideLines.join(' ')));
+      }
     }
 
     // 转朝向：只有尺寸不对称（长条形）的货转了才有意义

@@ -1142,6 +1142,89 @@
     return REP_FACTOR_DEFAULT;
   }
 
+  /* 缺陷 D91：一个商旅身上能带多少**柜台乘数**。
+   *
+   * 以前「柜台出价能到多少」这件事没有任何一处算得出来，
+   * 于是详情面板上写的是两个**界面里写死**的数（×1.3 / ×0.65）——
+   * 它们不属于任何口径，也跟真实结算对不上。
+   *
+   * 现在要给出真实的区间，就必须知道：
+   *   · 一个商旅身上能带几个**带柜台效果**的标签；
+   *   · 每个标签把出价抬/压多少（TAG_EFFECTS 的 counter 偏移）。
+   *
+   * 这个函数就是这条口径的**唯一**出处：
+   * 它按 buildDailyTags 的**同一批池子**算
+   * （身份标签 1 个 + 性格 0~2 + 购物倾向 0~2），
+   * 所以算出来的上下界**就是真实可能发生的上下界**，
+   * 不是「理论上把每个标签都叠上去」那种吓人的数。
+   *
+   * 【PRNG 契约】纯查表 + 纯算术，不抽随机数。
+   *
+   * 返回 {min, max, maxCount}：
+   *   · min / max —— 标签系数（不含身份定价、态度等别的乘数）的上下界
+   *   · maxCount  —— 一个商旅身上最多能叠几个带柜台效果的标签
+   */
+  function counterTagBand() {
+    /* 带柜台效果的标签：身份标签（固定 1 个）+ 购物倾向（0~2）。
+     * 性格与能力标签不进 counter（TAG_EFFECTS 里它们没有 counter 字段）。 */
+    var candidates = [];
+    /* 身份标签：ROLE_IDENTITY_TAG 的全部取值。 */
+    Object.keys(ROLE_IDENTITY_TAG).forEach(function (role) {
+      candidates.push(ROLE_IDENTITY_TAG[role]);
+    });
+    /* 购物倾向：SHOPPING_TAGS 的全部取值。 */
+    SHOPPING_TAGS.forEach(function (t) { candidates.push(t); });
+
+    var withEffect = candidates.filter(function (t) {
+      var eff = TAG_EFFECTS[t];
+      return !!(eff && typeof eff.counter === 'number');
+    });
+    if (!withEffect.length) return {min: 1, max: 1, maxCount: 0};
+
+    /* 每个标签单独能造成的极值。 */
+    var singleMin = 1, singleMax = 1;
+    withEffect.forEach(function (t) {
+      var m = 1 + TAG_EFFECTS[t].counter;
+      if (m < singleMin) singleMin = m;
+      if (m > singleMax) singleMax = m;
+    });
+    /* 「只买套装」没凑齐整单时的零散收购折扣（下限 0.72）也是压价 ——
+     * 它由 counterTagBonus 算，必须算进去，否则下界是假的。 */
+    var setProbe = counterTagBonus({tags: ['只买套装']}, {wantRatio: 0});
+    if (setProbe && isFinite(setProbe.multiplier) && setProbe.multiplier < singleMin) {
+      singleMin = setProbe.multiplier;
+    }
+
+    /* 一个商旅身上最多叠几个带柜台效果的标签：
+     * 身份标签恒 1 个，购物倾向 0~2 个 —— 但身份标签本身
+     * 不一定带 counter（查 TAG_EFFECTS 才知道）。 */
+    var identityHasEffect = Object.keys(ROLE_IDENTITY_TAG).some(function (role) {
+      var eff = TAG_EFFECTS[ROLE_IDENTITY_TAG[role]];
+      return !!(eff && typeof eff.counter === 'number');
+    });
+    var shoppingMax = 0;
+    SHOPPING_TAGS.forEach(function (t) {
+      var eff = TAG_EFFECTS[t];
+      if (eff && typeof eff.counter === 'number') shoppingMax += 1;
+    });
+    /* 购物倾向最多 2 个（buildDailyTags 里是 0~2）。 */
+    var maxCount = (identityHasEffect ? 1 : 0) + Math.min(2, shoppingMax);
+
+    /* 上下界 = 叠满 maxCount 个**最有利的**标签。 */
+    var mults = withEffect.map(function (t) { return 1 + TAG_EFFECTS[t].counter; });
+    mults.sort(function (a, b) { return a - b; });
+    var max = 1, min = 1;
+    for (var i = 0; i < Math.min(maxCount, mults.length); i++) max *= mults[mults.length - 1 - i];
+    /* 下界：叠满最不利的标签。 */
+    for (var j = 0; j < Math.min(maxCount, mults.length); j++) min *= mults[j];
+    /* 「只买套装」的零散收购折扣是**额外**的一层（跟别的标签相乘），
+     * 它已经是 singleMin 里的一部分，这里不再叠。 */
+    if (min > singleMin) min = singleMin;
+    if (max < singleMax) max = singleMax;
+
+    return {min: min, max: max, maxCount: maxCount};
+  }
+
   // ── 6. createFeedbackQueue() ─────────────────────────────────────────────
   // 延迟反馈队列：add(entry, delay) / tick() → fired[]
   //
@@ -1215,6 +1298,14 @@
     counterItemAdjustments:counterItemAdjustments,
     TAG_QUALITY_FLOOR_PENALTY:TAG_QUALITY_FLOOR_PENALTY,
     TAG_PREFER_BONUS:TAG_PREFER_BONUS,
+    /* 缺陷 D91：柜台标签系数的真实上下界（一个商旅能叠几个标签 + 每个标签压多少）。
+     * 详情面板的「建议零售」区间要用它 —— 不许在界面里写死。
+     *
+     * 同时导出 ROLE_IDENTITY_TAG：shop 侧要按**角色**算基础出价区间
+     * （身份定价 × 态度 × 这个角色**必然**带的那枚身份标签），
+     * 而身份标签的映射表在这里 —— 抄一份就会走散。 */
+    counterTagBand:counterTagBand,
+    ROLE_IDENTITY_TAG:ROLE_IDENTITY_TAG,
     dispatchStaminaFactor:dispatchStaminaFactor,
     dispatchEmptyFactor:dispatchEmptyFactor,
     dispatchQualityFactor:dispatchQualityFactor,

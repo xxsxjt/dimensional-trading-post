@@ -159,6 +159,16 @@
     out.appraisalAttemptsMax = retry.maxAttempts;
     out.appraisalAttemptsLeft = retry.remaining;
     out.appraisalExhausted = retry.exhausted;
+    /* 缺陷 D91：**真实成交价区间**一起带出来。
+     *
+     * 以前详情面板上那两个「建议零售 / 建议收购」是界面里写死的
+     * （marketPrice × 1.3 / × 0.65），既不属于任何口径，也跟真实结算对不上。
+     *
+     * 现在下发的是从**真表**算出来的两条区间：
+     *   · acquire  —— 玩家从商旅/人脉手里买进货的实际区间
+     *   · counter  —— 玩家在柜台上卖出去的实际区间
+     * 界面只负责显示，不许自己算（D61 的教训）。 */
+    out.priceGuide = _priceGuide();
     return out;
   }
 
@@ -932,8 +942,95 @@
   // 人脉报价的唯一来源：面板展示与下单扣款都走这里，保证看到的价就是付的价。
   function _contactUnitCost(def, listPrice) {
     if (!def || !(listPrice > 0)) return 0;
-    var mid = (def.discount[0] + def.discount[1]) / 2;
+    var mid = _contactMid(def);
+    if (!isFinite(mid) || mid <= 0) return 0;
     return Math.max(1, Math.round(listPrice * mid));
+  }
+
+  /* 缺陷 D92：折扣**中点**的唯一算法。
+   *
+   * 中点被两个地方用：
+   *   · _contactUnitCost —— 下单实扣的价；
+   *   · _contactTerms —— 面板上写给玩家看的「按中点 ×80 结算」。
+   * 这两处必须永远是同一个数 ——
+   * 抄两份算法就会走散（哪怕今天一样，明天改一边就静默地不一致了）。
+   * 所以中点只能有**这一处**算法，两边都调它。 */
+  function _contactMid(def) {
+    if (!def || !def.discount) return NaN;
+    var lo = Number(def.discount[0]);
+    var hi = Number(def.discount[1]);
+    if (!isFinite(lo) || !isFinite(hi)) return NaN;
+    return (lo + hi) / 2;
+  }
+
+  /* 缺陷 D92：人脉的**合约条款** —— 折扣带与解锁门槛 —— 的唯一出口。
+   *
+   * 人脉这一条渠道的合约写在 CONTACT_DEFS 里：
+   *
+   *   { id:'brewery', discount:[0.72,0.88], minRep: 20, minTrades: 6 }
+   *
+   * 这三个数（折扣带两条边 + 两道门槛）**全是玩家做决策要用的**，
+   * 而界面上一个都看不见：
+   *
+   *   · 折扣带 [0.72, 0.88] 看不见 ——
+   *     面板只写「预付 ¤X / 件 · 市价 ¤Y」，
+   *     而 _contactUnitCost 取的是**中点**（(0.72+0.88)/2 = 0.80）。
+   *     玩家于是不知道这是一条**带区间的合约**，
+   *     也不知道自己永远付的是中点（不是下界）。
+   *     五条人脉的中点分别是 0.80 / 0.765 / 0.78 / 0.725 / 0.825 ——
+   *     玩家完全看不出「灰炉五金最便宜」这件事，
+   *     而这恰恰是**唯一值得比较的数**。
+   *
+   *   · 解锁门槛 minRep / minTrades 看不见 ——
+   *     界面写「尚未打通 · 需要更高声誉与更多成交」，
+   *     **不给数**：不知道要多少声誉、多少笔成交。
+   *     一条锁着的渠道变成了**没有尽头的墙**：
+   *     玩家不知道自己是差 1 声誉还是差 40。
+   *
+   * 修法：这里把条款算出来下发，界面只负责显示。
+   *
+   * 【PRNG 契约】纯查表 + 纯算术，不抽随机数。 */
+  function _contactTerms(def) {
+    if (!def) return null;
+    var lo = Number(def.discount[0]);
+    var hi = Number(def.discount[1]);
+    if (!isFinite(lo) || !isFinite(hi)) return null;
+    /* 中点必须与 _contactUnitCost 用的是**同一个算法** ——
+     * 不许这里再写一遍 (a+b)/2（抄一份就会走散）。 */
+    var mid = _contactMid(def);
+    if (!isFinite(mid)) return null;
+    return {
+      discountLow:  lo,
+      discountHigh: hi,
+      discountMid:   mid,
+      minRep:    def.minRep,
+      minTrades: def.minTrades,
+      leadDays:  def.leadDays
+    };
+  }
+
+  /* 缺陷 D92：玩家离解锁还差多少 —— 必须看得见。
+   *
+   * 门槛的**当前值**要跟门槛本身放在一起看，
+   * 否则「需要声誉 20」跟「还差 3 点」是两句话，
+   * 而「需要声誉 20（你现在 17，还差 3）」才是一句能行动的话。 */
+  function _contactProgress(contact) {
+    var def = _contactDef(contact.id);
+    if (!def) return null;
+    var rep = (state.reputation && state.reputation.overall) || 0;
+    var trades = state.tradeCount || 0;
+    return {
+      rep:     rep,
+      trades:  trades,
+      repNeed:  def.minRep,
+      tradesNeed: def.minTrades,
+      /* 还差多少（已经是正数就不用再算了）。 */
+      repLeft:    Math.max(0, def.minRep - rep),
+      tradesLeft: Math.max(0, def.minTrades - trades),
+      /* 两道门槛是不是都过了 —— 少一道都还差着。 */
+      repMet:    rep >= def.minRep,
+      tradesMet: trades >= def.minTrades
+    };
   }
 
   /* 订购数量的归一（缺陷 D21）。
@@ -4639,6 +4736,183 @@
     return f;
   }
 
+  /* 缺陷 D91：**真实成交价区间** —— 单一来源。
+   *
+   * 以前详情面板的价格块上写的是两个**界面里写死**的数：
+   *
+   *   { label: '建议零售', value: Math.round(marketPrice * 1.3),  ... }
+   *   { label: '建议收购', value: Math.round(marketPrice * 0.65), ... }
+   *
+   * 这两个数：
+   *   · **不属于任何口径** —— 1.3 其实是陈年加成的值（COUNTER_AGED_BONUS），
+   *     0.65 不对应任何乘数；
+   *   · **与真实结算对不上** —— 柜台出价是八个乘数的产物，
+   *     进货价是访客报价带 [0.86, 1.12] 的产物，
+   *     压根没有「1.3 / 0.65」这两个系数；
+   *   · **写在界面里** —— 抄了一份口径，抄的那份永远不会跟着真值走。
+   *
+   * 玩家于是被写在账本上的假承诺骗了：
+   *   看到「建议收购 ¤13」，就以为摆上柜台能拿到 ¤13，
+   *   而柜台给的是八个乘数算出来的另一个数。
+   *
+   * 修法：这里把两条**真实**的价格区间算一次、存下来，界面只负责显示。
+   *
+   *   【进货区间】= VISITOR_ECON_BAND（访客报价的全局经济带）
+   *     这就是玩家从商旅/人脉手里**买进**货的实际区间：
+   *     拾荒者急着脱手 0.86 起，丹师惜售 1.12 封顶。
+   *
+   *   【出货区间】= 柜台八个乘数的**实际上下界**相乘
+   *     下界 = 最低身份定价 × 最低态度 × 达成率下限 × 无批发 × 无陈年
+   *             × 无议价加成 × 最低标签系数 × 最低声誉系数
+   *     上界 = 最高身份定价 × 最高态度 × 满达成率 × 批发加成
+   *             × 陈年加成 × 满议价 × 最高标签系数 × 最高声誉系数
+   *
+   * 两边的上下界都**从真表里取**，不许这里再写一份数字：
+   *   · 身份定价 1.00~1.45 → NPC_ROLE_CONFIGS 的 premium
+   *   · 态度 0.96~1.06 × 当日心情 0.95~1.05 → 角色基线 + 心境带
+   *   · 达成率加成 1.00~1.30 → COUNTER_WANT_BONUS_MAX
+   *   · 批发加成 1.25 → COUNTER_BULK_BONUS
+   *   · 陈年加成 1.30 → COUNTER_AGED_BONUS
+   *   · 议价加成 1.00~1.06 → COUNTER_NEGOTIATE_MAX
+   *   · 标签系数 → NPC.TAG_EFFECTS 里所有 counter 偏移的极值
+   *   · 声誉系数 → NPC.reputationFactor 表的极值
+   *
+   * 【PRNG 契约】纯算术，不抽随机数。 */
+  function _priceGuide() {
+    /* ── 进货区间：访客报价的全局经济带 ── */
+    var acquireLow  = VISITOR_ECON_BAND[0];
+    var acquireHigh = VISITOR_ECON_BAND[1];
+
+    /* ── 出货区间：柜台八个乘数的上下界 ── */
+    /* ① 身份定价：角色配置表里的 premium 极值。 */
+    var premiumLow = COUNTER_PREMIUM_DEFAULT, premiumHigh = COUNTER_PREMIUM_DEFAULT;
+    for (var i = 0; i < NPC_ROLE_CONFIGS.length; i++) {
+      var p = NPC_ROLE_CONFIGS[i].premium;
+      if (!isFinite(p)) continue;
+      if (p < premiumLow) premiumLow = p;
+      if (p > premiumHigh) premiumHigh = p;
+    }
+    /* ② 今日态度 = 角色基线 × 当日心情（0.95~1.05）。
+     * 角色基线也直接从角色表取，不另抄一份。 */
+    var attLow = Infinity, attHigh = 0;
+    for (var j = 0; j < NPC_ROLE_CONFIGS.length; j++) {
+      var a = NPC_ROLE_CONFIGS[j].attitude;
+      if (!isFinite(a)) continue;
+      if (a < attLow) attLow = a;
+      if (a > attHigh) attHigh = a;
+    }
+    if (!isFinite(attLow)) { attLow = 1.0; attHigh = 1.0; }
+    var MOOD_LOW = 0.95, MOOD_HIGH = 1.05;
+    attLow *= MOOD_LOW; attHigh *= MOOD_HIGH;
+
+    /* ⑥ 议价本事：技能满级才有满额加成。 */
+    var negotiateHigh = 1 + COUNTER_NEGOTIATE_MAX;
+    var negotiateLow  = 1;
+
+    /* ⑦ 标签系数：NPC.counterTagBand() 给出**一个商旅真能叠出来**的上下界。
+     *
+     * 以前这里取的是「每个标签的极值」——
+     * 也就是假设一个商旅同时带着「批发买家」（-0.10）和「急于购买」（+0.10），
+     * 而且再叠一个「只买套装」的零散收购折扣（0.72）。
+     * 算出来的下界是 0.43 —— 数学上对，实际上**没有一个商旅长这样**。
+     *
+     * 现在走 NPC.counterTagBand：它按 buildDailyTags 的同一批池子算，
+     * 所以上下界就是真实可能发生的上下界。 */
+    var tagLow = 1, tagHigh = 1;
+    if (NPC.counterTagBand) {
+      var tagBand = NPC.counterTagBand();
+      if (tagBand && isFinite(tagBand.min) && isFinite(tagBand.max)) {
+        tagLow = tagBand.min;
+        tagHigh = tagBand.max;
+      }
+    }
+
+    /* ⑧ 声誉系数：REP_FACTOR 表的最低档（负声望最低 0.75）。 */
+    var repLow = 1, repHigh = 1;
+    if (NPC.reputationFactor) {
+      var worst = NPC.reputationFactor(-100);
+      if (isFinite(worst) && worst > 0 && worst < repLow) repLow = worst;
+      var best = NPC.reputationFactor(0);
+      if (isFinite(best) && best > 0 && best > repHigh) repHigh = best;
+    }
+
+    /* ③ 达成率加成：1.00（没凑齐）~ 1.30（凑齐）。 */
+    var wantLow  = 1.0;
+    var wantHigh = 1.0 + COUNTER_WANT_BONUS_MAX;
+
+    /* ④ 批发加成 / ⑤ 陈年加成：拿不到就是 1.0。 */
+    var bulkLow = 1.0, bulkHigh = COUNTER_BULK_BONUS;
+    var agedLow = 1.0, agedHigh = COUNTER_AGED_BONUS;
+
+    /* ── 基础区间：角色本身的定价能力（不含运气成分）──
+     *
+     * 这里刻意**不**把八个乘数各取极值再相乘。
+     * 那样算出来的区间（比如 0.43~4.47）在数学上是「可能的」，
+     * 但**没有一个商旅长这样** —— 对玩家毫无指导意义。
+     *
+     * 真正的结构是：
+     *   【基础】= 身份定价 × 今日态度  —— 这是「这个人本身」给多少倍
+     *   【加成】= 达成率 / 批发 / 陈年 / 议价 / 标签 / 声誉  —— 这些是
+     *           玩家**可以通过行动**去争取或避免的
+     *
+     * 所以这里分开报：
+     *   · counterLow / counterHigh —— 基础区间（角色本身的定价带）
+     *   · bonusLow / bonusHigh    —— 玩家能争取到的加成区间（不含基础）
+     *   · totalLow / totalHigh    —— 两者相乘的完整可能区间
+     *
+     * 界面显示「建议零售 = 基础区间」，并把「还能争取到多少」写成一句话。
+     */
+    var baseLow  = premiumLow * attLow;
+    var baseHigh = premiumHigh * attHigh;
+
+    /* 玩家能争取的加成（不含身份定价与态度）。 */
+    var bonusLow  = wantLow * bulkLow * agedLow * negotiateLow * tagLow * repLow;
+    var bonusHigh = wantHigh * bulkHigh * agedHigh * negotiateHigh * tagHigh * repHigh;
+
+    /* 「他不肯收的货只按两成收」—— 那条分支会把整笔估值压到很低，
+     * 但它是**逐件**的，而且只对个别品类生效。
+     * 把它算进「全柜台的下界」会给出一个吓人的数，
+     * 所以这里只把它的系数列出来（界面写「他不肯收的货只按两成收」）。 */
+    var EXCLUDED_FACTOR = 0.2;
+
+    return {
+      acquireLow:  acquireLow,
+      acquireHigh: acquireHigh,
+      /* 基础区间：这个人本身给多少倍。 */
+      counterLow:  baseLow,
+      counterHigh: baseHigh,
+      /* 玩家能争取的加成区间（不含基础）。 */
+      bonusLow:  bonusLow,
+      bonusHigh: bonusHigh,
+      /* 完整可能区间 = 基础 × 加成。 */
+      totalLow:  baseLow * bonusLow,
+      totalHigh: baseHigh * bonusHigh,
+      /* 各条加成单独的上界（界面要一条条说「还能争取什么」）。 */
+      wantBonusMax:  wantHigh,
+      bulkBonus:     bulkHigh,
+      agedBonus:     agedHigh,
+      negotiateMax:  negotiateHigh,
+      /* 缺陷 D91：把**每一条乘数**的下界也报出来 ——
+       * 契约测试要能逐项核对「加成区间 = 这六项相乘」，
+       * 而不是一个笼统的 bonusLow（笼统的数被改小了测不出来）。 */
+      parts: {
+        wantLow:      wantLow,
+        wantHigh:     wantHigh,
+        bulkLow:      bulkLow,
+        bulkHigh:     bulkHigh,
+        agedLow:      agedLow,
+        agedHigh:     agedHigh,
+        negotiateLow: negotiateLow,
+        negotiateHigh: negotiateHigh,
+        tagLow:       tagLow,
+        tagHigh:      tagHigh,
+        repLow:       repLow,
+        repHigh:      repHigh
+      },
+      excludedFactor: EXCLUDED_FACTOR
+    };
+  }
+
   /* 缺陷 D61：取一个商旅**真实存在**的阵营键。
    *
    * 为什么要单独抽一个函数：
@@ -7521,6 +7795,17 @@
     table.appendChild(head);
     var body = document.createElement('tbody');
     var qualityNames = Core.QUALITY_NAMES || {};
+    /* 缺陷 D91：这两列必须是**真实区间**，不能是写死的数。
+     *
+     * 以前这里是 `price * 1.3` 与 `price * .65` ——
+     * 两个既不属于任何口径、又与真实结算对不上的数
+     * （1.3 其实是陈年加成，0.65 不对应任何乘数）。
+     *
+     * 现在用 _priceGuide() 给的两条真实区间：
+     *   · 建议售 = 柜台出价区间（counterLow ~ counterHigh）
+     *   · 建议收 = 商旅报价区间（acquireLow ~ acquireHigh）
+     * 表格里显示的是区间的上下限。 */
+    var guide = _priceGuide();
     items.forEach(function (entry) {
       /* 缺陷 D51：参考估价必须走**真货口径**。
        *
@@ -7549,7 +7834,12 @@
       quality.textContent = qualityNames[item.quality] || '普通';
       name.appendChild(quality);
       row.appendChild(name);
-      [price,Math.round(price * 1.3),Math.round(price * .65)].forEach(function (value) {
+      /* 缺陷 D91：显示真实区间的上下限（不再写死 1.3 / 0.65）。 */
+      [
+        price,
+        Math.round(price * guide.counterLow)  + '~' + Math.round(price * guide.counterHigh),
+        Math.round(price * guide.acquireLow) + '~' + Math.round(price * guide.acquireHigh)
+      ].forEach(function (value) {
         var td = document.createElement('td');
         td.textContent = String(value);
         row.appendChild(td);
@@ -7879,7 +8169,12 @@
           leadDays: c.leadDays,
           unlocked: c.unlocked,
           since:    c.since,
-          currentDay: state.day
+          currentDay: state.day,
+          /* 缺陷 D92：合约条款与解锁进度一起下发 ——
+           * 界面不许自己找 CONTACT_DEFS（那份表在 shop 手里），
+           * 也不许自己算「还差几点」（那是结算口径）。 */
+          terms:    _contactTerms(_contactDef(c.id)),
+          progress: _contactProgress(c)
         };
       });
       UI.renderContacts(contactsEl, contactList, _buildContactOffers(), {
@@ -8819,6 +9114,9 @@
     /* 缺陷 D89：体力姿态的对外出口（同一个理由）——
      * 当前余额 / 上限 / 每天恢复多少，一个出口。 */
     staminaPosture: function () { return _staminaPosture(); },
+    /* 缺陷 D91：真实成交价区间的对外出口（同一个理由）——
+     * 进货区间 / 出货区间 / 「他不肯收的货」的折价系数，一个出口。 */
+    priceGuide: function () { return _priceGuide(); },
     restart: function () {
       try { root.localStorage.removeItem(SAVE_KEY); } catch (e) {}
       state = null;

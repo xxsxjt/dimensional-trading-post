@@ -301,6 +301,8 @@ const TEST_SUITES = [
   ['reappraise-cost-escalation-visibility-contract', 'tests/reappraise-cost-escalation-visibility-contract.cjs'],
   ['reappraise-stamina-gate-visibility-contract', 'tests/reappraise-stamina-gate-visibility-contract.cjs'],
   ['auction-min-increment-visibility-contract', 'tests/auction-min-increment-visibility-contract.cjs'],
+  ['price-guide-band-contract', 'tests/price-guide-band-contract.cjs'],
+  ['contact-terms-visibility-contract', 'tests/contact-terms-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -2242,6 +2244,178 @@ ok('D36-D40 契约必须进默认 test 链',
     const pkg = JSON.parse(src('package.json'));
     return /debt-contract\.cjs/.test(pkg.scripts.test) &&
            /economy-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+
+/* ── 6b2. D92：人脉的合约条款（折扣带 + 解锁门槛）必须看得见 ──────────
+ *
+ * 缺陷本体：CONTACT_DEFS 里每条人脉都写着
+ *   discount:[lo,hi]、minRep、minTrades —— 三个玩家做决策要用的数，
+ * 而界面上一个都看不见：
+ *   · 折扣带看不见（只写「预付 ¤X · 市价 ¤Y」）；
+ *   · 解锁门槛看不见（只写「需要更高声誉与更多成交」）。
+ *
+ * 修法：口径收在 shop 侧三个纯函数里
+ *   _contactMid（中点的唯一算法）/ _contactTerms（折扣带 + 两道门槛）
+ *   / _contactProgress（当前值 + 还差多少），
+ * shop 逐条下发 contact.terms 与 contact.progress，界面只负责显示。
+ */
+const shopSrc92 = src('src/wasteland-shop.js');
+const uiSrc92 = src('src/wasteland-ui.js');
+const shopCode92 = stripComments(shopSrc92);
+const uiCode92 = stripComments(uiSrc92);
+
+/* 合约表本身 —— 校验必须跟**表**对齐，不跟实现的输出对齐。
+ * 否则实现把折扣带写死成同一个值，测试拿实现比实现，永远绿。 */
+const contactDefs92 = (() => {
+  const i = shopSrc92.indexOf('var CONTACT_DEFS = [');
+  if (i < 0) return [];
+  const body = shopSrc92.slice(i, shopSrc92.indexOf('];', i));
+  const out = [];
+  const re = /\{\s*id:\s*'([^']+)'[^{}]*\}/g;
+  let m;
+  while ((m = re.exec(body))) {
+    const chunk = m[0];
+    const d = chunk.match(/discount:\s*\[\s*([\d.]+)\s*,\s*([\d.]+)\s*\]/);
+    const r = chunk.match(/minRep:\s*(\d+)/);
+    const t = chunk.match(/minTrades:\s*(\d+)/);
+    if (d && r && t) {
+      out.push({id: m[1], lo: Number(d[1]), hi: Number(d[2]),
+                minRep: Number(r[1]), minTrades: Number(t[1])});
+    }
+  }
+  return out;
+})();
+
+ok('D92 合约表必须能被解析出来（五条）',
+  contactDefs92.length === 5,
+  '解析不出来 = 校验的地基没了 —— 实测：' + contactDefs92.length);
+ok('D92 合约条款的口径必须收在一处（_contactTerms）',
+  /function\s+_contactTerms\s*\(/.test(shopCode92),
+  '折扣带与门槛的口径不许散在两处');
+ok('D92 解锁进度的口径必须收在一处（_contactProgress）',
+  /function\s+_contactProgress\s*\(/.test(shopCode92),
+  '「还差多少」的口径不许散在两处');
+ok('D92 中点算法必须只有一处（_contactMid）',
+  /function\s+_contactMid\s*\(/.test(shopCode92),
+  '实扣价与面板显示必须永远是同一个数');
+ok('D92 折扣中点的两处用法都必须调 _contactMid',
+  ['_contactUnitCost', '_contactTerms'].every(function (fn) {
+    const i = shopCode92.indexOf('function ' + fn);
+    if (i < 0) return false;
+    return /_contactMid\s*\(/.test(shopCode92.slice(i, i + 1600));
+  }),
+  '抄一份算法就会走散（今天一样，明天改一边就静默地不一致了）');
+ok('D92 全仓只许有一份中点公式',
+  (shopCode92.match(/\(\s*\w+\s*\+\s*\w+\s*\)\s*\/\s*2/g) || []).length === 1,
+  '第二份 = 迟早走散');
+ok('D92 三个口径函数都必须是纯函数（PRNG 契约）',
+  ['_contactMid', '_contactTerms', '_contactProgress'].every(function (fn) {
+    const i = shopCode92.indexOf('function ' + fn);
+    if (i < 0) return false;
+    return !/Math\.random/.test(shopCode92.slice(i, i + 1600));
+  }),
+  '抽了随机数 = 整条种子随机流偏移');
+ok('D92 折扣带必须取自 CONTACT_DEFS 的 discount',
+  (() => {
+    const i = shopCode92.indexOf('function _contactTerms');
+    if (i < 0) return false;
+    const body = shopCode92.slice(i, i + 1600);
+    return /def\.discount\[0\]/.test(body) && /def\.discount\[1\]/.test(body);
+  })(),
+  '写死就与合约表走散了');
+ok('D92 解锁门槛必须取自 CONTACT_DEFS',
+  (() => {
+    const i = shopCode92.indexOf('function _contactProgress');
+    if (i < 0) return false;
+    const body = shopCode92.slice(i, i + 1600);
+    return /def\.minRep/.test(body) && /def\.minTrades/.test(body);
+  })(),
+  '写死就与合约表走散了');
+ok('D92 当前声誉 / 成交笔数必须取自真实状态',
+  (() => {
+    const i = shopCode92.indexOf('function _contactProgress');
+    if (i < 0) return false;
+    const body = shopCode92.slice(i, i + 1600);
+    return /state\.reputation/.test(body) && /state\.tradeCount/.test(body);
+  })(),
+  '写死 0 = 进度永远是假的');
+ok('D92 shop 必须逐条下发 terms 与 progress',
+  /terms:\s*_contactTerms\(/.test(shopCode92) &&
+  /progress:\s*_contactProgress\(/.test(shopCode92),
+  '界面拿不到就只能自己编');
+ok('D92 界面不许自己找门槛表',
+  !/CONTACT_DEFS/.test(uiCode92),
+  '门槛表在 shop 手里');
+ok('D92 界面不许自己算折扣中点',
+  !/\(\s*\w+\s*\+\s*\w+\s*\)\s*\/\s*2/.test(uiCode92),
+  '那又是一份口径（D91 的教训）');
+ok('D92 界面不许写死任何折扣带上的数',
+  ['72', '88', '68', '85', '65', '80'].every(function (n) {
+    return !new RegExp('discount[^\\n]{0,40}\\b' + n + '\\b').test(uiCode92);
+  }),
+  '写死的折扣带 = 五条人脉长得一模一样');
+ok('D92 界面必须读 shop 下发的 terms 与 progress',
+  /contact\.terms/.test(uiCode92) && /contact\.progress/.test(uiCode92),
+  '界面自己算 = 抄了第二份口径');
+ok('D92 界面必须写出「折扣带」',
+  /折扣带/.test(uiCode92),
+  '玩家得知道自己签的是一条带区间的合约');
+ok('D92 界面必须写出「中点」（按中点结算）',
+  /中点/.test(uiCode92),
+  '玩家默认以为付的是下界');
+ok('D92 界面必须写出「声誉 N」',
+  /声誉 '/.test(uiCode92),
+  '不给数 = 一条没有尽头的墙');
+ok('D92 界面必须写出「成交 N 笔」',
+  /成交 '/.test(uiCode92),
+  '两道门槛缺一道就还是看不见进度');
+ok('D92 界面必须写出「现在 N」',
+  /现在 '/.test(uiCode92),
+  '只写门槛分不清「差 1」还是「差 40」');
+ok('D92 界面必须写出「还差 N」',
+  /还差 '/.test(uiCode92),
+  '一句能行动的话');
+ok('D92 界面必须写「已达标」（够不着的那一项才写还差）',
+  /已达标/.test(uiCode92),
+  '够着了还写「还差」就是错的');
+ok('D92 旧的模糊文案必须不再出现',
+  !/需要更高声誉与更多成交/.test(uiCode92),
+  '它一个字数都不给');
+ok('D92 折扣带必须写成两条边（×lo~×hi）',
+  /折扣带 ×'/.test(uiCode92) && /~×'/.test(uiCode92),
+  '只写一条边就退化成单值');
+ok('D92 契约测试文件存在',
+  existsSync(resolve(root, 'tests/contact-terms-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D92 变异测试文件存在',
+  existsSync(resolve(root, 'tests/contact-terms-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D92 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/contact-terms-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D92 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:contact:terms:visibility'] &&
+              pkg.scripts['test:contact:terms:visibility:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D92 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /contact-terms-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
@@ -6981,6 +7155,181 @@ ok('D90 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /auction-min-increment-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── 6b-4. 缺陷 D91：详情面板的「建议零售 / 建议收购」是写死的数 ────────
+ *
+ * 缺陷本体：
+ *
+ *   详情面板（src/wasteland-ui.js）：
+ *     { label: '建议零售', value: Math.round(marketPrice * 1.3),  ... }
+ *     { label: '建议收购', value: Math.round(marketPrice * 0.65), ... }
+ *
+ *   参考估价表（src/wasteland-shop.js 的 _renderPricePanel）：
+ *     [price, Math.round(price * 1.3), Math.round(price * .65)]
+ *
+ * 这两个数：
+ *   · **不属于任何口径** —— 1.3 其实是陈年加成的值（COUNTER_AGED_BONUS），
+ *     0.65 不对应任何乘数；
+ *   · **与真实结算对不上** —— 柜台出价是**八个乘数**的产物，
+ *     进货价是访客报价带 [0.86, 1.12]（VISITOR_ECON_BAND）的产物，
+ *     真实结算里压根没有 1.3 / 0.65 这两个系数；
+ *   · **写在界面里** —— 抄了一份口径，抄的那份永远不会跟着真值走。
+ *
+ * 玩家于是被写在账本上的假承诺骗了：
+ *   详情面板写着「建议收购 ¤13」，玩家以为摆上柜台能拿到 ¤13，
+ *   而柜台给的是八个乘数算出来的另一个数。
+ *
+ * 修法（口径单一来源）：
+ *   · shop 侧新增 _priceGuide() —— 从**真表**里算出两条真实区间：
+ *       acquire = 访客报价带（VISITOR_ECON_BAND）
+ *       counter = 柜台「身份定价 × 今日态度」的基础区间
+ *       bonus   = 玩家能争取的加成区间（达成率 / 批发 / 陈年 /
+ *                 议价 / 标签 / 声誉）
+ *   · npc 侧新增 counterTagBand() —— 一个商旅**真能叠出来**的标签系数上下界
+ *     （按 buildDailyTags 的同一批池子算）；
+ *   · 通过 adaptItem 下发给界面（item.priceGuide）；
+ *   · 界面显示**区间**（下限~上限），拿不到就不显示那一格
+ *     —— 宁可少一格，也不给一个错的数（D88 的教训）；
+ *   · 界面上不许再出现 `marketPrice * 1.3` / `marketPrice * 0.65`。
+ */
+const shopSrc91 = src('src/wasteland-shop.js');
+const uiSrc91 = src('src/wasteland-ui.js');
+const npcSrc91 = src('src/wasteland-npc.js');
+const shopCode91 = stripComments(shopSrc91);
+const uiCode91 = stripComments(uiSrc91);
+const npcCode91 = stripComments(npcSrc91);
+
+ok('D91 真实成交价区间的口径必须收在一处（_priceGuide）',
+  /function\s+_priceGuide\s*\(/.test(shopCode91),
+  '真实成交价区间不许散在两处');
+ok('D91 _priceGuide 必须是纯函数（PRNG 契约）',
+  (() => {
+    const i = shopCode91.indexOf('function _priceGuide');
+    if (i < 0) return false;
+    return !/Math\.random/.test(shopCode91.slice(i, i + 5200));
+  })(),
+  '抽了随机数 = 整条种子随机流偏移');
+ok('D91 进货区间的上下界必须取自 VISITOR_ECON_BAND',
+  (() => {
+    const i = shopCode91.indexOf('function _priceGuide');
+    if (i < 0) return false;
+    const body = shopCode91.slice(i, i + 5200);
+    return /VISITOR_ECON_BAND\[0\]/.test(body) && /VISITOR_ECON_BAND\[1\]/.test(body);
+  })(),
+  '那才是访客报价的真实经济带');
+ok('D91 身份定价 / 态度的上下界必须扫角色配置表',
+  (() => {
+    const i = shopCode91.indexOf('function _priceGuide');
+    if (i < 0) return false;
+    const body = shopCode91.slice(i, i + 5200);
+    return /NPC_ROLE_CONFIGS\[i\]\.premium/.test(body) &&
+           /NPC_ROLE_CONFIGS\[j\]\.attitude/.test(body);
+  })(),
+  '写死一对数字 = 角色表一改就跟真值走散');
+ok('D91 标签系数的上下界必须走 counterTagBand',
+  (() => {
+    const i = shopCode91.indexOf('function _priceGuide');
+    if (i < 0) return false;
+    const body = shopCode91.slice(i, i + 5200);
+    return /counterTagBand/.test(body) && !/TAG_EFFECTS\[/.test(body);
+  })(),
+  '自己遍历 TAG_EFFECTS 取极值 = 算出一个不存在的商旅');
+ok('D91 声誉系数的上下界必须问 reputationFactor',
+  (() => {
+    const i = shopCode91.indexOf('function _priceGuide');
+    if (i < 0) return false;
+    const body = shopCode91.slice(i, i + 5200);
+    return /NPC\.reputationFactor\(\s*-100\s*\)/.test(body) &&
+           /NPC\.reputationFactor\(\s*0\s*\)/.test(body);
+  })(),
+  '写死 0.75 / 1.0 不行');
+ok('D91 加成的四条系数必须取自 COUNTER_* 常量',
+  (() => {
+    const i = shopCode91.indexOf('function _priceGuide');
+    if (i < 0) return false;
+    const body = shopCode91.slice(i, i + 5200);
+    return ['COUNTER_WANT_BONUS_MAX', 'COUNTER_BULK_BONUS', 'COUNTER_AGED_BONUS', 'COUNTER_NEGOTIATE_MAX']
+      .every(name => body.indexOf(name) >= 0);
+  })(),
+  '不许在 _priceGuide 里另抄一份');
+ok('D91 _priceGuide 必须有对外出口（priceGuide）',
+  /priceGuide:\s*function\s*\(\)\s*\{\s*return\s+_priceGuide\(\);/.test(shopCode91),
+  '契约测试与审计工具要问它');
+ok('D91 shop 必须下发 priceGuide（adaptItem）',
+  /out\.priceGuide\s*=\s*_priceGuide\(\)/.test(shopCode91),
+  '界面拿不到就只能自己编');
+ok('D91 界面不许再拿 marketPrice 乘任何写死的常数',
+  (uiCode91.match(/marketPrice\s*\*\s*[0-9.]+/g) || []).length === 0,
+  '那都是自己抄的口径');
+ok('D91 参考估价表也不许写死 1.3 / 0.65',
+  !/price\s*\*\s*1\.3/.test(shopCode91) &&
+  !/price\s*\*\s*\.65/.test(shopCode91) &&
+  !/price\s*\*\s*0\.65/.test(shopCode91),
+  '参考估价表与详情面板是同一处缺陷的两张脸');
+ok('D91 界面必须读 shop 下发的 priceGuide',
+  /item\.priceGuide/.test(uiCode91),
+  '界面自己算 = 抄了第二份口径');
+ok('D91 界面必须显示成区间（不许退回单值）',
+  /'\~'/.test(uiCode91) || /~/.test(uiCode91),
+  '两个数才叫区间');
+ok('D91 界面必须写出「零售区间」',
+  /零售区间/.test(uiCode91),
+  '玩家得知道这不是市价的固定百分比');
+ok('D91 界面必须写出「加成区间」',
+  /加成区间/.test(uiCode91),
+  '玩家得知道哪些是自己能争取的');
+ok('D91 界面必须写出「收购区间」',
+  /收购区间/.test(uiCode91),
+  '进货价的那条带子也得说清楚');
+ok('D91 拿不到真实区间时界面不许编一个数',
+  /gCounterLow != null && gCounterHigh != null/.test(uiCode91) &&
+  /gAcquireLow != null && gAcquireHigh != null/.test(uiCode91),
+  '宁可少一格，也不给一个错的数（D88 的教训）');
+ok('D91 npc 侧必须有 counterTagBand',
+  /function\s+counterTagBand\s*\(/.test(npcCode91),
+  '「一个商旅真能叠出来」的上下界要有唯一出处');
+ok('D91 counterTagBand 必须是纯函数（PRNG 契约）',
+  (() => {
+    const i = npcCode91.indexOf('function counterTagBand');
+    if (i < 0) return false;
+    return !/Math\.random/.test(npcCode91.slice(i, i + 2600));
+  })(),
+  '抽了随机数 = 整条种子随机流偏移');
+ok('D91 counterTagBand 必须导出',
+  /counterTagBand:counterTagBand/.test(npcCode91),
+  'shop 要问它');
+ok('D91 契约测试文件存在',
+  existsSync(resolve(root, 'tests/price-guide-band-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D91 变异测试文件存在',
+  existsSync(resolve(root, 'tests/price-guide-band-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D91 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/price-guide-band-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D91 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:price:guide:band'] &&
+              pkg.scripts['test:price:guide:band:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D91 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /price-guide-band-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
