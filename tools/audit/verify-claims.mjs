@@ -299,6 +299,7 @@ const TEST_SUITES = [
   ['per-item-tag-adjustment-visibility-contract', 'tests/per-item-tag-adjustment-visibility-contract.cjs'],
   ['counter-authenticity-penalty-visibility-contract', 'tests/counter-authenticity-penalty-visibility-contract.cjs'],
   ['reappraise-cost-escalation-visibility-contract', 'tests/reappraise-cost-escalation-visibility-contract.cjs'],
+  ['reappraise-stamina-gate-visibility-contract', 'tests/reappraise-stamina-gate-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -6720,6 +6721,136 @@ ok('D88 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /reappraise-cost-escalation-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── 6b-2. 缺陷 D89：复核的体力门槛与恢复量不可见 ─────────────────
+ *
+ * 体力是有限经营资源（D75 立的），但 D75 只在**派遣**面板上修过：
+ *   · 面板写「当前体力 X / 100 点」
+ *   · 体力不够时按钮直接禁掉
+ *   · 档次那一排写「体力 N 点（基准 M，省 K）」
+ *
+ * **鉴定 / 复核**这一路完全没跟上：
+ *   · 详情面板与台面上的「🔁 再看一眼」按钮**不因体力不足而禁用**
+ *     —— 玩家体力 3 点，按钮照样亮着、照样能点，
+ *     点下去才被弹回一句，而且不扣钱、不改结论 —— 白点一次；
+ *   · 界面上从来没有「你还有多少体力」这句话；
+ *   · 「每天恢复多少」这条数从来没被写出来过 ——
+ *     派遣面板只写「每天恢复」，不写恢复多少。
+ *
+ * 修法（口径单一来源）：
+ *   · shop 侧新增 _staminaPosture() —— 「余额 / 上限 / 每天恢复多少」
+ *     收成一处，全部取自结算用的 _stamina() 与 STAMINA_RECOVER；
+ *   · 三处下发点（两处详情面板 + 一处柜台）把姿态送出去；
+ *   · 派遣数据补上 staminaRecover；
+ *   · 界面据此禁按钮、写「还差 N 点体力 / 睡 M 天能回来」、
+ *     写当前余额；界面不许自己算恢复量、不许知道 shop 的常量名。
+ */
+const shopSrc89 = src('src/wasteland-shop.js');
+const uiSrc89 = src('src/wasteland-ui.js');
+const shopCode89 = stripComments(shopSrc89);
+const uiCode89 = stripComments(uiSrc89);
+
+ok('D89 体力常量必须写成命名常量',
+  /var\s+STAMINA_MAX\s*=\s*100/.test(shopCode89) &&
+  /var\s+STAMINA_RECOVER\s*=\s*30/.test(shopCode89),
+  '写死 = 改一处漏一处');
+ok('D89 体力姿态口径必须收在一处（_staminaPosture）',
+  /function\s+_staminaPosture\s*\(/.test(shopCode89),
+  '「余额 / 上限 / 每天恢复」不许散在两处');
+ok('D89 体力姿态必须取自结算用的那个 _stamina()',
+  (() => {
+    const i = shopCode89.indexOf('function _staminaPosture');
+    if (i < 0) return false;
+    const body = shopCode89.slice(i, i + 900);
+    return /_stamina\(\)/.test(body) &&
+           /STAMINA_MAX/.test(body) &&
+           /STAMINA_RECOVER/.test(body);
+  })(),
+  '自己读 state.playerSkill.health 就是第二份口径');
+ok('D89 _staminaPosture 必须是纯函数（PRNG 契约）',
+  (() => {
+    const i = shopCode89.indexOf('function _staminaPosture');
+    if (i < 0) return false;
+    return !/Math\.random/.test(shopCode89.slice(i, i + 900));
+  })(),
+  '抽了随机数 = 整条种子随机流偏移');
+ok('D89 界面不许知道 shop 的体力常量名',
+  !/STAMINA_RECOVER/.test(uiCode89) && !/STAMINA_MAX/.test(uiCode89),
+  '恢复量与上限要由 shop 下发');
+ok('D89 界面不许自己算恢复量',
+  !/staminaRecover\s*==\s*null\s*\?\s*30\s*:/.test(uiCode89) &&
+  !/30\s*点/.test(uiCode89),
+  '写死 30 = 抄了第二份口径 = 改一处漏一处');
+ok('D89 界面不许自己读体力余额',
+  !/playerSkill\s*\.\s*health/.test(uiCode89),
+  '余额要由 shop 下发');
+ok('D89 三处下发点必须都在',
+  (shopCode89.match(/stamina:\s*_staminaPosture\(\)/g) || []).length >= 3 &&
+  (shopCode89.match(/stamina:\s*\{\s*\}/g) || []).length === 0,
+  '少一处 = 那一路的界面拿不到余额 = 按钮不禁、差额也不写');
+ok('D89 派遣数据必须下发每天恢复量',
+  /staminaRecover:\s*STAMINA_RECOVER/.test(shopCode89),
+  '玩家差 4 点体力要知道等几天');
+ok('D89 体力姿态必须有对外出口',
+  /staminaPosture:\s*function\s*\(\)/.test(shopCode89),
+  '契约测试要能直接问它');
+ok('D89 界面必须写出「还差几点体力」',
+  /还差/.test(uiCode89),
+  '玩家最想知道的那个数');
+ok('D89 界面必须按恢复量算出「睡几天」',
+  /睡\s*'\s*\+\s*Math\.ceil/.test(uiCode89),
+  '差 4 点体力要知道等几天');
+ok('D89 界面必须把体力余额摆出来',
+  /当前体力/.test(uiCode89),
+  '玩家要能权衡「现在看还是明天看」');
+ok('D89 详情面板与台面都必须按体力禁掉按钮',
+  (() => {
+    const d = uiCode89.indexOf('function renderItemDetail');
+    const c = uiCode89.indexOf('function renderCounter');
+    if (d < 0 || c < 0) return false;
+    return /\.disabled\s*=\s*!stamAffordable/.test(uiCode89.slice(d, d + 40000)) &&
+           /\.disabled\s*=\s*!cAffordable/.test(uiCode89.slice(c, c + 30000));
+  })(),
+  '体力不够还亮着 = 玩家点下去只会被弹回来一句');
+ok('D89 派遣面板必须读 staminaRecover',
+  (() => {
+    const i = uiCode89.indexOf('function renderDispatch');
+    if (i < 0) return false;
+    return /staminaRecover/.test(uiCode89.slice(i, i + 30000));
+  })(),
+  '不许只写「每天恢复」不写恢复多少');
+ok('D89 契约测试文件存在',
+  existsSync(resolve(root, 'tests/reappraise-stamina-gate-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D89 变异测试文件存在',
+  existsSync(resolve(root, 'tests/reappraise-stamina-gate-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D89 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/reappraise-stamina-gate-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D89 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:reappraise:stamina:gate:visibility'] &&
+              pkg.scripts['test:reappraise:stamina:gate:visibility:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D89 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /reappraise-stamina-gate-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

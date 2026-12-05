@@ -861,6 +861,18 @@
             : null;
           var rowExhausted = (item.appraisalExhausted === true) ||
             (rowLeft != null && rowLeft <= 0);
+          /* 缺陷 D89：体力姿态（余额 / 上限 / 每天恢复多少）——
+           * 由 shop 下发，界面不自己读 state、不自己算。 */
+          var cStam = s.stamina || null;
+          var cStamNow = (cStam && typeof cStam.current === 'number') ? cStam.current : null;
+          var cStamMax = (cStam && typeof cStam.max === 'number') ? cStam.max : null;
+          var cStamRecover = (cStam && typeof cStam.recover === 'number') ? cStam.recover : null;
+          var cAffordable = (cStamNow == null || !Number.isFinite(rowCost))
+            ? true
+            : (cStamNow >= rowCost);
+          var cShortfall = (cStamNow != null && Number.isFinite(rowCost))
+            ? Math.max(0, rowCost - cStamNow)
+            : null;
           if (rowExhausted) {
             /* 看满了 —— 按钮换成一个说明，玩家不用点了才知道。 */
             row.appendChild(el('span', {class:'wl-counter-auth__state wl-counter-auth__state--guess'},
@@ -868,10 +880,24 @@
           } else if (Number.isFinite(rowCost)) {
             var btnText = '🔁 再看一眼（' + rowCost + ' 体力）';
             if (rowLeft != null) btnText += ' · 还能看 ' + rowLeft + ' 眼';
+            if (!cAffordable) btnText += ' · 体力不够';
             var b3 = el('button', {type:'button',class:'wl-btn wl-btn--sm','aria-label':'再看一眼 ' + (item.name || '货物')},
               btnText);
+            /* 缺陷 D89：体力不够就把按钮禁掉（与详情面板同一口径）。 */
+            b3.disabled = !cAffordable;
             on(b3, 'click', function () { cb.onReappraiseItem(item.id); });
             row.appendChild(b3);
+            /* 缺陷 D89：差多少点体力、要等几天。 */
+            if (!cAffordable && cShortfall != null && cShortfall > 0) {
+              var cShort = '还差 ' + cShortfall + ' 点体力';
+              if (cStamRecover > 0) {
+                cShort += '，睡 ' + Math.ceil(cShortfall / cStamRecover) + ' 天能回来';
+              }
+              cShort += '（每天恢复 ' + cStamRecover + ' 点' +
+                (cStamMax != null ? '，上限 ' + cStamMax + ' 点' : '') + '）。';
+              row.appendChild(el('span', {class:'wl-counter-auth__state wl-counter-auth__state--guess'},
+                cShort));
+            }
           }
         }
         authPanel.appendChild(row);
@@ -1376,6 +1402,26 @@
           : null);
     var retryExhausted = (item && item.appraisalExhausted === true) ||
       (retryLeft != null && retryLeft <= 0);
+    /* 缺陷 D89：体力姿态 —— 余额、上限、每天恢复多少。
+     *
+     * 全部由 shop 从**结算用的同一个** _stamina() 算出来下发，
+     * 界面不许自己读 state、也不许自己算「差多少」。 */
+    var stam = aOpts.stamina || null;
+    var stamNow = (stam && typeof stam.current === 'number') ? stam.current : null;
+    var stamMax = (stam && typeof stam.max === 'number') ? stam.max : null;
+    var stamRecover = (stam && typeof stam.recover === 'number') ? stam.recover : null;
+    /* 差多少才够 —— 体力不够时玩家最想知道的那个数。
+     * 算的是「这一次还差几点」，不是「差几天的恢复量」；
+     * 后者要 ceil(缺口 / 每天恢复)，那个另算。 */
+    var stamShortfall = (stamNow != null && Number.isFinite(retryCost))
+      ? Math.max(0, retryCost - stamNow)
+      : null;
+    /* 体力不够时按钮必须**禁掉** —— 跟派遣面板那一条同源（D75）。
+     * 玩家体力 3 点却看到一个能点的「再看一眼（8 体力）」，
+     * 点下去只会被弹回来一句，白点一次。 */
+    var stamAffordable = (stamNow == null || !Number.isFinite(retryCost))
+      ? true
+      : (stamNow >= retryCost);
     var bindSkill = aOpts.bindingSkill == null ? 1 : aOpts.bindingSkill;
     ensureStyles();    if (!item) { container.innerHTML = ''; return; }
     var conf = typeConf(item.type || item.category);
@@ -1578,8 +1624,42 @@
           style: 'margin-top:6px;',
           'aria-label': '再看一眼',
         }, reLabel);
+        /* 缺陷 D89：体力不够就把按钮**禁掉** ——
+         * 跟派遣面板那一条同源（D75）。
+         * 玩家体力 3 点却看到一个能点的「再看一眼（8 体力）」，
+         * 点下去只会被弹回来一句，白点一次。 */
+        reBtn.disabled = !stamAffordable;
+        if (!stamAffordable) {
+          reLabel += ' · 体力不够';
+          reBtn.textContent = reLabel;
+          reBtn.setAttribute('aria-label', '再看一眼（体力不够）');
+        }
         on(reBtn, 'click', function () { onReappraise(item.id); });
         authBox.appendChild(reBtn);
+        /* 缺陷 D89：差多少点体力、要等几天 —— 玩家最想知道的那句话。
+         * 「差 N 点」是这一次还差几点；
+         * 「等 M 天」是按**每天恢复多少**算出来的
+         * （恢复量由 shop 下发，界面不自己写死 30）。 */
+        if (!stamAffordable && stamShortfall != null && stamShortfall > 0) {
+          var shortLine = '还差 ' + stamShortfall + ' 点体力';
+          if (stamRecover > 0) {
+            shortLine += '，睡 ' + Math.ceil(stamShortfall / stamRecover) + ' 天能回来';
+          }
+          shortLine += '（每天恢复 ' + stamRecover + ' 点' +
+            (stamMax != null ? '，上限 ' + stamMax + ' 点' : '') + '）。';
+          authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+            style: 'display:block;margin-top:3px;'},
+            shortLine));
+        }
+        /* 体力够的时候也把余额摆出来 —— 玩家要能自己权衡
+         * 「现在看这一眼，还是攒到明天再看另一件」。 */
+        if (stamAffordable && stamNow != null) {
+          authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+            style: 'display:block;margin-top:3px;'},
+            '当前体力 ' + Math.floor(stamNow) +
+            (stamMax != null ? ' / ' + stamMax : '') + ' 点' +
+            (stamRecover != null ? '，每天恢复 ' + stamRecover + ' 点' : '') + '。'));
+        }
       } else if (isBinding && eyeNow >= bindSkill && onReappraise && retryExhausted) {
         /* 看满了 —— 按钮换成一个说明，玩家不用点了才知道。 */
         authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
@@ -2602,7 +2682,12 @@
       container.appendChild(el('p', {class:'wl-dispatch__stamina'},
         '当前体力 ' + Math.floor(d.stamina) +
         (d.staminaMax != null ? ' / ' + d.staminaMax : '') +
-        ' 点（每天恢复，派遣与鉴定都会消耗）。'));
+        ' 点（每天恢复' +
+        /* 缺陷 D89：恢复多少也要写出来 ——
+         * 以前这里只写「每天恢复」，不写恢复多少，
+         * 玩家差 4 点体力不知道要等几天。 */
+        (d.staminaRecover != null ? ' ' + d.staminaRecover + ' 点' : '') +
+        '，派遣与鉴定都会消耗）。'));
     }
     /* 提示文案必须跟着**实际渲染出来的档位**走。
      * 以前这句话写死了「近郊…深入禁区…」，于是宗门界里

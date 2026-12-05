@@ -2029,6 +2029,30 @@
     state.playerSkill.health = Math.min(STAMINA_MAX, cur + STAMINA_RECOVER);
   }
 
+  /* 缺陷 D89：体力余额 + 每天恢复量 —— 口径只有这一处。
+   *
+   * 以前界面上**从来没有**「你还有多少体力」这句话：
+   *   · 详情面板的「🔁 再看一眼（8 体力）」按钮**不因体力不足而禁用** ——
+   *     玩家体力 3 点，按钮照样亮着、照样能点，点下去才被弹回一句
+   *     「再看一眼要 8 点体力，当前只剩 3 点」；
+   *   · 台面上那一行的复核按钮同样不禁用；
+   *   · 「每天恢复多少」这条数**从来没被写出来过** ——
+   *     派遣面板只写「每天恢复」，不写恢复多少，
+   *     玩家差 4 点体力，不知道要等几天。
+   *
+   * D75 已经在**派遣**面板上修过同一类洞（写当前体力 + 体力不够就禁按钮），
+   * 但鉴定/复核这一路没跟上。
+   *
+   * 现在这里把「当前余额 / 上限 / 每天恢复多少」收成一处，
+   * 界面只负责显示与判禁用，不自己算。 */
+  function _staminaPosture() {
+    return {
+      current: _stamina(),
+      max: STAMINA_MAX,
+      recover: STAMINA_RECOVER
+    };
+  }
+
   /* 缺陷 D75：派遣的体力代价 —— 口径只有这一处。
    *
    * 以前这个公式写在 sendDispatch 的函数体里（局部变量 staminaCost），
@@ -7124,7 +7148,10 @@
               return reappraiseItem(id);
             }, { retryCost: (adapted.appraisalRetryCost != null)
                        ? adapted.appraisalRetryCost : APPRAISE_RETRY_COST,
-                 bindingSkill: APPRAISE_BINDING_SKILL });          }
+                 bindingSkill: APPRAISE_BINDING_SKILL,
+                 /* 缺陷 D89：体力余额与每天恢复量一起下发 ——
+                  * 界面据此禁按钮、写「差多少」，不许自己算。 */
+                 stamina: _staminaPosture() });          }
           UI.renderGrid(gridEl, adaptGrid(state.grid, selectedItemId), gridCb);
         },
         onDrop: function (payload) {
@@ -7217,7 +7244,11 @@
            * 是为了让界面在拿不到逐件数据时也不会写死一个数。 */
           reappraiseCost: APPRAISE_RETRY_COST,
           reappraiseMaxAttempts: APPRAISE_MAX_ATTEMPTS,
-          bindingSkill: APPRAISE_BINDING_SKILL
+          bindingSkill: APPRAISE_BINDING_SKILL,
+          /* 缺陷 D89：体力姿态也下发给台面 ——
+           * 台面上那一行的复核按钮同样要因体力不足而禁用，
+           * 而且要写清「差多少点体力」。 */
+          stamina: _staminaPosture()
         });        UI.renderCounter(counterEl, counterData, counterCb);
       } else {
         _renderCounterFallback(counterEl, state.counterState, counterCb);
@@ -7336,7 +7367,9 @@
           return reappraiseItem(id);
         }, { retryCost: (adapted2.appraisalRetryCost != null)
                    ? adapted2.appraisalRetryCost : APPRAISE_RETRY_COST,
-             bindingSkill: APPRAISE_BINDING_SKILL });      } else {
+             bindingSkill: APPRAISE_BINDING_SKILL,
+             /* 缺陷 D89：体力姿态（余额 / 上限 / 每天恢复多少）一起下发。 */
+             stamina: _staminaPosture() });      } else {
         selectedItemId = null;
         detailEl.innerHTML = '<p class="wl-empty">点击仓库中的物品查看详情。</p>';
       }
@@ -7783,6 +7816,9 @@
         powerOnline:   _powerOnline(),
         stamina:       _stamina(),
         staminaMax:    STAMINA_MAX,
+        /* 缺陷 D89：每天恢复多少也要下发 ——
+         * 界面不许自己写死 30（那又是一份口径）。 */
+        staminaRecover: STAMINA_RECOVER,
         visitors:      dispatchVisitorViews
       }, { onSend: sendDispatch });
     }
@@ -8739,6 +8775,9 @@
     purifierPosture: function () { return _purifierPosture(); },
     /* 缺陷 D71：安保姿态的对外出口（同一个理由）。 */
     securityPosture: function () { return _securityPosture(); },
+    /* 缺陷 D89：体力姿态的对外出口（同一个理由）——
+     * 当前余额 / 上限 / 每天恢复多少，一个出口。 */
+    staminaPosture: function () { return _staminaPosture(); },
     restart: function () {
       try { root.localStorage.removeItem(SAVE_KEY); } catch (e) {}
       state = null;
