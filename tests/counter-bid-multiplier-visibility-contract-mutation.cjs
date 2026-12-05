@@ -223,6 +223,11 @@ const MUTATIONS = [
     cs.agedBonusPotential = 1.0;
     cs.agedBonusDays = COUNTER_AGED_DAYS;
     cs.agedBonusReady  = false;
+    /* 缺陷 D86：逐件调整跟着柜台一起清空。 */
+    cs.itemAdjustments = [];
+    cs.qualityFloorPenalty = null;
+    cs.preferBonus = null;
+    cs.tagPrefer = [];
     state._counterItems = {};`,
     to: `    state._counterItems = {};`
   },

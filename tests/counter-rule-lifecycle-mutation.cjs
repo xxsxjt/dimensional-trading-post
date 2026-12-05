@@ -55,10 +55,17 @@ const MUTATIONS = [
     to: `    /* mutated: the counter rules are never shown on arrival */`
   },
   {
-    /* D59：台面清空时规矩被清掉 —— 玩家取回货就看不到规矩了。 */
+    /* D59：台面清空时规矩被清掉 —— 玩家取回货就看不到规矩了。
+     *
+     * 缺陷 D86 之后，这里多了一行「逐件调整也清空」，
+     * 锚点跟着往后挪 —— 否则会被 SKIP，
+     * 看起来像「测试抓不住」，其实是锚点没命中。 */
     name: 'M3 台面清空时规矩被清掉',
     file: SHOP,
     from: `      _applyCounterTagRules(npc, 1.0);
+      /* 缺陷 D86：台面空了，逐件调整也清空 ——
+       * 不清的话，界面上还挂着上一轮「这件被压价了」的标记。 */
+      cs.itemAdjustments = [];
       return;`,
     to: `      cs.tagMultiplier   = 1.0;
       cs.tagRequiresSet  = false;
@@ -102,13 +109,14 @@ const MUTATIONS = [
     var bonus = (NPC.counterTagBonus && NPC.counterTagBonus(npc, {`
   },
   {
-    /* D59：品质门槛被无视 —— 规则只是显示，不参与计算。 */
+    /* D59：品质门槛被无视 —— 规则只是显示，不参与计算。
+     *
+     * 缺陷 D86 之后，逐件的门槛折价由 npc.js 的
+     * counterItemAdjustments 算出乘数，shop 侧只负责乘上去。
+     * 撤掉「乘上去」这一行，就等于门槛只显示不参与计算。 */
     name: 'M7 品质门槛不参与计算',
     file: SHOP,
-    from: `      if (tagBonus.qualityFloor > 0) {
-        var q = (typeof item.quality === 'number') ? item.quality : 3;
-        if (q < tagBonus.qualityFloor) itemValue *= 0.7;
-      }`,
+    from: `      if (adjust.multiplier !== 1.0) itemValue *= adjust.multiplier;`,
     to: `      /* mutated: the quality floor is ignored */`
   }
 ];

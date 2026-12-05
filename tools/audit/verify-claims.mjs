@@ -296,6 +296,7 @@ const TEST_SUITES = [
   ['market-shock-duration-visibility-contract', 'tests/market-shock-duration-visibility-contract.cjs'],
   ['counter-bid-multiplier-visibility-contract', 'tests/counter-bid-multiplier-visibility-contract.cjs'],
   ['aging-value-visibility-contract', 'tests/aging-value-visibility-contract.cjs'],
+  ['per-item-tag-adjustment-visibility-contract', 'tests/per-item-tag-adjustment-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -636,7 +637,9 @@ ok('A3-4 UI 在没有商旅但柜台有货时也渲染槽位',
 ok('A3-4 槽位渲染抽成模块级函数（避免两处走偏）',
   /function\s+_counterSlots\s*\(/.test(ui));
 ok('A3-4 槽位渲染带上全局下标偏移（切片后不能错位）',
-  /_counterSlots\s*\(\s*slots\.slice\(start,\s*end\)\s*,\s*cb\s*,\s*start\s*\)/.test(ui),
+  /* 缺陷 D86 之后 _counterSlots 多接了一个形参（逐件调整），
+   * 所以这里允许末尾再多一个参数 —— 但 **offset 必须还在**。 */
+  /_counterSlots\s*\(\s*slots\.slice\(start,\s*end\)\s*,\s*cb\s*,\s*start\s*(,\s*s\.itemAdjustments\s*)?\)/.test(ui),
   '切片渲染必须把 offset 传下去，否则 data-slot 和拖放下标会错位');
 
 /* 6b-5. 机器世界归属这一轮修的几处（缺陷 A5）。
@@ -3105,16 +3108,40 @@ ok('D58「指定规格」必须按件生效（不许连坐）',
   (() => {
     /* 连坐的写法是 totalValue *= 0.7 ——
      * 乘的是累计值，一件次品会把同柜的真货一起压下去。
-     * 按件的写法是先算 itemValue 再加进 totalValue。 */
+     * 按件的写法是先算 itemValue 再加进 totalValue。
+     *
+     * 缺陷 D86 之后，逐件的折价由 npc.js 的 counterItemAdjustments
+     * 算出**这一件**的乘数，shop 侧只负责乘到 itemValue 上。
+     * 所以这里盯两件事：
+     *   ① npc 侧算的是这一件，不是整笔；
+     *   ② shop 侧乘的是 itemValue，不是 totalValue。 */
     const i = shopSrc58.indexOf('function evaluateCounterOffer');
     if (i < 0) return false;
     const body = shopSrc58.slice(i, i + 12000);
+    if (/totalValue\s*\*=\s*adjust\.multiplier/.test(body)) return false;
     if (/totalValue\s*\*=\s*0\.7/.test(body)) return false;
-    return /itemValue\s*\*=\s*0\.7/.test(body) && /totalValue\s*\+=\s*itemValue/.test(body);
+    if (!/itemValue\s*\*=\s*adjust\.multiplier/.test(body)) return false;
+    if (!/totalValue\s*\+=\s*itemValue/.test(body)) return false;
+    /* npc 侧：门槛判定必须落在**单件**上。 */
+    const j = npcSrc58.indexOf('function counterItemAdjustments');
+    if (j < 0) return false;
+    const nb = npcSrc58.slice(j, j + 4000);
+    if (/totalValue\s*\*=/.test(nb)) return false;
+    return /if\s*\(q\s*<\s*qualityFloor\)/.test(nb);
   })(),
   '连坐 = 一件次品压一柜真货');
 ok('D58 偏好品类必须按件加成',
-  /itemValue\s*\*=\s*1\.06/.test(shopSrc58));
+  (() => {
+    /* 缺陷 D86 之后，这条规则收进了 npc.js 的 counterItemAdjustments ——
+     * shop 侧不再内联 1.06。判定必须落在单件上。 */
+    const j = npcSrc58.indexOf('function counterItemAdjustments');
+    if (j < 0) return false;
+    const nb = npcSrc58.slice(j, j + 4000);
+    if (!/prefer\.indexOf\(item\.category\)\s*!==\s*-1/.test(nb)) return false;
+    if (!/preferBonus\s*=\s*TAG_PREFER_BONUS/.test(nb)) return false;
+    /* 两条规则连乘成这一件的乘数。 */
+    return /multiplier\s*:\s*qualityPenalty\s*\*\s*preferBonus/.test(nb);
+  })());
 ok('D58 柜台状态必须记录标签规则',
   /cs\.tagRequiresSet\s*=/.test(shopSrc58) &&
   /cs\.tagQualityFloor\s*=/.test(shopSrc58) &&
@@ -6197,6 +6224,182 @@ ok('D85 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /aging-value-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+
+/* ══════════════════════════════════════════════════════════════════
+ * 缺陷 D86：柜台出价里两条**按件**生效的标签调整，在界面上完全看不见。
+ *
+ * shop 的算价循环里有两条内联的写死值（D58 立的机制，D52 守着「按件不连坐」）：
+ *
+ *   if (tagBonus.qualityFloor > 0) {
+ *     var q = ...;
+ *     if (q < tagBonus.qualityFloor) itemValue *= 0.7;   ← 写死
+ *   }
+ *   if (tagBonus.prefer && ...) itemValue *= 1.06;        ← 写死
+ *
+ * 机制是真的，界面却一个字都没解释**价格后果**：
+ *   · 「只收品质 3 以上的货」—— 只说了**准入**，没说**折价**。
+ *     玩家会以为不合格的货他**不收**，实际上他照收，只按 ×0.70 计价。
+ *   · 偏好品类那条（农场主要 food/water/medicine、+6%）连准入条件都没写。
+ *
+ * 而且这两个系数是**内联写死**的，界面拿不到 ——
+ * 玩家按界面的理解算出来的价跟结算永远对不上。
+ *
+ * 修法（口径单一来源）：
+ *   npc.js 新增 counterItemAdjustments(npc, item, ctx) —— 两条按件规则唯一的出处，
+ *   带两个命名常量；shop 侧不再自己乘 0.7 / 1.06，
+ *   改为调用它并把逐件结果记进柜台状态 cs.itemAdjustments；
+ *   界面照单显示（台面每一件挂自己的标记 + 面板说明）；fallback 显示同样的内容。
+ */
+const npcSrc86 = src('src/wasteland-npc.js');
+const shopSrc86 = src('src/wasteland-shop.js');
+const uiSrc86 = src('src/wasteland-ui.js');
+const cssSrc86 = src('src/wasteland-shop.css');
+const npcCode86 = stripComments(npcSrc86);
+const shopCode86 = stripComments(shopSrc86);
+const uiCode86 = stripComments(uiSrc86);
+
+ok('D86 npc.js 必须导出 counterItemAdjustments',
+  /counterItemAdjustments\s*:\s*counterItemAdjustments/.test(npcCode86),
+  '不导出 = shop 只能自己抄一份');
+ok('D86 两个按件系数必须写成命名常量',
+  /var\s+TAG_QUALITY_FLOOR_PENALTY\s*=\s*0\.7/.test(npcCode86) &&
+  /var\s+TAG_PREFER_BONUS\s*=\s*1\.06/.test(npcCode86),
+  '写死 = 改一处漏一处');
+ok('D86 两个按件常量必须一起导出',
+  /TAG_QUALITY_FLOOR_PENALTY\s*:\s*TAG_QUALITY_FLOOR_PENALTY/.test(npcCode86) &&
+  /TAG_PREFER_BONUS\s*:\s*TAG_PREFER_BONUS/.test(npcCode86),
+  '少导一个 = 界面问不到就答不出「折了多少」');
+ok('D86 counterItemAdjustments 必须是纯函数（PRNG 契约）',
+  (() => {
+    const i = npcCode86.indexOf('function counterItemAdjustments');
+    if (i < 0) return false;
+    return !/Math\.random/.test(npcCode86.slice(i, i + 2000));
+  })(),
+  '抽了随机数 = 整条种子随机流偏移');
+ok('D86 两条按件规则必须按件连乘',
+  (() => {
+    const i = npcCode86.indexOf('function counterItemAdjustments');
+    if (i < 0) return false;
+    return /multiplier\s*:\s*qualityPenalty\s*\*\s*preferBonus/.test(npcCode86.slice(i, i + 4000));
+  })(),
+  '不连乘 = 两条规则互相吃掉一条');
+ok('D86 shop 不许再自己乘 0.7 / 1.06',
+  !/itemValue\s*\*=\s*0\.7/.test(shopCode86) &&
+  !/itemValue\s*\*=\s*1\.06/.test(shopCode86),
+  'shop 里还写死 = 抄一份就会走散');
+ok('D86 shop 必须直接调用 counterItemAdjustments',
+  /var\s+adjust\s*=\s*NPC\.counterItemAdjustments\s*\?\s*NPC\.counterItemAdjustments\(/.test(shopCode86) &&
+  /NPC\.counterItemAdjustments\(npc,\s*item,\s*\{/.test(shopCode86),
+  '绕一层就可能绕到别的口径上');
+ok('D86 shop 必须把门槛与偏好原样传进去',
+  /qualityFloor:\s*tagBonus\.qualityFloor/.test(shopCode86) &&
+  /prefer:\s*tagBonus\.prefer/.test(shopCode86),
+  '自己读 npc.tags 就是第二份口径');
+ok('D86 逐件乘数必须乘在这一件上（不许连坐）',
+  /itemValue\s*\*=\s*adjust\.multiplier/.test(shopCode86) &&
+  !/totalValue\s*\*=\s*adjust\.multiplier/.test(shopCode86),
+  '乘到累计值上 = 一件次品压一柜真货（D52 禁止）');
+ok('D86 柜台状态必须记下逐件调整',
+  /cs\.itemAdjustments\s*=/.test(shopCode86) &&
+  /itemAdjustments\s*:\s*\[\]/.test(shopCode86),
+  '不记 = 界面没东西可显示');
+ok('D86 逐件调整必须三个清场点都清',
+  (shopCode86.match(/cs\.itemAdjustments\s*=\s*\[\]/g) || []).length >= 3,
+  '不清 = 界面上还挂着上一件的压价标记');
+ok('D86 柜台状态必须记下两个按件系数',
+  /qualityFloorPenalty/.test(shopCode86) && /preferBonus/.test(shopCode86),
+  '界面问不到就写不出折了多少');
+ok('D86 柜台状态必须记下偏好品类列表',
+  /tagPrefer/.test(shopCode86),
+  '玩家要靠它知道「这批货该卖给谁」');
+ok('D86 旧存档必须有迁移兜底',
+  /if\s*\(!Array\.isArray\(state\.counterState\.itemAdjustments\)\)/.test(shopCode86) &&
+  /if\s*\(!Array\.isArray\(state\.counterState\.tagPrefer\)\)/.test(shopCode86),
+  '老存档没这些字段 = 读档后界面读到 undefined');
+ok('D86 界面必须读柜台下发的逐件调整',
+  /itemAdjustments/.test(uiCode86),
+  '界面自己判断 = 第二份口径');
+ok('D86 界面不许自己判断哪一件被压价',
+  !/<\s*(s\.)?(qualityFloor|tagQualityFloor|floor)\b/.test(uiCode86),
+  '门槛判定只在 npc.js 一处（D61 的教训）');
+ok('D86 界面不许兜底写死 0.7 / 1.06',
+  !/:\s*0\.7\b/.test(uiCode86) && !/:\s*1\.06\b/.test(uiCode86) &&
+  !/×0\.7(?![\d])/.test(uiCode86),
+  '兜底写死 = 缺字段时界面会撒谎');
+ok('D86 界面必须显示门槛折价',
+  /只按/.test(uiCode86) && /计价/.test(uiCode86),
+  '只写准入条件等于没写');
+ok('D86 界面必须显示偏好品类',
+  /偏好/.test(uiCode86),
+  '玩家要靠它决定「这批货该卖给谁」');
+ok('D86 界面必须显示偏好加成',
+  /对味|多拿/.test(uiCode86),
+  '不说 = 玩家不知道对味能多拿多少');
+ok('D86 台面槽位必须挂逐件标记',
+  /wl-counter-adjust/.test(uiCode86) &&
+  /slot\.appendChild\(badge\)/.test(uiCode86),
+  '不挂 = 台面上什么都没标');
+ok('D86 逐件标记的样式必须存在',
+  /\.wl-counter-adjust\b/.test(cssSrc86) &&
+  /\.wl-counter-adjust__item/.test(cssSrc86),
+  '整套 CSS 是死样式 = 界面其实什么都没画');
+ok('D86 界面用的类名必须与 CSS 对得上',
+  (() => {
+    const re = /wl-counter-adjust[\w-]*/g;
+    const used = [];
+    let m;
+    while ((m = re.exec(uiCode86)) !== null) used.push(m[0]);
+    if (!used.length) return false;
+    return used.every(function (cls) {
+      const esc = cls.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp('\\.' + esc + '(?![\\w-])').test(cssSrc86);
+    });
+  })(),
+  '类名对不上 = 那一块拿不到样式，看着像没写');
+ok('D86 内嵌 fallback 必须显示同样的内容',
+  (() => {
+    const i = shopCode86.indexOf('function _renderCounterFallback');
+    if (i < 0) return false;
+    const body = shopCode86.slice(i, i + 20000);
+    return /qfNote\.textContent\s*=/.test(body) &&
+           /preferNote\.textContent\s*=/.test(body) &&
+           /wrap\.appendChild\(qfNote\)/.test(body) &&
+           /wrap\.appendChild\(preferNote\)/.test(body);
+  })(),
+  '两条路显示的东西必须一样');
+ok('D86 契约测试文件存在',
+  existsSync(resolve(root, 'tests/per-item-tag-adjustment-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D86 变异测试文件存在',
+  existsSync(resolve(root, 'tests/per-item-tag-adjustment-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D86 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/per-item-tag-adjustment-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D86 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:tag:item:adjust'] &&
+              pkg.scripts['test:tag:item:adjust:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D86 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /per-item-tag-adjustment-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

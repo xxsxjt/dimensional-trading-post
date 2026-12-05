@@ -359,6 +359,43 @@
     if (restoreTarget && restoreTarget.focus) restoreTarget.focus();
   }
 
+  /* 缺陷 D86：把柜台下发的乘数格式化。
+   *
+   * 这里**不许兜底写死**任何数字 —— 兜底值改了不会跟着 core/npc 变，
+   * 于是界面写的 ×0.70 与真实结算的 ×0.65 对不上，
+   * 玩家按界面算出来的价是错的（D61 的教训）。
+   * 值不可用时就不显示这一句，而不是编一个数字出来。 */
+  function _adjustMult(v) {
+    var n = Number(v);
+    if (!isFinite(n)) return '';
+    return '×' + n.toFixed(2);
+  }
+
+  /* 缺陷 D86：柜台上**每一件货**受到的按件调整，必须标在这一件上。
+   *
+   * 以前界面上只有一句笼统的「只收品质 3 以上的货」，
+   * 玩家看不出**台面上哪一件**被压了价、压了多少；
+   * 而偏好品类那条（+6%）连笼统的那句都没有。
+   *
+   * 现在逐件标出来：被压价的那一件挂「×0.70」，
+   * 对味的那一件挂「×1.06」。
+   *
+   * 口径来源：柜台状态里的 itemAdjustments（shop 下发），
+   * 界面只负责显示，不许自己算 —— 抄一份就会走散（D61 的教训）。 */
+  function _counterAdjustBadge(adj) {
+    if (!adj || !Array.isArray(adj.notes) || !adj.notes.length) return null;
+    var badge = el('div', {class:'wl-counter-adjust'});
+    adj.notes.forEach(function (note) {
+      var v = Number(note && note.value);
+      if (!isFinite(v)) return;
+      var tone = (note && note.tone === 'good') ? ' wl-counter-adjust__item--good'
+               : (note && note.tone === 'bad') ? ' wl-counter-adjust__item--bad' : '';
+      badge.appendChild(el('span', {class:'wl-counter-adjust__item' + tone},
+        (note.label || '') + ' ×' + v.toFixed(2)));
+    });
+    return badge;
+  }
+
   /* 柜台槽位的渲染。抽成模块级函数有两个原因：
    *   1. 「没有商旅但柜台上压着货」那一条分支也要渲染槽位 ——
    *      以前它被 early-return 挡在门外，那批货玩家根本看不见。
@@ -366,9 +403,16 @@
    *
    * offset：这一段在完整 slots 数组里的起始下标。
    * 必须传 —— data-slot 和 onSlotDrop 用的都是**全局**下标，
-   * 切片之后如果忘了补回来，拖放就会把货放进错误的槽位。 */
-  function _counterSlots(slots, cb, offset) {
+   * 切片之后如果忘了补回来，拖放就会把货放进错误的槽位。
+   *
+   * adjustments：逐件的按件调整（缺陷 D86），
+   * 按 item.id 索引 —— 界面不许自己判断哪一件被压价。 */
+  function _counterSlots(slots, cb, offset, adjustments) {
     var base = offset || 0;
+    var adjMap = {};
+    (Array.isArray(adjustments) ? adjustments : []).forEach(function (a) {
+      if (a && a.id) adjMap[a.id] = a;
+    });
     var grid = el('div', {class:'wl-counter-slots'});
     for (var index = 0; index < slots.length; index++) {
       (function (slotIdx) {
@@ -377,6 +421,11 @@
         var slot = el('button', {type:'button',class:'wl-counter-slot' + (item ? ' wl-counter-slot--filled' : ''),'data-slot':globalIdx,'aria-label':item ? '取回 ' + item.name : '空柜台位 ' + (globalIdx + 1)});
         slot.appendChild(iconNode(item ? item.icon : '', item ? typeConf(item.type).icon : '+', 'wl-counter-icon'));
         if (item) slot.appendChild(el('small', {}, item.name || '货物'));
+        /* 缺陷 D86：按件调整挂在这一件上。 */
+        if (item) {
+          var badge = _counterAdjustBadge(adjMap[item.id]);
+          if (badge) slot.appendChild(badge);
+        }
         on(slot, 'click', function () { if (item && cb.onRemoveFromSlot) cb.onRemoveFromSlot(globalIdx); });
         on(slot, 'dragover', function (e) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; slot.classList.add('wl-counter-slot--dragover'); });
         on(slot, 'dragleave', function () { slot.classList.remove('wl-counter-slot--dragover'); });
@@ -404,7 +453,7 @@
       if (heldSlots.length) {
         container.appendChild(el('p', {class:'wl-counter-hint'},
           '柜台上还压着 ' + heldSlots.length + ' 件货（暂无商旅）。点击货物可取回仓库。'));
-        container.appendChild(_counterSlots(slots, cb));
+        container.appendChild(_counterSlots(slots, cb, 0, s.itemAdjustments));
       }
       var idle = el('div', {class:'wl-counter-empty'});
       idle.appendChild(el('span', {'aria-hidden':'true'}, '◇'));
@@ -478,11 +527,31 @@
       });
       info.appendChild(tagRow);
     }
-    /* 标签带来的**具体规则**也要说出来。 */
+    /* 标签带来的**具体规则**也要说出来。
+     *
+     * 缺陷 D86：以前这两句只说了**准入条件**，没说**价格后果**：
+     *   · 「只收品质 3 以上的货」—— 玩家会以为不合格的货他**不收**，
+     *     实际他照收，只按 ×0.70 计价。少了这句，玩家不知道自己
+     *     台面上哪一件被压了价、压了多少。
+     *   · 偏好品类那条**一个字都没写** —— 玩家看得见「农场主」，
+     *     却不知道他偏好 food/water/medicine，更不知道对味能多拿 6%。
+     *
+     * 现在两条都说清楚，而且数字来自柜台状态（shop 下发），
+     * 界面不许自己写死 —— 抄一份就会走散（D61 的教训）。 */
     var tagNotes = [];
     if (s.tagRequiresSet) tagNotes.push('只收整单：没凑齐整单时只按零散价收');
-    if (s.tagQualityFloor > 0) tagNotes.push('只收品质 ' + s.tagQualityFloor + ' 以上的货');
+    if (s.tagQualityFloor > 0) {
+      tagNotes.push('只收品质 ' + s.tagQualityFloor + ' 以上的货；不够格的照收，但只按 ' +
+        _adjustMult(s.qualityFloorPenalty) + ' 计价');
+    }
     if (s.tagInstallment) tagNotes.push('分期付款：当场付六成，余款三天后到账');
+    /* 偏好品类：他看上什么品类 —— 那是「这批货该卖给谁」的答案。 */
+    var preferList = Array.isArray(s.tagPrefer) ? s.tagPrefer : [];
+    if (preferList.length) {
+      tagNotes.push('他偏好 ' + preferList.map(function (c) {
+        return typeConf(c).label;
+      }).join('、') + '；对味的货多拿 ' + _adjustMult(s.preferBonus));
+    }
     tagNotes.forEach(function (text) {
       container.appendChild(el('p', {class:'wl-counter-hint'}, text));
     });
@@ -710,7 +779,7 @@
       container.appendChild(shelf);
     }
     function renderSlots(start, end) {
-      return _counterSlots(slots.slice(start, end), cb, start);
+      return _counterSlots(slots.slice(start, end), cb, start, s.itemAdjustments);
     }
     container.appendChild(renderSlots(0, Math.min(8, slots.length)));
     if (slots.length > 8) {

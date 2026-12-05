@@ -737,6 +737,107 @@
     };
   }
 
+  /* 缺陷 D86：柜台的**按件**标签调整 —— 单一来源。
+   *
+   * 两条按件生效的标签规则以前是**内联**在 shop.js 的算价循环里的：
+   *
+   *   if (tagBonus.qualityFloor > 0) {
+   *     var q = ...;
+   *     if (q < tagBonus.qualityFloor) itemValue *= 0.7;   ← 写死
+   *   }
+   *   if (tagBonus.prefer && ...) itemValue *= 1.06;        ← 写死
+   *
+   * 机制是真的（D58 立的，D52 的「按件不连坐」守着它），
+   * 但写死带来两个后果：
+   *
+   *   ① **界面拿不到这两个数** —— 于是「只收品质 3 以上的货」
+   *      这句话只说了**准入**，没说**价格后果**：
+   *      玩家以为不合格的货他不收，实际上他照收，只按七折计价。
+   *      而偏好品类那条（农场主要 food/water/medicine、+6%）
+   *      连准入条件都没写 —— 玩家看得见「农场主」三个字，
+   *      却不知道它意味着什么。
+   *
+   *   ② **抄一份就会走散** —— 这正是 D61 的教训。
+   *      这两个系数跟 D84 那八个乘数是同一族的病。
+   *
+   * 所以把两条规则收进这里，做成一个纯函数：
+   *
+   *   counterItemAdjustments(npc, item, ctx) → {
+   *     multiplier,               按件总乘数（两条规则连乘）
+   *     qualityFloor,             门槛（0 = 没有门槛）
+   *     qualityPenalty,           门槛造成的折价（1.0 = 没被折）
+   *     belowFloor,               这一件是不是低于门槛
+   *     prefer,                   偏好品类列表（null = 没有偏好）
+   *     preferBonus,              偏好造成的加成（1.0 = 没加成）
+   *     preferred,                这一件是不是对味的
+   *     notes: [{key, label, value, tone}]
+   *   }
+   *
+   * 【PRNG 契约】纯算术，绝不抽随机数。 */
+  var TAG_QUALITY_FLOOR_PENALTY = 0.7;  /* 低于品质门槛：按次品价收（七折） */
+  var TAG_PREFER_BONUS         = 1.06; /* 命中偏好品类：按件加成 6% */
+
+  /* 一件货在某位商旅那里受到哪些按件调整。
+   *
+   * ctx: {qualityFloor, prefer} —— 柜台侧已经把 counterTagBonus 算好了，
+   * 直接传进来，避免这里再读一遍 npc.tags（那是两处口径）。
+   *
+   * 【PRNG 契约】不抽随机数。 */
+  function counterItemAdjustments(npc, item, ctx) {
+    var c = ctx || {};
+    var qualityFloor = (typeof c.qualityFloor === 'number' && isFinite(c.qualityFloor))
+      ? c.qualityFloor : 0;
+    var prefer = Array.isArray(c.prefer) && c.prefer.length ? c.prefer : null;
+    var notes = [];
+
+    /* ① 品质门槛（「指定规格」）。
+     * 门槛之上的货**不受影响** —— 这跟 D58 的契约一致：
+     * 「一件够格的货不该被门槛打折」。 */
+    var belowFloor = false;
+    var qualityPenalty = 1.0;
+    if (qualityFloor > 0 && item) {
+      var q = (typeof item.quality === 'number') ? item.quality : 3;
+      if (q < qualityFloor) {
+        belowFloor = true;
+        qualityPenalty = TAG_QUALITY_FLOOR_PENALTY;
+        notes.push({
+          key: 'qualityFloor',
+          label: '品质 ' + q + ' 低于他要求的 ' + qualityFloor,
+          value: qualityPenalty,
+          tone: 'bad'
+        });
+      }
+    }
+
+    /* ② 偏好品类（农场主/工程师/酿酒师/工地采购）。
+     * 命中的话按件加成 —— 系数很小，不会把行情掀翻，
+     * 只是让「找对的人卖对的货」比「随便找个人卖」多赚一点。 */
+    var preferred = false;
+    var preferBonus = 1.0;
+    if (prefer && item && typeof item.category === 'string' &&
+        prefer.indexOf(item.category) !== -1) {
+      preferred = true;
+      preferBonus = TAG_PREFER_BONUS;
+      notes.push({
+        key: 'prefer',
+        label: '正对他要的品类',
+        value: preferBonus,
+        tone: 'good'
+      });
+    }
+
+    return {
+      multiplier: qualityPenalty * preferBonus,
+      qualityFloor: qualityFloor,
+      qualityPenalty: qualityPenalty,
+      belowFloor: belowFloor,
+      prefer: prefer,
+      preferBonus: preferBonus,
+      preferred: preferred,
+      notes: notes
+    };
+  }
+
   /* 派遣时的体力折扣：高体力的人出门更省劲。
    * 返回系数（越小越省）。默认 1.0。 */
   function dispatchStaminaFactor(npc) {
@@ -1108,6 +1209,12 @@
      * 这几个函数把标签变成**可观测的后果**。 */
     TAG_EFFECTS:TAG_EFFECTS,
     counterTagBonus:counterTagBonus,
+    /* 缺陷 D86：按件的标签调整（品质门槛七折 / 偏好品类 +6%）
+     * 必须由 npc.js 这一个地方算 —— shop 侧只负责调用与展示，
+     * 界面侧只负责显示。抄一份就会走散（D61 的教训）。 */
+    counterItemAdjustments:counterItemAdjustments,
+    TAG_QUALITY_FLOOR_PENALTY:TAG_QUALITY_FLOOR_PENALTY,
+    TAG_PREFER_BONUS:TAG_PREFER_BONUS,
     dispatchStaminaFactor:dispatchStaminaFactor,
     dispatchEmptyFactor:dispatchEmptyFactor,
     dispatchQualityFactor:dispatchQualityFactor,

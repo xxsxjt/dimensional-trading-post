@@ -3614,7 +3614,17 @@
         agedBonusActive: false,
         agedBonusPotential: 1.0,
         agedBonusDays: 10,
-        agedBonusReady:  false
+        agedBonusReady:  false,
+        /* 缺陷 D86：逐件的标签调整（新增）。
+         * 跟上面几个字段一样**一开始就存在** ——
+         * 商旅刚上台时它必须是空数组而不是 undefined，
+         * 否则界面读到 undefined 就把整条咽下去了（D59 的教训）。 */
+        itemAdjustments: [],
+        /* 缺陷 D86：两条按件规则的系数（新增）。
+         * null = 拿不到（界面就不显示这一句，而不是编一个数字）。 */
+        qualityFloorPenalty: null,
+        preferBonus: null,
+        tagPrefer: []
       },
       /* 缺陷 D36：连续欠债天数（欠债缓冲期的计数）。 */
       debtDays:    0,
@@ -4308,6 +4318,14 @@
     cs.agedBonusPotential = 1.0;
     cs.agedBonusDays = COUNTER_AGED_DAYS;
     cs.agedBonusReady  = false;
+    /* 缺陷 D86：逐件调整也得跟着柜台一起清 ——
+     * 留着的话，下一位商旅上台时会带着上一位的门槛标记。 */
+    cs.itemAdjustments = [];
+    /* 缺陷 D86：两条按件规则的系数也要清 ——
+     * 不清的话，下一位商旅的界面会显示上一位的门槛系数。 */
+    cs.qualityFloorPenalty = null;
+    cs.preferBonus = null;
+    cs.tagPrefer = [];
     return {returned: returned, stranded: stranded};
   }
 
@@ -4335,6 +4353,13 @@
       cs.bulkMet       = false;
       cs.excludedCount = 0;
       cs.wantRatio     = 1.0;
+      /* 缺陷 D86：台面空了，逐件调整也得清 ——
+       * 不清的话，界面上还挂着上一件「被压价了」的标记，
+       * 而柜台上已经一件货都没有了。 */
+      cs.itemAdjustments = [];
+      cs.qualityFloorPenalty = null;
+      cs.preferBonus = null;
+      cs.tagPrefer = [];
       // 柜台空了之后，phase 只能回到 'active' —— 那表示「有个商旅在柜前」。
       // 没有商旅（npcId 是空）时必须回到 'idle'，
       // 否则柜台会显示成「正在谈一笔没有对手的生意」。
@@ -4398,6 +4423,17 @@
      * 标签是玩家**看得见**的东西，它的价格后果也必须看得见 ——
      * 否则「我该把这批货卖给谁」这个问题无法回答。 */
     cs.tagBreakdown = Array.isArray(bonus.breakdown) ? bonus.breakdown.slice() : [];
+    /* 缺陷 D86：两条**按件**的标签规则也要落到柜台状态 ——
+     * 界面要显示「不够格的照收但只按 ×0.70 计价」与「对味的多拿 ×1.06」，
+     * 就必须拿到这两个数本身。
+     *
+     * 数字来自 npc.js 的命名常量（TAG_QUALITY_FLOOR_PENALTY / TAG_PREFER_BONUS），
+     * 这里只转发 —— 界面拿到的是同一份口径。 */
+    cs.qualityFloorPenalty = (NPC && NPC.TAG_QUALITY_FLOOR_PENALTY != null)
+      ? NPC.TAG_QUALITY_FLOOR_PENALTY : null;
+    cs.preferBonus = (NPC && NPC.TAG_PREFER_BONUS != null)
+      ? NPC.TAG_PREFER_BONUS : null;
+    cs.tagPrefer = Array.isArray(bonus.prefer) ? bonus.prefer.slice() : [];
     return bonus;
   }
 
@@ -4633,6 +4669,9 @@
        * 而商旅明明还站在那儿，规矩一条都没少。
        * 现在摆回基准值（没缺口 → 不打折）。 */
       _applyCounterTagRules(npc, 1.0);
+      /* 缺陷 D86：台面空了，逐件调整也清空 ——
+       * 不清的话，界面上还挂着上一轮「这件被压价了」的标记。 */
+      cs.itemAdjustments = [];
       return;
     }
 
@@ -4788,6 +4827,9 @@
      *   没鉴过   → 一分不少（按未证实的真货算）
      *
      * 一件仿品只压自己那件，真货一分不少。 */
+    /* 缺陷 D86：逐件的标签调整先备好一个空表 ——
+     * 循环里每算完一件就往里塞一行，循环结束后落进柜台状态。 */
+    var itemAdjustments = [];
     wantedItems.forEach(function (item) {
       /* 缺陷 D41：柜台估值必须跟着**玩家知道的**走。
        *
@@ -4827,32 +4869,59 @@
        * 一件次品只压自己那件 —— 这是契约，不是实现细节。 */
       var itemValue = truthPrice * _counterItemPenalty(item);
 
-      /* 缺陷 D58：「指定规格」按件生效。
+      /* 缺陷 D86：两条**按件**的标签调整（品质门槛七折 / 偏好品类 +6%）
+       * 必须走 NPC.counterItemAdjustments —— 那是唯一的口径。
        *
-       * 他对品质有要求 —— 低于门槛的货他按次品价收（七折）。
-       * 按件算才不连坐：柜台上一件次品不该把同柜的真货一起压下去
-       * （原则同缺陷 D52 的假货折价）。
+       * 以前这里是两个内联的写死值：
        *
-       * 门槛本身来自 npc.tags（TAG_EFFECTS['指定规格'].qualityFloor）。 */
-      if (tagBonus.qualityFloor > 0) {
-        var q = (typeof item.quality === 'number') ? item.quality : 3;
-        if (q < tagBonus.qualityFloor) itemValue *= 0.7;
-      }
+       *   if (tagBonus.qualityFloor > 0) {
+       *     var q = (typeof item.quality === 'number') ? item.quality : 3;
+       *     if (q < tagBonus.qualityFloor) itemValue *= 0.7;   ← 抄的
+       *   }
+       *   if (tagBonus.prefer && tagBonus.prefer.indexOf(item.category) !== -1) {
+       *     itemValue *= 1.06;                                   ← 抄的
+       *   }
+       *
+       * 机制一样对（D58 立的，按件不连坐，D52 守着），
+       * 但界面**拿不到**这两个数 —— 于是：
+       *   · 「只收品质 3 以上的货」只说了准入，没说价格后果；
+       *   · 偏好品类那条一个字都没写。
+       *
+       * 现在口径收到 npc.js 一处，shop 只负责调用；
+       * 调整结果按件记进柜台状态，界面照单显示。
+       *
+       * 【PRNG 契约】counterItemAdjustments 是纯算术，不抽随机数。 */
+      var adjust = NPC.counterItemAdjustments
+        ? NPC.counterItemAdjustments(npc, item, {
+            qualityFloor: tagBonus.qualityFloor,
+            prefer: tagBonus.prefer
+          })
+        : {multiplier: 1.0, qualityPenalty: 1.0, preferBonus: 1.0,
+           belowFloor: false, preferred: false, notes: []};
+      if (adjust.multiplier !== 1.0) itemValue *= adjust.multiplier;
 
-      /* 缺陷 D58：身份标签的**偏好品类**。
+      /* 逐件的调整也要记下来，界面才有东西可显示。
        *
-       * 「农场主」对食物和水上心，「工程师/技术人员」对机械与电子上心，
-       * 「工地采购」要工程料 —— 这些偏好以前只是标签池里的一个词。
-       * 现在：偏好品类里的货按件加成 6%。
-       *
-       * 同样是按件算 —— 一件对味的货压不动同柜不对味的那些。
-       * 系数很小（6%），不会把行情掀翻，只是让「找对的人卖对的货」
-       * 比「随便找个人卖」多赚一点。 */
-      if (tagBonus.prefer && tagBonus.prefer.indexOf(item.category) !== -1) {
-        itemValue *= 1.06;
-      }
+       * 记的是**这一件**的调整，不是整笔的 ——
+       * D52 立的原则：按件算，界面也必须按件报。
+       * 玩家要看到的是「这件被压价了 / 这件对味多拿了一点」，
+       * 而不是笼统一句「标签影响出价」。 */
+      var adjRow = {
+        id: item.id,
+        name: item.name || '',
+        category: item.category || '',
+        quality: (typeof item.quality === 'number') ? item.quality : null,
+        multiplier: adjust.multiplier,
+        belowFloor: !!adjust.belowFloor,
+        preferred: !!adjust.preferred,
+        notes: adjust.notes || []
+      };
+      itemAdjustments.push(adjRow);
+
       totalValue += itemValue;
     });
+    /* 缺陷 D86：逐件调整落进柜台状态。 */
+    cs.itemAdjustments = itemAdjustments;
 
     // 他不收的货：只肯按两成价格清走（几乎是贱卖），
     // 而且不计入 wants 匹配。这样「工地采购不收药品」才有实际后果，
@@ -4989,6 +5058,11 @@
     cs.agedBonusPotential = 1.0;
     cs.agedBonusDays = COUNTER_AGED_DAYS;
     cs.agedBonusReady  = false;
+    /* 缺陷 D86：逐件调整跟着柜台一起清空。 */
+    cs.itemAdjustments = [];
+    cs.qualityFloorPenalty = null;
+    cs.preferBonus = null;
+    cs.tagPrefer = [];
     state._counterItems = {};
   }
 
@@ -7901,6 +7975,23 @@
           tagNote.textContent = '他给你的价受这些标签影响 —— ' + tagParts.join('，') + '。';
           wrap.appendChild(tagNote);
         }
+        /* 缺陷 D86：两条**按件**的标签规则也要说清楚 ——
+         * 内嵌 fallback 是 UI 模块缺失时走的路，
+         * 两条路显示的东西必须一样。 */
+        if (cs.tagQualityFloor > 0 && Number.isFinite(cs.qualityFloorPenalty)) {
+          var qfNote = document.createElement('p');
+          qfNote.style.cssText = 'font-size:12px;color:#ff9fb0;font-weight:600;margin:0 0 10px;';
+          qfNote.textContent = '他只收品质 ' + cs.tagQualityFloor + ' 以上的货；' +
+            '不够格的照收，但只按 ×' + cs.qualityFloorPenalty.toFixed(2) + ' 计价。';
+          wrap.appendChild(qfNote);
+        }
+        if (Array.isArray(cs.tagPrefer) && cs.tagPrefer.length && Number.isFinite(cs.preferBonus)) {
+          var preferNote = document.createElement('p');
+          preferNote.style.cssText = 'font-size:12px;color:#85edbc;font-weight:600;margin:0 0 10px;';
+          preferNote.textContent = '他偏好 ' + cs.tagPrefer.join('、') +
+            '；对味的货多拿 ×' + cs.preferBonus.toFixed(2) + '。';
+          wrap.appendChild(preferNote);
+        }
         /* 缺陷 D84：出价的八项分解也要说清楚 ——
          * 内嵌 fallback 是 UI 模块缺失时走的路，
          * 两条路显示的东西必须一样。 */
@@ -8316,6 +8407,9 @@
     /* 缺陷 D84：旧存档没有八项分解这个字段，补成空数组。
      * 读档后商旅上台时 activateNpc 会重算它。 */
     if (!Array.isArray(state.counterState.priceBreakdown)) state.counterState.priceBreakdown = [];
+    /* 缺陷 D86：旧存档没有逐件调整这个字段，补成空数组。 */
+    if (!Array.isArray(state.counterState.itemAdjustments)) state.counterState.itemAdjustments = [];
+    if (!Array.isArray(state.counterState.tagPrefer)) state.counterState.tagPrefer = [];
     if (typeof state.counterState.agedBonusActive !== 'boolean') state.counterState.agedBonusActive = false;
     if (!Number.isFinite(state.counterState.agedBonusPotential) || state.counterState.agedBonusPotential <= 0) {
       state.counterState.agedBonusPotential = 1.0;

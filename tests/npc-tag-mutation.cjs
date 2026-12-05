@@ -45,31 +45,40 @@ const MUTATIONS = [
     to: `                     agedBonus * negotiateBonus * repFactor;`
   },
   {
-    /* D58：「指定规格」的品质门槛被无视。 */
+    /* D58：「指定规格」的品质门槛被无视。
+     *
+     * 缺陷 D86 之后，这条规则不再内联在 shop.js 的算价循环里，
+     * 而是收进了 npc.js 的 counterItemAdjustments —— 锚点跟着换了地方。
+     * 锚点还是短、还是唯一。 */
     name: 'M3「指定规格」的品质门槛被无视',
-    file: SHOP,
-    from: `      if (tagBonus.qualityFloor > 0) {
-        var q = (typeof item.quality === 'number') ? item.quality : 3;
-        if (q < tagBonus.qualityFloor) itemValue *= 0.7;
-      }`,
-    to: `      /* mutated: no quality floor */`
+    file: NPC,
+    from: `      if (q < qualityFloor) {
+        belowFloor = true;
+        qualityPenalty = TAG_QUALITY_FLOOR_PENALTY;`,
+    to: `      if (false) {
+        belowFloor = true;
+        qualityPenalty = TAG_QUALITY_FLOOR_PENALTY;`
   },
   {
     /* D58：品质门槛改成**连坐**（乘累计值）——
-     * 一件次品会把同柜的真货一起压下去，正是 D52 禁止的那种。 */
+     * 一件次品会把同柜的真货一起压下去，正是 D52 禁止的那种。
+     *
+     * 缺陷 D86 之后，逐件的折价由 npc.js 算出乘数，
+     * shop 侧只有一行「把乘数乘到这一件上」——
+     * 改成乘到累计值上，就是连坐。锚点落在那一行。 */
     name: 'M4 品质门槛改成连坐（整笔打折）',
     file: SHOP,
-    from: `        if (q < tagBonus.qualityFloor) itemValue *= 0.7;`,
-    to: `        if (q < tagBonus.qualityFloor) totalValue *= 0.7;`
+    from: `      if (adjust.multiplier !== 1.0) itemValue *= adjust.multiplier;`,
+    to: `      if (adjust.multiplier !== 1.0) totalValue *= adjust.multiplier;`
   },
   {
-    /* D58：偏好品类不再加成。 */
+    /* D58：偏好品类不再加成。
+     *
+     * 缺陷 D86 之后，这条规则收进了 npc.js 的 counterItemAdjustments。 */
     name: 'M5 偏好品类不再加成',
-    file: SHOP,
-    from: `      if (tagBonus.prefer && tagBonus.prefer.indexOf(item.category) !== -1) {
-        itemValue *= 1.06;
-      }`,
-    to: `      /* mutated: no category preference */`
+    file: NPC,
+    from: `      preferBonus = TAG_PREFER_BONUS;`,
+    to: `      preferBonus = 1.0;`
   },
   {
     /* D58：「只买套装」不再要求整单。 */

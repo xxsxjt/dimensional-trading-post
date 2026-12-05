@@ -800,6 +800,12 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 .wl-counter-slot:hover, .wl-counter-slot--dragover { background: #1b3442; border-color: var(--wl-accent); }
 .wl-counter-slot > span { font-size: 21px; line-height: 1; }
 .wl-counter-slot small { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 10px; text-align: center; }
+/* 缺陷 D86：逐件的按件调整标记（压在柜台上那一件上）。
+ * 红色 = 低于品质门槛被打折；绿色 = 命中偏好品类多拿了一点。 */
+.wl-counter-adjust { display: flex; flex-direction: column; align-items: center; gap: 1px; width: 100%; }
+.wl-counter-adjust__item { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 9px; line-height: 1.35; text-align: center; color: var(--wl-muted); }
+.wl-counter-adjust__item--bad { color: var(--wl-danger); font-weight: 650; }
+.wl-counter-adjust__item--good { color: var(--wl-good); font-weight: 650; }
 .wl-counter-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 /* 缺陷 D49：台面货物的鉴定状态（台面槽位里画不下，单独一块） */
 .wl-counter-auth { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid var(--wl-rule); border-radius: 5px; background: #0f1e2a; }
