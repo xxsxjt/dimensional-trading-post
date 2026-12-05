@@ -228,6 +228,9 @@ const MUTATIONS = [
     cs.qualityFloorPenalty = null;
     cs.preferBonus = null;
     cs.tagPrefer = [];
+    /* 缺陷 D87：真伪折价的两个系数跟着柜台一起清空。 */
+    cs.fakeVerdictFactor = null;
+    cs.unsureVerdictFactor = null;
     state._counterItems = {};`,
     to: `    state._counterItems = {};`
   },

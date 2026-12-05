@@ -1,4 +1,4 @@
-﻿/* wasteland-shop.js – 界门交易行主入口 v3
+/* wasteland-shop.js – 界门交易行主入口 v3
  * 依赖加载顺序：WastelandCore → WastelandNPC → WastelandUI → 本文件
  * 挂载点：<div id="wastelandShopMount"></div>
  */
@@ -3624,7 +3624,12 @@
          * null = 拿不到（界面就不显示这一句，而不是编一个数字）。 */
         qualityFloorPenalty: null,
         preferBonus: null,
-        tagPrefer: []
+        tagPrefer: [],
+        /* 缺陷 D87：真伪折价的两个系数（新增）。
+         * 跟上面一样一开始就存在 —— 商旅刚上台时界面就要能写
+         * 「鉴出是仿品只按 ×0.35 计价」。 */
+        fakeVerdictFactor: null,
+        unsureVerdictFactor: null
       },
       /* 缺陷 D36：连续欠债天数（欠债缓冲期的计数）。 */
       debtDays:    0,
@@ -4091,6 +4096,51 @@
     return 1.0;
   }
 
+  /* 缺陷 D87：真伪折价的**说明**口径 —— 与折价系数同源。
+   *
+   * 以前 `_counterItemPenalty` 只返回一个**数字**，
+   * 数字乘进这一件的估值里，玩家于是看到出价从 ¤60 掉到 ¤21，
+   * 却**不知道钱去哪儿了**：
+   *   · 界面上有「是仿品」四个字（鉴定面板），但它不跟价格连起来 ——
+   *     玩家看到的是「是仿品」，不是「是仿品，所以这一件只值 ×0.35」；
+   *   · 「看不准」那条更糟 —— 它连一个字都不说钱的事，
+   *     玩家根本不知道出价里已经扣掉了 25%。
+   *
+   * 而 D86 那条「品质门槛七折」是**逐件标出来**的（台面上挂 ×0.70），
+   * 两类折价在同一张柜台上，一类看得见、一类看不见。
+   *
+   * 所以这里把「结论 → 系数 → 一句话说明」收成一处：
+   *   系数由 `_counterItemPenalty` 算（那是**结算用的那个数**），
+   *   说明由本函数生成 —— 数值取自同一个系数，
+   *   于是界面写的 ×0.35 跟结算用的 0.35 **不可能对不上**。
+   *
+   * 【PRNG 契约】纯查表，不抽随机数。 */
+  var AUTHENTICITY_PENALTY_LABELS = {
+    fake:     '鉴出是仿品，只肯给仿品价',
+    uncertain: '看不准，对方也拿不准'
+  };
+  var AUTHENTICITY_PENALTY_TONES = {
+    fake: 'bad',
+    uncertain: 'warn'
+  };
+  function _authenticityAdjustment(item) {
+    var verdict = _playerVerdict(item);
+    var factor = _counterItemPenalty(item);
+    if (!verdict || !(factor < 1.0)) return null;
+    var label = AUTHENTICITY_PENALTY_LABELS[verdict] || '真伪存疑';
+    return {
+      verdict: verdict,
+      factor: factor,
+      label: label,
+      note: {
+        key: 'authenticity',
+        label: label,
+        value: factor,
+        tone: AUTHENTICITY_PENALTY_TONES[verdict] || 'bad'
+      }
+    };
+  }
+
   /* 缺陷 D53：他不肯收的货（excludeCategories）也必须按真货口径入账。
    *
    * 以前这一段写的是：
@@ -4326,6 +4376,12 @@
     cs.qualityFloorPenalty = null;
     cs.preferBonus = null;
     cs.tagPrefer = [];
+    /* 缺陷 D87：真伪折价的两个系数也要清 ——
+     * 不清的话，下一位商旅的界面会显示上一位的真伪折价口径。
+     * （它们是全局常量，清不清数值都一样 —— 但界面要靠它们
+     *   判断「该显示哪句说明」，清掉更干净。） */
+    cs.fakeVerdictFactor = null;
+    cs.unsureVerdictFactor = null;
     return {returned: returned, stranded: stranded};
   }
 
@@ -4434,6 +4490,15 @@
     cs.preferBonus = (NPC && NPC.TAG_PREFER_BONUS != null)
       ? NPC.TAG_PREFER_BONUS : null;
     cs.tagPrefer = Array.isArray(bonus.prefer) ? bonus.prefer.slice() : [];
+    /* 缺陷 D87：真伪折价的两个系数也要下发 ——
+     * 界面要写「鉴出是仿品只按 ×0.35 计价」「看不准只按 ×0.75 计价」，
+     * 就必须拿到这两个数本身。
+     *
+     * 数字来自 shop 自己那两行命名常量（FAKE_PENALTY_FAKE / FAKE_PENALTY_UNSURE），
+     * 这里只转发 —— 界面拿到的是**结算用的同一个数**，
+     * 所以界面写的 ×0.35 跟真的乘进估值里的 0.35 不可能对不上。 */
+    cs.fakeVerdictFactor = FAKE_PENALTY_FAKE;
+    cs.unsureVerdictFactor = FAKE_PENALTY_UNSURE;
     return bonus;
   }
 
@@ -4900,6 +4965,21 @@
            belowFloor: false, preferred: false, notes: []};
       if (adjust.multiplier !== 1.0) itemValue *= adjust.multiplier;
 
+      /* 缺陷 D87：真伪折价也要**逐件**记下来。
+       *
+       * 折价本身早就按件算了（D52），但那条系数只活在
+       * `_counterItemPenalty` 的返回值里 —— 界面拿不到，
+       * 于是玩家看到出价掉到三成，却不知道是「这件是假的」造成的。
+       *
+       * 这里把「结论 + 系数 + 一句话」一起挂到这一件的 notes 上，
+       * 界面照单显示 —— 台面上那件挂「鉴出是仿品，只肯给仿品价 ×0.35」。
+       *
+       * 注意：真伪折价**不进** multiplier（它已经乘进 itemValue 了，
+       * 再进一次就是双重折价 —— D52 的老坑）。 */
+      var authAdj = _authenticityAdjustment(item);
+      var adjNotes = (adjust.notes || []).slice();
+      if (authAdj) adjNotes = adjNotes.concat([authAdj.note]);
+
       /* 逐件的调整也要记下来，界面才有东西可显示。
        *
        * 记的是**这一件**的调整，不是整笔的 ——
@@ -4914,7 +4994,12 @@
         multiplier: adjust.multiplier,
         belowFloor: !!adjust.belowFloor,
         preferred: !!adjust.preferred,
-        notes: adjust.notes || []
+        notes: adjNotes,
+        /* 缺陷 D87：真伪折价单独记一笔 ——
+         * 界面要能分开说「这一件因为是仿品被压价」，
+         * 而不只是笼统一个「有调整」。 */
+        authenticity: authAdj ? authAdj.verdict : null,
+        authenticityFactor: authAdj ? authAdj.factor : null
       };
       itemAdjustments.push(adjRow);
 
@@ -5063,6 +5148,9 @@
     cs.qualityFloorPenalty = null;
     cs.preferBonus = null;
     cs.tagPrefer = [];
+    /* 缺陷 D87：真伪折价的两个系数跟着柜台一起清空。 */
+    cs.fakeVerdictFactor = null;
+    cs.unsureVerdictFactor = null;
     state._counterItems = {};
   }
 
@@ -7923,6 +8011,12 @@
 
       var slotsRow = document.createElement('div');
       slotsRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;';
+      /* 缺陷 D87：逐件的调整在 fallback 里也要挂到**那一件**上 ——
+       * 两条路显示的东西必须一样。 */
+      var fbAdjMap = {};
+      (Array.isArray(cs.itemAdjustments) ? cs.itemAdjustments : []).forEach(function (a) {
+        if (a && a.id) fbAdjMap[a.id] = a;
+      });
       cs.slots.forEach(function (id, idx) {
         var slot = document.createElement('div');
         slot.style.cssText = 'width:60px;height:60px;border:1px dashed rgba(255,255,255,.2);' +
@@ -7934,6 +8028,20 @@
           slot.style.color = '#79e7ee';
           slot.textContent = item ? item.name.slice(0, 5) : '?';
           slot.title = '点击归还';
+          /* 缺陷 D87：这一件被压价 / 对味，都要写在这一件上。 */
+          var fbAdj = fbAdjMap[id];
+          if (fbAdj && Array.isArray(fbAdj.notes)) {
+            fbAdj.notes.forEach(function (note) {
+              var nv = Number(note && note.value);
+              if (!isFinite(nv)) return;
+              var span = document.createElement('div');
+              span.style.cssText = 'font-size:9px;line-height:1.2;font-weight:650;' +
+                'color:' + ((note && note.tone === 'good') ? '#85edbc'
+                  : (note && note.tone === 'warn') ? '#ffc867' : '#ff9fb0') + ';';
+              span.textContent = (note.label || '') + ' ×' + nv.toFixed(2);
+              slot.appendChild(span);
+            });
+          }
           slot.addEventListener('click', (function (capturedId) {
             return function () { if (cb.onSlotReturn) cb.onSlotReturn(capturedId); };
           }(id)));
@@ -7991,6 +8099,23 @@
           preferNote.textContent = '他偏好 ' + cs.tagPrefer.join('、') +
             '；对味的货多拿 ×' + cs.preferBonus.toFixed(2) + '。';
           wrap.appendChild(preferNote);
+        }
+        /* 缺陷 D87：真伪折价的价格后果也要说清楚 ——
+         * 内嵌 fallback 是 UI 模块缺失时走的路，
+         * 两条路显示的东西必须一样。 */
+        if (Number.isFinite(cs.fakeVerdictFactor) && cs.fakeVerdictFactor < 1) {
+          var fakeNote = document.createElement('p');
+          fakeNote.style.cssText = 'font-size:12px;color:#ff9fb0;font-weight:600;margin:0 0 10px;';
+          fakeNote.textContent = '鉴出是仿品的货，对方只肯给 ×' +
+            cs.fakeVerdictFactor.toFixed(2) + ' 计价。';
+          wrap.appendChild(fakeNote);
+        }
+        if (Number.isFinite(cs.unsureVerdictFactor) && cs.unsureVerdictFactor < 1) {
+          var unsureNote = document.createElement('p');
+          unsureNote.style.cssText = 'font-size:12px;color:#ffc867;font-weight:600;margin:0 0 10px;';
+          unsureNote.textContent = '看不准的货，对方也拿不准，只给 ×' +
+            cs.unsureVerdictFactor.toFixed(2) + ' 计价。';
+          wrap.appendChild(unsureNote);
         }
         /* 缺陷 D84：出价的八项分解也要说清楚 ——
          * 内嵌 fallback 是 UI 模块缺失时走的路，
@@ -8410,6 +8535,10 @@
     /* 缺陷 D86：旧存档没有逐件调整这个字段，补成空数组。 */
     if (!Array.isArray(state.counterState.itemAdjustments)) state.counterState.itemAdjustments = [];
     if (!Array.isArray(state.counterState.tagPrefer)) state.counterState.tagPrefer = [];
+    /* 缺陷 D87：旧存档没有真伪折价的两个系数，补成 null ——
+     * null = 界面不显示那两句说明（而不是编一个数字出来）。 */
+    if (!Number.isFinite(state.counterState.fakeVerdictFactor)) state.counterState.fakeVerdictFactor = null;
+    if (!Number.isFinite(state.counterState.unsureVerdictFactor)) state.counterState.unsureVerdictFactor = null;
     if (typeof state.counterState.agedBonusActive !== 'boolean') state.counterState.agedBonusActive = false;
     if (!Number.isFinite(state.counterState.agedBonusPotential) || state.counterState.agedBonusPotential <= 0) {
       state.counterState.agedBonusPotential = 1.0;

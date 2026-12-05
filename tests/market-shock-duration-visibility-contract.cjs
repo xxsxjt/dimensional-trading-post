@@ -86,8 +86,37 @@ function test(name, fn) {
 }
 
 /* ══ 载入 core ══════════════════════════════════════════════ */
+/* 固定种子的 PRNG。
+ *
+ * 这个套件以前直接用真 Math.random ——
+ * 于是 core 的 advanceDay 里那 15% 的「随机行情事件」
+ * 会在断言中间**插一脚**：
+ * 断供测试刚设好 `stockout.water = 3`，
+ * 走一天时随机事件恰好又给 water 挂了一条 5~7 天的断供，
+ * 计数被覆盖成 6，断言「走一天后断供必须剩 2 天」就红了。
+ *
+ * 这不是缺陷 D83 的问题，是**测试自己**在跟随机赛跑：
+ * 它断言的是「倒计时怎么走」，而倒计时不该被
+ * 「会不会碰巧新生一条断供」干扰。
+ *
+ * 现在接管随机源：种子固定 ⇒ 每次跑**完全一样**的随机流，
+ * 断言稳定；而「冲击时长必须落在声明的区间里」那条
+ * （跑 60 局 × 30 天收集时长）依然能覆盖到各种时长。 */
+function makeRnd(seed0) {
+  let a = (seed0 >>> 0) || 1;
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const D83_SEED = 0xD83;
+
 function loadCore() {
-  const context = vm.createContext({window: {}, console, Math, Date, JSON, Object, Array, String,
+  const math = Object.create(Math);
+  math.random = makeRnd(D83_SEED);
+  const context = vm.createContext({window: {}, console, Math: math, Date, JSON, Object, Array, String,
     Number, Boolean, parseInt, parseFloat, isNaN});
   context.window = context;
   vm.runInContext(coreSrc, context, {filename: 'wasteland-core.js'});
@@ -95,7 +124,9 @@ function loadCore() {
 }
 /* ══ 载入 ui ════════════════════════════════════════════════ */
 function loadUI(Core) {
-  const context = vm.createContext({window: {}, console, Math, Date, JSON, Object, Array, String,
+  const math = Object.create(Math);
+  math.random = makeRnd(D83_SEED);
+  const context = vm.createContext({window: {}, console, Math: math, Date, JSON, Object, Array, String,
     Number, Boolean, parseInt, parseFloat, isNaN});
   context.window = context;
   context.window.WastelandCore = Core;

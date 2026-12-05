@@ -297,6 +297,7 @@ const TEST_SUITES = [
   ['counter-bid-multiplier-visibility-contract', 'tests/counter-bid-multiplier-visibility-contract.cjs'],
   ['aging-value-visibility-contract', 'tests/aging-value-visibility-contract.cjs'],
   ['per-item-tag-adjustment-visibility-contract', 'tests/per-item-tag-adjustment-visibility-contract.cjs'],
+  ['counter-authenticity-penalty-visibility-contract', 'tests/counter-authenticity-penalty-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -6400,6 +6401,159 @@ ok('D86 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /per-item-tag-adjustment-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ══════════════════════════════════════════════════════════════════
+ * 缺陷 D87：柜台出价里的**真伪折价**（鉴出是仿品 ×0.35 / 看不准 ×0.75）
+ * 在界面上完全看不见。
+ *
+ * 机制早就在（D52 立的，按件算，D49/D47 守着）：
+ *
+ *   var FAKE_PENALTY_FAKE   = 0.35;   // 鉴出是假：对方只肯给仿品价
+ *   var FAKE_PENALTY_UNSURE = 0.75;   // 看不准：对方也不确定
+ *
+ *   function _counterItemPenalty(item) {
+ *     var verdict = _playerVerdict(item);
+ *     if (verdict === 'fake')     return FAKE_PENALTY_FAKE;
+ *     if (verdict === 'uncertain') return FAKE_PENALTY_UNSURE;
+ *     return 1.0;
+ *   }
+ *
+ * 界面却一个字都没解释**价格后果**：
+ *   · 鉴定面板上写着「是仿品」「看不准」—— 那只是**结论**，
+ *     跟钱一点关系都没连起来。玩家看到出价从 ¤60 掉到 ¤21，
+ *     完全不知道是这一件被打了折、打了多少。
+ *   · 「看不准」那条（×0.75）连一个字都不说钱的事 ——
+ *     玩家根本不知道出价里已经扣掉了 25%。
+ *
+ * 而 D86 那条「品质门槛七折」是**逐件标出来**的（台面上挂 ×0.70）——
+ * 两类折价在同一张柜台上，一类看得见、一类看不见。
+ *
+ * 修法（口径单一来源）：
+ *   shop 侧新增 _authenticityAdjustment(item) ——
+ *   「结论 → 系数 → 一句话说明」收成一处，
+ *   系数取自结算用的那个 _counterItemPenalty，
+ *   于是界面写的 ×0.35 跟结算用的 0.35 不可能对不上；
+ *   估值循环把真伪说明挂进那一件的 notes；
+ *   柜台状态下发 fakeVerdictFactor / unsureVerdictFactor；
+ *   界面逐件标出 + 面板写清两条口径；fallback 显示同样的内容。
+ */
+const shopSrc87 = src('src/wasteland-shop.js');
+const uiSrc87 = src('src/wasteland-ui.js');
+const cssSrc87 = src('src/wasteland-shop.css');
+const shopCode87 = stripComments(shopSrc87);
+const uiCode87 = stripComments(uiSrc87);
+
+ok('D87 两个真伪折价系数必须写成命名常量',
+  /var\s+FAKE_PENALTY_FAKE\s*=\s*0\.35/.test(shopCode87) &&
+  /var\s+FAKE_PENALTY_UNSURE\s*=\s*0\.75/.test(shopCode87),
+  '写死 = 改一处漏一处');
+ok('D87 说明口径必须收在一处（_authenticityAdjustment）',
+  /function\s+_authenticityAdjustment\s*\(/.test(shopCode87),
+  '「结论→系数→说明」不许散在两处');
+ok('D87 说明的数值必须取自结算用的那个系数',
+  (() => {
+    const i = shopCode87.indexOf('function _authenticityAdjustment');
+    if (i < 0) return false;
+    const body = shopCode87.slice(i, i + 900);
+    return /_counterItemPenalty\(/.test(body) && !/0\.35|0\.75/.test(body);
+  })(),
+  '自己写一份 0.35 就会跟结算走散');
+ok('D87 说明文案与语气必须写成查表',
+  /AUTHENTICITY_PENALTY_LABELS/.test(shopCode87) &&
+  /AUTHENTICITY_PENALTY_TONES/.test(shopCode87) &&
+  /fake\s*:\s*'鉴出是仿品/.test(shopCode87) &&
+  /uncertain\s*:\s*'看不准/.test(shopCode87),
+  '散落的字面量迟早会走散');
+ok('D87 _authenticityAdjustment 必须是纯函数（PRNG 契约）',
+  (() => {
+    const i = shopCode87.indexOf('function _authenticityAdjustment');
+    if (i < 0) return false;
+    return !/Math\.random/.test(shopCode87.slice(i, i + 900));
+  })(),
+  '抽了随机数 = 整条种子随机流偏移');
+ok('D87 估值循环必须把真伪说明并进那一件的 notes',
+  /_authenticityAdjustment\(item\)/.test(shopCode87) &&
+  /adjNotes\s*=\s*adjNotes\.concat\(\[\s*authAdj\.note\s*\]\)/.test(shopCode87),
+  '界面只认 notes');
+ok('D87 逐件行必须记下真伪结论与系数',
+  /authenticity\s*:\s*authAdj\s*\?\s*authAdj\.verdict\s*:\s*null/.test(shopCode87) &&
+  /authenticityFactor\s*:\s*authAdj\s*\?\s*authAdj\.factor\s*:\s*null/.test(shopCode87),
+  '不记 = 界面没东西可显示');
+ok('D87 真伪折价不许混进 multiplier（那是双重折价）',
+  !/multiplier\s*\*=\s*authAdj/.test(shopCode87),
+  '折价已经乘进 itemValue 了');
+ok('D87 柜台状态必须下发两个折价系数',
+  /cs\.fakeVerdictFactor\s*=\s*FAKE_PENALTY_FAKE/.test(shopCode87) &&
+  /cs\.unsureVerdictFactor\s*=\s*FAKE_PENALTY_UNSURE/.test(shopCode87) &&
+  /fakeVerdictFactor\s*:\s*null/.test(shopCode87),
+  '界面问不到就写不出折了多少');
+ok('D87 旧存档必须有迁移兜底',
+  /if\s*\(!Number\.isFinite\(state\.counterState\.fakeVerdictFactor\)\)/.test(shopCode87) &&
+  /if\s*\(!Number\.isFinite\(state\.counterState\.unsureVerdictFactor\)\)/.test(shopCode87),
+  '老存档没这些字段 = 读档后界面读到 undefined');
+ok('D87 柜台清场必须把两个系数清掉',
+  (shopCode87.match(/cs\.fakeVerdictFactor\s*=\s*null/g) || []).length >= 2,
+  '不清 = 下一位商旅继承上一位的折价口径');
+ok('D87 界面必须读柜台下发的两个系数',
+  /fakeVerdictFactor/.test(uiCode87) && /unsureVerdictFactor/.test(uiCode87),
+  '界面自己判断 = 第二份口径');
+ok('D87 界面不许兜底写死这两个数',
+  !/0\.35/.test(uiCode87) && !/0\.75/.test(uiCode87),
+  '兜底写死 = 缺字段时界面会撒谎');
+ok('D87 界面必须写出两条折价口径',
+  /鉴出是仿品/.test(uiCode87) && /看不准/.test(uiCode87) && /计价/.test(uiCode87),
+  '只写结论等于没写');
+ok('D87 界面必须支持 warn 语气（看不准 ≠ 就是假的）',
+  /note\.tone\s*===\s*'warn'/.test(uiCode87) &&
+  /wl-counter-adjust__item--warn/.test(uiCode87),
+  '两种结论必须分得开');
+ok('D87 warn 档的样式必须存在',
+  /\.wl-counter-adjust__item--warn\b/.test(cssSrc87),
+  '没有样式 = 看着跟别的没区别');
+ok('D87 内嵌 fallback 必须显示同样的内容',
+  (() => {
+    const i = shopCode87.indexOf('function _renderCounterFallback');
+    if (i < 0) return false;
+    const body = shopCode87.slice(i, i + 20000);
+    return /fakeNote\.textContent\s*=/.test(body) &&
+           /unsureNote\.textContent\s*=/.test(body) &&
+           /wrap\.appendChild\(fakeNote\)/.test(body) &&
+           /wrap\.appendChild\(unsureNote\)/.test(body) &&
+           /fbAdjMap\[id\]/.test(body);
+  })(),
+  '两条路显示的东西必须一样');
+ok('D87 契约测试文件存在',
+  existsSync(resolve(root, 'tests/counter-authenticity-penalty-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D87 变异测试文件存在',
+  existsSync(resolve(root, 'tests/counter-authenticity-penalty-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D87 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/counter-authenticity-penalty-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D87 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:counter:authenticity:visibility'] &&
+              pkg.scripts['test:counter:authenticity:visibility:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D87 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /counter-authenticity-penalty-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

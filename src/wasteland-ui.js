@@ -389,7 +389,8 @@
       var v = Number(note && note.value);
       if (!isFinite(v)) return;
       var tone = (note && note.tone === 'good') ? ' wl-counter-adjust__item--good'
-               : (note && note.tone === 'bad') ? ' wl-counter-adjust__item--bad' : '';
+               : (note && note.tone === 'bad') ? ' wl-counter-adjust__item--bad'
+               : (note && note.tone === 'warn') ? ' wl-counter-adjust__item--warn' : '';
       badge.appendChild(el('span', {class:'wl-counter-adjust__item' + tone},
         (note.label || '') + ' ×' + v.toFixed(2)));
     });
@@ -555,6 +556,26 @@
     tagNotes.forEach(function (text) {
       container.appendChild(el('p', {class:'wl-counter-hint'}, text));
     });
+    /* 缺陷 D87：真伪折价的价格后果也要说出来。
+     *
+     * 以前界面上只有鉴定**结论**（「是仿品」「看不准」），
+     * 却没写这个结论换来了多少钱上的代价 ——
+     * 玩家看着出价从 ¤60 掉到 ¤21，完全不知道为什么。
+     * 而「看不准」那条（×0.75）连一个字都不说钱的事，
+     * 玩家根本不知道出价里已经扣掉了 25%。
+     *
+     * 现在把两条折价口径写出来（数字来自柜台状态，界面不写死）：
+     *   · 鉴出是仿品 → 对方只肯给 ×0.35；
+     *   · 看不准     → 对方也拿不准，只给 ×0.75。
+     */
+    if (Number.isFinite(s.fakeVerdictFactor) && s.fakeVerdictFactor < 1) {
+      container.appendChild(el('p', {class:'wl-counter-hint wl-counter-hint--bad'},
+        '鉴出是仿品的货，对方只肯给 ' + _adjustMult(s.fakeVerdictFactor) + ' 计价。'));
+    }
+    if (Number.isFinite(s.unsureVerdictFactor) && s.unsureVerdictFactor < 1) {
+      container.appendChild(el('p', {class:'wl-counter-hint wl-counter-hint--bad'},
+        '看不准的货，对方也拿不准，只给 ' + _adjustMult(s.unsureVerdictFactor) + ' 计价。'));
+    }
     /* 缺陷 D74：标签对出价的**具体影响**必须写出来。
      *
      * 以前这里只摆标签的**名字**（「批发买家」「急于购买」），
