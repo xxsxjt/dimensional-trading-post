@@ -300,6 +300,7 @@ const TEST_SUITES = [
   ['counter-authenticity-penalty-visibility-contract', 'tests/counter-authenticity-penalty-visibility-contract.cjs'],
   ['reappraise-cost-escalation-visibility-contract', 'tests/reappraise-cost-escalation-visibility-contract.cjs'],
   ['reappraise-stamina-gate-visibility-contract', 'tests/reappraise-stamina-gate-visibility-contract.cjs'],
+  ['auction-min-increment-visibility-contract', 'tests/auction-min-increment-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -6851,6 +6852,135 @@ ok('D89 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /reappraise-stamina-gate-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── 6b-3. 缺陷 D90：拍卖的最低加价幅度不可见，而犯错的代价是丢一整拍 ───
+ *
+ * 规则（core 立的）：
+ *   minIncrement: Math.max(10, Math.floor(base * 0.05))
+ *   玩家出价必须 >= currentBid + minIncrement
+ *
+ * 而出价**失败**的代价（shop 的 playerBid）：
+ *   if (isNaN(bid) || bid < minNeeded) {
+ *     ...push(bid_fail);
+ *     _advanceAuctionRound();     // ← 回合**照样推进**
+ *   }
+ *
+ * 也就是说：**出价低于最低价 = 弃权 = 白丢一拍**，
+ * 而这一局总共只有 5~8 拍 —— 丢一拍可能就是输。
+ *
+ * 界面上呢？
+ *   · 「回合: 2/7」写着；「本档上限 ¤X」写着（D17）；
+ *   · 输入框有 min="..." / step="..." 属性 —— 但那是**看不见**的；
+ *   · 而且那两个属性里的数是界面**自己算**的
+ *     （`(s.currentBid || 0) + (s.minIncrement || 1)`）—— 抄了第二份规则；
+ *   · 但**没有任何一句话**告诉玩家「你现在至少要出多少」。
+ *
+ * 于是玩家看着「当前最高 ¤1000」，以为自己出 ¤1000 就行 ——
+ * 那是**连续出价**，不是**加价**。点下去被弹回一句
+ * 「最低需要 ¤1050」，而且**白丢一整拍**。
+ *
+ * 修法（口径单一来源）：
+ *   · shop 侧新增 _auctionMinBid(auc) —— playerBid 判它、界面显示它，
+ *     用的是**同一个数**；NPC 抬价也走同一个口径；
+ *   · render 把 minBid 下发给界面；
+ *   · 界面写出「至少要出 ¤X（当前价之上每次至少加 ¤Y）。
+ *     低于这条线算弃权，这一拍就没了。」；
+ *   · 界面**不许自己算**这个数。
+ */
+const shopSrc90 = src('src/wasteland-shop.js');
+const uiSrc90 = src('src/wasteland-ui.js');
+const shopCode90 = stripComments(shopSrc90);
+const uiCode90 = stripComments(uiSrc90);
+
+ok('D90 最低出价口径必须收在一处（_auctionMinBid）',
+  /function\s+_auctionMinBid\s*\(/.test(shopCode90),
+  '「这一次至少要出多少」不许散在两处');
+ok('D90 playerBid 必须问那一个口径函数',
+  (() => {
+    const i = shopCode90.indexOf('function playerBid');
+    if (i < 0) return false;
+    const body = shopCode90.slice(i, i + 1200);
+    return /_auctionMinBid\(/.test(body) &&
+           !/minNeeded\s*=\s*auc\.currentBid\s*\+/.test(body);
+  })(),
+  '自己写一遍 currentBid + minIncrement 就会走散');
+ok('D90 _auctionMinBid 必须是纯函数（PRNG 契约）',
+  (() => {
+    const i = shopCode90.indexOf('function _auctionMinBid');
+    if (i < 0) return false;
+    return !/Math\.random/.test(shopCode90.slice(i, i + 700));
+  })(),
+  '抽了随机数 = 整条种子随机流偏移');
+ok('D90 口径函数必须问 minIncrement',
+  (() => {
+    const i = shopCode90.indexOf('function _auctionMinBid');
+    if (i < 0) return false;
+    return /auc\.minIncrement/.test(shopCode90.slice(i, i + 700));
+  })(),
+  '换个数就与结算走散');
+ok('D90 界面不许自己算最低出价',
+  !/\(s\.currentBid\s*\|\|\s*0\)\s*\+\s*\(s\.minIncrement/.test(uiCode90) &&
+  !/s\.currentBid\s*\+\s*s\.minIncrement/.test(uiCode90),
+  '抄了第二份规则 = 改一处漏一处');
+ok('D90 界面不许知道 shop 的口径函数名',
+  !/_auctionMinBid/.test(uiCode90),
+  '那个数要由 shop 下发');
+ok('D90 拍卖数据必须下发最低出价',
+  /minBid:\s*_auctionMinBid\(auc\)/.test(shopCode90),
+  '界面才知道至少要出多少');
+ok('D90 界面必须写出「至少要出多少」',
+  /至少要出/.test(uiCode90),
+  '玩家看着当前价会以为可以连续出价');
+ok('D90 界面必须写清「低于这条线算弃权」',
+  /弃权|这一拍就没了/.test(uiCode90),
+  '玩家不知道自己会丢一整拍');
+ok('D90 界面必须写出加价幅度',
+  /每次至少加/.test(uiCode90),
+  '玩家要知道这是个阶梯，不是一条平线');
+ok('D90 输入框的 min 必须用下发的那个数',
+  /min:\s*String\(minBid\)/.test(uiCode90),
+  '输入框的 min 必须与结算判的是同一个数');
+ok('D90 出价失败的提示必须写清「弃权」',
+  /视为弃权/.test(shopCode90),
+  '玩家点完才知道代价 = 白丢一拍');
+ok('D90 NPC 抬价必须走同一个口径',
+  /var next = _auctionMinBid\(auc\)/.test(shopCode90),
+  '玩家与 NPC 的加价幅度必须是同一个数');
+ok('D90 shop 里最低出价只能算一次',
+  (shopCode90.match(/currentBid\s*\+\s*(?:auc\.)?minIncrement/g) || []).length === 0,
+  '不许在别处再写一遍加法');
+ok('D90 契约测试文件存在',
+  existsSync(resolve(root, 'tests/auction-min-increment-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D90 变异测试文件存在',
+  existsSync(resolve(root, 'tests/auction-min-increment-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D90 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/auction-min-increment-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D90 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:auction:min:increment:visibility'] &&
+              pkg.scripts['test:auction:min:increment:visibility:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D90 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /auction-min-increment-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

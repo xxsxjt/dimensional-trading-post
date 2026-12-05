@@ -2843,6 +2843,32 @@
       }, '本档上限 ¤' + bidCap.toLocaleString() + '（奖池里最贵的货就值这个价）'));
     }
 
+    /* 缺陷 D90：最低出价必须写出来 ——
+     *
+     * 玩家看着「当前最高 ¤1000」，很容易以为自己出 ¤1000 就行 ——
+     * 那是**连续出价**，不是**加价**。最低要出「当前价 + 一次加价幅度」，
+     * 而出价低于这条线**不是没反应**，是**弃权**：
+     * 回合照样推进，这一拍就没了（这一局总共只有 5~8 拍）。
+     *
+     * 以前这句话一个字都没有：
+     *   · 输入框的 min="..." / step="..." 属性里有这个数，
+     *     但那是**看不见**的（要按 F12 打开开发者工具）；
+     *   · 而且那两个属性里的数是界面**自己算**的
+     *     （`(s.currentBid || 0) + (s.minIncrement || 1)`）——
+     *     抄了一份规则，跟结算那侧迟早走散。
+     *
+     * 现在 shop 把**结算用的那个**最低出价下发下来，
+     * 界面只负责显示与填输入框，不许自己再算一遍。 */
+    var minBid = Number(s.minBid);
+    var minStep = Number(s.minIncrement) || 0;
+    if (isFinite(minBid) && minBid > 0) {
+      container.appendChild(el('p', {
+        style: 'margin:6px 0 0;font-size:12px;color:#79e7ee;',
+      }, '至少要出 ¤' + minBid.toLocaleString() +
+        (minStep > 0 ? '（当前价之上每次至少加 ¤' + minStep.toLocaleString() + '）' : '') +
+        '。低于这条线算弃权，这一拍就没了。'));
+    }
+
     /* 缺陷 D65：箱里装的是什么，必须写出来。
      *
      * 线索写的是「这箱货的来历」（箱底清单、拣货单），
@@ -2928,7 +2954,12 @@
         style: 'color:' + endColor + ';font-size:13px;',
       }, endText));
     } else {
-      var minBid = (s.currentBid || 0) + (s.minIncrement || 1);
+      /* 缺陷 D90：最低出价用 shop 下发的那个数 ——
+       * 界面**不许自己算**（`(s.currentBid || 0) + (s.minIncrement || 1)`
+       * 是抄了第二份规则，跟结算那侧迟早走散）。
+       * 拿不到就退回 0（这时输入框不设下限，由商店那侧去挡）。 */
+      var minBid = Number(s.minBid);
+      if (!isFinite(minBid) || minBid <= 0) minBid = 0;
       var bidRow = el('div', { style: 'display:flex;gap:6px;align-items:center;' });
       /* max 只在「上限 ≥ 最低出价」时才写上去。
        * 上限低于最低出价时写 max 会造出 min > max 的非法输入框，

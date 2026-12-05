@@ -6178,9 +6178,13 @@
     var auc = state.auction;
     if (!auc || auc.done) return;
     var bid       = parseInt(amount, 10);
-    var minNeeded = auc.currentBid + auc.minIncrement;
+    /* 缺陷 D90：最低出价必须问**那一个**口径函数 ——
+     * 界面显示的与这里判的必须是同一个数。 */
+    var minNeeded = _auctionMinBid(auc);
     if (isNaN(bid) || bid < minNeeded) {
-      state.todayEvents.push(_makeEvent('bid_fail', '出价无效', '最低需要 ¤' + minNeeded + '。'));
+      state.todayEvents.push(_makeEvent('bid_fail', '出价无效',
+        '最低需要 ¤' + minNeeded + '（每次至少加 ¤' + auc.minIncrement + '）—— ' +
+        '出价低于这条线视为弃权，这一拍就没了。'));
       _advanceAuctionRound();
       Core.saveGame(state);
       render(); return;
@@ -6272,7 +6276,10 @@
         crate: auc.crate || null
       }, auc.basePrice);
       if (typeof aiMax === 'number' && aiMax > auc.currentBid && Math.random() > 0.45) {
-        var next = auc.currentBid + auc.minIncrement;
+        /* 缺陷 D90：NPC 抬价也用**那一个**口径 ——
+         * 玩家与 NPC 的加价幅度必须是同一个数，
+         * 否则玩家按界面上的最低出价出价，NPC 抬的价却不一样。 */
+        var next = _auctionMinBid(auc);
         if (next > cap) return;
         auc.currentBid    = next;
         auc.currentLeader = npc.name;
@@ -6664,6 +6671,36 @@
     var ceiling = _auctionPrizeCeiling(auc.tier);
     var base = Number(auc.basePrice) || 0;
     return Math.max(ceiling, base);
+  }
+
+  /* 缺陷 D90：拍卖的**最低出价** —— 口径只有这一处。
+   *
+   * 规则（core 立的）：
+   *   minIncrement: Math.max(10, Math.floor(base * 0.05))
+   *   玩家出价必须 >= currentBid + minIncrement
+   *
+   * 而出价**失败**的代价是**丢一整拍**（playerBid 里
+   * `_advanceAuctionRound()` 照样推进）——
+   * 这一局总共只有 5~8 拍，丢一拍可能就是输。
+   *
+   * 以前界面上**从来没有**这句话：
+   *   · 输入框有 min="..." / step="..." 属性，但那是**看不见**的
+   *     （要按 F12 打开开发者工具才看得到）；
+   *   · 而且那两个属性里的数是界面**自己算**的
+   *     （`var minBid = (s.currentBid || 0) + (s.minIncrement || 1);`）——
+   *     抄了一份规则，跟结算那侧迟早走散；
+   *   · 玩家看着「当前最高 ¤1000」，以为自己出 ¤1000 就行 ——
+   *     那是**连续出价**，不是**加价**。点下去被弹回一句
+   *     「最低需要 ¤1050」，而且**白丢一整拍**。
+   *
+   * 现在这个数由 shop 算一次（用结算用的同一个公式），
+   * 界面只负责显示与给输入框用 —— 不许自己再算一遍。 */
+  function _auctionMinBid(auc) {
+    if (!auc) return 0;
+    var current = Number(auc.currentBid) || 0;
+    var step = Number(auc.minIncrement);
+    if (!isFinite(step) || step <= 0) step = 1;
+    return current + step;
   }
 
   function _buildAuctionPrize(fallbackSku, paid, tier) {
@@ -7389,6 +7426,10 @@
           crate: auc.crate || null,
           currentBid: auc.currentBid, currentBidder: auc.currentLeader || '—',
           minIncrement: auc.minIncrement, round: auc.round, maxRound: auc.maxRounds, ended: false,
+          /* 缺陷 D90：最低出价（当前价 + 一次加价幅度）——
+           * 界面显示的与 playerBid 判的必须是同一个数，
+           * 界面不许自己再算一遍。 */
+          minBid: _auctionMinBid(auc),
           /* 玩家领先时那笔成交价是冻结的，要告诉玩家他能花多少。 */
           escrow: _escrowHeld(),
           /* 缺陷 D17：本档出价上限（奖池最高货值）—— 界面必须写出来。 */
@@ -8799,3 +8840,5 @@
   };
 
 }(window));
+
+// retention-probe
