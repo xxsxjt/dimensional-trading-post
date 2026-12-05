@@ -144,8 +144,10 @@ const MUTATIONS = [
     name: 'M12 柜台载荷不再带鉴定状态',
     file: SHOP,
     from: `          reappraiseCost: APPRAISE_RETRY_COST,
+          reappraiseMaxAttempts: APPRAISE_MAX_ATTEMPTS,
           bindingSkill: APPRAISE_BINDING_SKILL`,
     to: `          reappraiseCost: 0,
+          reappraiseMaxAttempts: 999,
           bindingSkill: 999`
   },
   {
@@ -170,8 +172,10 @@ const MUTATIONS = [
     /* D47：界面的翻案按钮消失。 */
     name: 'M15 详情面板不再给「再看一眼」按钮',
     file: UI,
-    from: `      if (isBinding && eyeNow >= bindSkill && onReappraise) {`,
-    to: `      if (false && isBinding && eyeNow >= bindSkill && onReappraise) {`
+    from: `      if (isBinding && eyeNow >= bindSkill && onReappraise && !retryExhausted &&
+          Number.isFinite(retryCost)) {`,
+    to: `      if (false && isBinding && eyeNow >= bindSkill && onReappraise && !retryExhausted &&
+          Number.isFinite(retryCost)) {`
   },
   {
     /* D49：台面不再显示鉴定状态。 */

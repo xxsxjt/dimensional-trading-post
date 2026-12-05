@@ -842,10 +842,37 @@
           on(b2, 'click', function () { cb.onAppraiseItem(item.id); });
           row.appendChild(b2);
         } else if (isBinding && trained && cb.onReappraiseItem) {
-          var b3 = el('button', {type:'button',class:'wl-btn wl-btn--sm','aria-label':'再看一眼 ' + (item.name || '货物')},
-            '🔁 再看一眼（' + (s.reappraiseCost == null ? 8 : s.reappraiseCost) + ' 体力）');
-          on(b3, 'click', function () { cb.onReappraiseItem(item.id); });
-          row.appendChild(b3);
+          /* 缺陷 D88：复核代价是**逐件**的（8 / 14 / 20 …），
+           * 而且看满了就没有下一次了。
+           *
+           * 以前这里写的是 `s.reappraiseCost`（全局起步价 8）——
+           * 于是玩家看着「8 体力」点下去，真扣的是 14，
+           * 而且**永远看不到涨价**（界面从 8 之后永远是 8）。
+           * 形状跟 D87 同源：结算用的数与界面写的数不是同一个数。
+           *
+           * 现在优先读**这一件自己的**代价与剩余次数
+           * （shop 侧从结算用的同一个公式算出来的），
+           * 拿不到才退回全局兜底值。 */
+          var rowCost = (item.appraisalRetryCost != null)
+            ? item.appraisalRetryCost
+            : s.reappraiseCost;
+          var rowLeft = (item.appraisalAttemptsLeft != null)
+            ? item.appraisalAttemptsLeft
+            : null;
+          var rowExhausted = (item.appraisalExhausted === true) ||
+            (rowLeft != null && rowLeft <= 0);
+          if (rowExhausted) {
+            /* 看满了 —— 按钮换成一个说明，玩家不用点了才知道。 */
+            row.appendChild(el('span', {class:'wl-counter-auth__state wl-counter-auth__state--guess'},
+              '看满了，再看也不给新结论'));
+          } else if (Number.isFinite(rowCost)) {
+            var btnText = '🔁 再看一眼（' + rowCost + ' 体力）';
+            if (rowLeft != null) btnText += ' · 还能看 ' + rowLeft + ' 眼';
+            var b3 = el('button', {type:'button',class:'wl-btn wl-btn--sm','aria-label':'再看一眼 ' + (item.name || '货物')},
+              btnText);
+            on(b3, 'click', function () { cb.onReappraiseItem(item.id); });
+            row.appendChild(b3);
+          }
         }
         authPanel.appendChild(row);
       });
@@ -1325,7 +1352,30 @@
 
   function renderItemDetail(container, item, tools, playerSkill, marketPrice, onRotate, onAppraise, onReappraise, appraisalOpts) {
     var aOpts = appraisalOpts || {};
-    var retryCost = aOpts.retryCost == null ? 8 : aOpts.retryCost;
+    /* 缺陷 D88：代价必须是**这一件自己的**。
+     *
+     * 以前这里兜底写死 8（`aOpts.retryCost == null ? 8 : aOpts.retryCost`）——
+     * 而结算用的是 _appraisalRetryCost（8 / 14 / 20 …），
+     * 于是玩家看着「8 体力」点下去真扣 14，
+     * 而且永远看不到涨价。
+     *
+     * 现在优先读 item.appraisalRetryCost（shop 从结算用的同一个公式算出来、
+     * 逐件下发的数），拿不到才退回 opts.retryCost，
+     * 再拿不到就不给按钮 —— **宁可不给，也不给一个错的数**。 */
+    var retryCost = (item && item.appraisalRetryCost != null)
+      ? item.appraisalRetryCost
+      : aOpts.retryCost;
+    /* 缺陷 D88：还剩几眼 + 看满了没有。
+     *
+     * 优先读**这一件自己的**（shop 从结算用的同一个公式算出来），
+     * 拿不到才退回全局兜底。 */
+    var retryLeft = (item && item.appraisalAttemptsLeft != null)
+      ? item.appraisalAttemptsLeft
+      : (aOpts.reappraiseMaxAttempts != null && item && item.appraisalAttempts != null
+          ? Math.max(0, aOpts.reappraiseMaxAttempts - item.appraisalAttempts)
+          : null);
+    var retryExhausted = (item && item.appraisalExhausted === true) ||
+      (retryLeft != null && retryLeft <= 0);
     var bindSkill = aOpts.bindingSkill == null ? 1 : aOpts.bindingSkill;
     ensureStyles();    if (!item) { container.innerHTML = ''; return; }
     var conf = typeConf(item.type || item.category);
@@ -1509,15 +1559,32 @@
       /* 翻案出口（缺陷 D47）：看着不把握的一眼，玩家有权再看一次。
        * 眼力练出来之后给「再看一眼」（花体力），
        * 眼力还不够时不给 —— 再看也是白看。 */
-      if (isBinding && eyeNow >= bindSkill && onReappraise) {
+      if (isBinding && eyeNow >= bindSkill && onReappraise && !retryExhausted &&
+          Number.isFinite(retryCost)) {
+        /* 缺陷 D88：代价与「还能看几眼」都要写出来。
+         *
+         * 以前这里写的是常数 retryCost（起步价 8）——
+         * 而结算用的是 _appraisalRetryCost（8 / 14 / 20 …），
+         * 于是玩家看着「8 体力」点下去真扣 14，
+         * 而且永远看不到涨价。
+         *
+         * retryCost 现在是 shop 从**结算用的那个公式**算出来、
+         * 逐件下发的数，所以这里写的跟真扣的一定是同一个。 */
+        var reLabel = '🔁 再看一眼（' + retryCost + ' 体力）';
+        if (retryLeft != null) reLabel += ' · 还能看 ' + retryLeft + ' 眼';
         var reBtn = el('button', {
           type: 'button',
           class: 'wl-btn wl-btn--sm',
           style: 'margin-top:6px;',
           'aria-label': '再看一眼',
-        }, '🔁 再看一眼（' + retryCost + ' 体力）');
+        }, reLabel);
         on(reBtn, 'click', function () { onReappraise(item.id); });
         authBox.appendChild(reBtn);
+      } else if (isBinding && eyeNow >= bindSkill && onReappraise && retryExhausted) {
+        /* 看满了 —— 按钮换成一个说明，玩家不用点了才知道。 */
+        authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
+          style: 'display:block;margin-top:3px;'},
+          '已经看满了，再看也不给新结论。'));
       } else if (!isBinding && eyeNow < bindSkill) {
         authBox.appendChild(el('span', {class:'wl-detail__auth-estimate',
           style: 'display:block;margin-top:3px;'},

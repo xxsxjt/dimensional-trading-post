@@ -144,7 +144,22 @@
       binding: auth.binding
     } : null;
     out.appraisalAttempts = auth.attempts;
-    out.fake = auth.appraised ? auth.verdict === 'fake' : false;    return out;
+    out.fake = auth.appraised ? auth.verdict === 'fake' : false;
+    /* 缺陷 D88：把「这一次复核要多少体力」与「还能看几眼」一起带出来。
+     *
+     * 以前界面上写的是常量 APPRAISE_RETRY_COST（起步价 8），
+     * 而结算用的是 _appraisalRetryCost（8 / 14 / 20 …）——
+     * 于是玩家看着「8 体力」点下去，真扣的是 14，
+     * 而且**永远看不到涨价**。
+     *
+     * 这里下发的必须是从**同一个公式**算出来的数，
+     * 界面只负责显示，不许自己算。 */
+    var retry = _appraisalRetryState(item);
+    out.appraisalRetryCost = retry.cost;
+    out.appraisalAttemptsMax = retry.maxAttempts;
+    out.appraisalAttemptsLeft = retry.remaining;
+    out.appraisalExhausted = retry.exhausted;
+    return out;
   }
 
   function adaptGrid(coreGrid, selId) {
@@ -2207,9 +2222,41 @@
   }
 
   // 「再看一眼」的体力代价：一次比一次贵。
+  //
+  // 【缺陷 D88】这条公式是**唯一的**代价出处 ——
+  // 界面上写的那个数必须就是它算出来的那个数。
+  //
+  // 以前界面上写的是常量 APPRAISE_RETRY_COST（起步价 8），
+  // 而这里算出来的是 8 / 14 / 20 —— 于是：
+  //   玩家看着「8 体力」点下去，真扣的是 14；
+  //   而且他**永远看不到涨价**（界面从 8 之后永远是 8），
+  //   连「一次比一次贵」这件事本身都不知道。
+  //
+  // 形状跟 D87 同源：结算用的数与界面写的数不是同一个数。
   function _appraisalRetryCost(item) {
     var attempts = (item && item.appraisalAttempts) || 0;
     return APPRAISE_RETRY_COST + APPRAISE_RETRY_STEP * Math.max(0, attempts - 1);
+  }
+
+  /* 缺陷 D88：这一件货还能再看几眼。
+   *
+   * 上限是 APPRAISE_MAX_ATTEMPTS —— 看满了就再也不给结论了。
+   * 而界面以前**一直**给「再看一眼」这个按钮，
+   * 玩家点下去被弹回一句「已经看了 4 眼，还是这个说法」。
+   *
+   * 现在把「还能看几眼」跟「看这一次要多少体力」一起下发，
+   * 界面在上限之前把按钮写清楚（还剩几眼 / 要多少体力），
+   * 到上限就把按钮换成一个说明 —— 玩家不用点了才知道。 */
+  function _appraisalRetryState(item) {
+    var attempts = (item && item.appraisalAttempts) || 0;
+    var remaining = Math.max(0, APPRAISE_MAX_ATTEMPTS - attempts);
+    return {
+      attempts: attempts,
+      maxAttempts: APPRAISE_MAX_ATTEMPTS,
+      remaining: remaining,
+      cost: _appraisalRetryCost(item),
+      exhausted: remaining <= 0
+    };
   }
 
   // 公开的鉴定动作：给仓库里（或柜台上）的一件货做鉴定。
@@ -7064,7 +7111,8 @@
             var mkt  = entry.item.genuine === false
               ? _genuineScalePrice(entry.item)
               : Core.computePrice(state.market, entry.item);
-            UI.renderItemDetail(detailEl, adaptItem(entry.item), [], sk, mkt, function (id) {
+            var adapted = adaptItem(entry.item);
+            UI.renderItemDetail(detailEl, adapted, [], sk, mkt, function (id) {
               rotateGridItem(id);
             }, function (id) {
               /* 缺陷 D41：详情面板的「鉴定」按钮。
@@ -7074,7 +7122,9 @@
               /* 缺陷 D47：详情面板的「再看一眼」按钮。
                * 错判要能翻案 —— 但翻案有代价（体力），不是无限刷。 */
               return reappraiseItem(id);
-            }, { retryCost: APPRAISE_RETRY_COST, bindingSkill: APPRAISE_BINDING_SKILL });          }
+            }, { retryCost: (adapted.appraisalRetryCost != null)
+                       ? adapted.appraisalRetryCost : APPRAISE_RETRY_COST,
+                 bindingSkill: APPRAISE_BINDING_SKILL });          }
           UI.renderGrid(gridEl, adaptGrid(state.grid, selectedItemId), gridCb);
         },
         onDrop: function (payload) {
@@ -7127,6 +7177,10 @@
             if (!item) return null;
             var out = adaptItem(item);
             out.identifySkill = _identifySkill(item.category);
+            /* 缺陷 D88：台面上这一件的复核代价也是**逐件**的 ——
+             * 看过一眼的货和看过三眼的货，翻案代价不一样。
+             * adaptItem 已经把它带出来了（appraisalRetryCost），
+             * 这里不用再算一遍。 */
             return out;
           }),
           offers: (state.counterState.npc && state.counterState.npc.offers) || [],
@@ -7156,7 +7210,13 @@
            * 语义相反，名字也避开，免得把那条守护撞碎。 */
           fakeSellFactor: FAKE_PENALTY_FAKE,
           unsureSellFactor: FAKE_PENALTY_UNSURE,
+          /* 缺陷 D88：这两个数是**兜底值** ——
+           * 真正的复核代价是**逐件**的（8 / 14 / 20 …），
+           * 每一件带在 slots[] 里的 appraisalRetryCost 上。
+           * 这里保留下发起步价与上限，
+           * 是为了让界面在拿不到逐件数据时也不会写死一个数。 */
           reappraiseCost: APPRAISE_RETRY_COST,
+          reappraiseMaxAttempts: APPRAISE_MAX_ATTEMPTS,
           bindingSkill: APPRAISE_BINDING_SKILL
         });        UI.renderCounter(counterEl, counterData, counterCb);
       } else {
@@ -7265,7 +7325,8 @@
         var mkt2 = sel.item.genuine === false
           ? _genuineScalePrice(sel.item)
           : Core.computePrice(state.market, sel.item);
-        UI.renderItemDetail(detailEl, adaptItem(sel.item), [], sk2, mkt2, function (id) {
+        var adapted2 = adaptItem(sel.item);
+        UI.renderItemDetail(detailEl, adapted2, [], sk2, mkt2, function (id) {
           rotateGridItem(id);
         }, function (id) {
           /* 缺陷 D41：详情面板的「鉴定」按钮。 */
@@ -7273,7 +7334,9 @@
         }, function (id) {
           /* 缺陷 D47：详情面板的「再看一眼」按钮。 */
           return reappraiseItem(id);
-        }, { retryCost: APPRAISE_RETRY_COST, bindingSkill: APPRAISE_BINDING_SKILL });      } else {
+        }, { retryCost: (adapted2.appraisalRetryCost != null)
+                   ? adapted2.appraisalRetryCost : APPRAISE_RETRY_COST,
+             bindingSkill: APPRAISE_BINDING_SKILL });      } else {
         selectedItemId = null;
         detailEl.innerHTML = '<p class="wl-empty">点击仓库中的物品查看详情。</p>';
       }

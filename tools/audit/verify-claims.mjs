@@ -298,6 +298,7 @@ const TEST_SUITES = [
   ['aging-value-visibility-contract', 'tests/aging-value-visibility-contract.cjs'],
   ['per-item-tag-adjustment-visibility-contract', 'tests/per-item-tag-adjustment-visibility-contract.cjs'],
   ['counter-authenticity-penalty-visibility-contract', 'tests/counter-authenticity-penalty-visibility-contract.cjs'],
+  ['reappraise-cost-escalation-visibility-contract', 'tests/reappraise-cost-escalation-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -6554,6 +6555,171 @@ ok('D87 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /counter-authenticity-penalty-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ══════════════════════════════════════════════════════════════════
+ * 缺陷 D88：「再看一眼」的体力代价一次比一次贵，但界面上**永远写 8**。
+ *
+ * 机制（D48 立的）是对的：
+ *
+ *   var APPRAISE_RETRY_COST = 8;    // 起步代价
+ *   var APPRAISE_RETRY_STEP = 6;    // 每多看一眼再涨这么多
+ *   var APPRAISE_MAX_ATTEMPTS = 4;  // 一件货最多看几眼
+ *
+ *   function _appraisalRetryCost(item) {
+ *     var attempts = (item && item.appraisalAttempts) || 0;
+ *     return APPRAISE_RETRY_COST + APPRAISE_RETRY_STEP * Math.max(0, attempts - 1);
+ *   }
+ *
+ * 于是真实代价是 8 / 14 / 20 —— 每次都不一样。
+ *
+ * 界面却写的是**常数**（这是缺陷本体）：
+ *
+ *   UI.renderItemDetail(…, { retryCost: APPRAISE_RETRY_COST, … });
+ *   '🔁 再看一眼（' + retryCost + ' 体力）'
+ *
+ * 玩家看着「8 体力」点下去，真扣的是 14 —— 界面在骗人，
+ * 而且骗的是「一次比一次贵」这条**他自己看不见的涨价**。
+ *
+ * 连带还有一个洞：**上限也不可见**。
+ * APPRAISE_MAX_ATTEMPTS = 4 看满之后再也不给新结论，
+ * 而界面**一直**给「再看一眼」按钮 —— 玩家点下去才被弹回一句。
+ *
+ * 形状跟 D87 同源：**结算用的数与界面写的数不是同一个数**。
+ *
+ * 修法（口径单一来源）：
+ *   · shop 侧新增 _appraisalRetryState(item) ——
+ *     「这一次要多少体力」「还能看几眼」「看满了没有」收成一处，
+ *     全部取自**结算用的那个公式**；
+ *   · adaptItem 把它们逐件带出来（appraisalRetryCost /
+ *     appraisalAttemptsMax / appraisalAttemptsLeft / appraisalExhausted）；
+ *   · 界面照单显示：实际的体力代价 + 「还能看几眼」，
+ *     到上限就把按钮换成一句说明 —— 玩家不用点了才知道；
+ *   · 界面不许自己算这个数（那又会变成第二份口径）。
+ */
+const shopSrc88 = src('src/wasteland-shop.js');
+const uiSrc88 = src('src/wasteland-ui.js');
+const shopCode88 = stripComments(shopSrc88);
+const uiCode88 = stripComments(uiSrc88);
+
+ok('D88 三个常量必须写成命名常量',
+  /var\s+APPRAISE_RETRY_COST\s*=\s*8/.test(shopCode88) &&
+  /var\s+APPRAISE_RETRY_STEP\s*=\s*6/.test(shopCode88) &&
+  /var\s+APPRAISE_MAX_ATTEMPTS\s*=\s*4/.test(shopCode88),
+  '写死 = 改一处漏一处');
+ok('D88 代价口径必须收在一处（_appraisalRetryState）',
+  /function\s+_appraisalRetryState\s*\(/.test(shopCode88),
+  '「代价 + 剩余次数」不许散在两处');
+ok('D88 代价口径必须取自结算用的那个公式',
+  (() => {
+    const i = shopCode88.indexOf('function _appraisalRetryState');
+    if (i < 0) return false;
+    const body = shopCode88.slice(i, i + 900);
+    return /_appraisalRetryCost\(/.test(body) && !/APPRAISE_RETRY_COST\s*\+/.test(body);
+  })(),
+  '自己写一份 8 + 6 * n 就会跟结算走散');
+ok('D88 剩余次数必须用同一个上限算出来',
+  (() => {
+    const i = shopCode88.indexOf('function _appraisalRetryState');
+    if (i < 0) return false;
+    return /APPRAISE_MAX_ATTEMPTS\s*-\s*attempts/.test(shopCode88.slice(i, i + 900));
+  })(),
+  '上限也要单一来源');
+ok('D88 _appraisalRetryState 必须是纯函数（PRNG 契约）',
+  (() => {
+    const i = shopCode88.indexOf('function _appraisalRetryState');
+    if (i < 0) return false;
+    return !/Math\.random/.test(shopCode88.slice(i, i + 900));
+  })(),
+  '抽了随机数 = 整条种子随机流偏移');
+ok('D88 adaptItem 必须逐件下发代价/上限/剩余/exhausted',
+  /appraisalRetryCost\s*=\s*retry\.cost/.test(shopCode88) &&
+  /appraisalAttemptsMax\s*=\s*retry\.maxAttempts/.test(shopCode88) &&
+  /appraisalAttemptsLeft\s*=\s*retry\.remaining/.test(shopCode88) &&
+  /appraisalExhausted\s*=\s*retry\.exhausted/.test(shopCode88),
+  '不逐件下发 = 界面只能拿全局兜底 = 又一份口径');
+ok('D88 界面不许自己算这个代价',
+  !/appraisalRetryCost\s*[+*]/.test(uiCode88) &&
+  !/APPRAISE_RETRY/.test(uiCode88) &&
+  !/8\s*\+\s*6\s*\*\s*\(/.test(uiCode88),
+  '界面自己算 = 第二份口径 = 迟早走散');
+ok('D88 界面不许兜底写死起步价',
+  !/retryCost\s*==\s*null\s*\?\s*8\s*:/.test(uiCode88) &&
+  !/reappraiseCost\s*==\s*null\s*\?\s*8\s*:/.test(uiCode88),
+  '兜底写死 8 = 缺字段时界面会撒谎');
+ok('D88 界面必须读逐件的代价与剩余次数',
+  /item\.appraisalRetryCost/.test(uiCode88) &&
+  /item\.appraisalAttemptsLeft/.test(uiCode88) &&
+  /item\.appraisalExhausted/.test(uiCode88),
+  '界面必须读这一件自己的数');
+ok('D88 界面必须写出「还能看几眼」',
+  /还能看/.test(uiCode88),
+  '玩家得知道翻案机会还剩几次');
+ok('D88 看满了必须把按钮换成说明',
+  /看满了/.test(uiCode88),
+  '玩家不用点了才知道');
+ok('D88 台面上的按钮必须按逐件代价走',
+  (() => {
+    const i = uiCode88.indexOf('function renderCounter');
+    if (i < 0) return false;
+    const body = uiCode88.slice(i, i + 30000);
+    return /item\.appraisalRetryCost/.test(body) &&
+           /还能看/.test(body) &&
+           /看满了/.test(body);
+  })(),
+  '台面那件也是逐件算的');
+ok('D88 详情面板必须自己读这一件的代价',
+  (() => {
+    const i = uiCode88.indexOf('function renderItemDetail');
+    if (i < 0) return false;
+    return /item\.appraisalRetryCost/.test(uiCode88.slice(i, i + 40000));
+  })(),
+  '台面那一句不能替详情面板顶包');
+ok('D88 详情面板的「还能看 N 眼」必须用这一件剩下的眼数',
+  (() => {
+    const i = uiCode88.indexOf('function renderItemDetail');
+    if (i < 0) return false;
+    return /还能看\s*'\s*\+\s*retryLeft/.test(uiCode88.slice(i, i + 40000));
+  })(),
+  '写死一个数就是抄了一份上限');
+ok('D88 柜台必须下发兜底值与上限',
+  /reappraiseCost:\s*APPRAISE_RETRY_COST/.test(shopCode88) &&
+  /reappraiseMaxAttempts:\s*APPRAISE_MAX_ATTEMPTS/.test(shopCode88),
+  '界面拿不到逐件数据时也不该写死一个数');
+ok('D88 详情面板的调用处必须传逐件代价',
+  (shopCode88.match(/retryCost:\s*\(adapted\d?\.appraisalRetryCost/g) || []).length >= 2,
+  '两处 renderItemDetail 调用都得传逐件代价');
+ok('D88 契约测试文件存在',
+  existsSync(resolve(root, 'tests/reappraise-cost-escalation-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D88 变异测试文件存在',
+  existsSync(resolve(root, 'tests/reappraise-cost-escalation-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D88 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/reappraise-cost-escalation-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D88 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:reappraise:cost:visibility'] &&
+              pkg.scripts['test:reappraise:cost:visibility:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D88 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /reappraise-cost-escalation-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 
