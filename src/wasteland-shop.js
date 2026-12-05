@@ -125,7 +125,16 @@
       h: rot ? item.w : item.h,
       rotated: rot,
       /* 缺陷 D19：把品牌溢价一起带出来，详情面板才显示得出溢价多少。 */
-      brandPremium: Core.brandMultiplier ? Core.brandMultiplier(item) : 1
+      brandPremium: Core.brandMultiplier ? Core.brandMultiplier(item) : 1,
+      /* 缺陷 D85：把「越放越值钱」的完整口径一起带出来。
+       *
+       * 以前界面上只有「陈年天数：N 天」——
+       * 玩家知道放了 40 天，却不知道这 40 天让它贵了 40%，
+       * 也不知道涨到哪儿为止（×3 封顶）。
+       *
+       * aging 是 core 的**唯一**口径（Core.agingMultiplier），
+       * 这里只负责转发，界面不许自己重写公式。 */
+      aging: Core.agingMultiplier ? Core.agingMultiplier(item) : null
     });
     /* 缺陷 D41：抹掉 genuine，改送玩家自己的鉴定结论。 */
     delete out.genuine;

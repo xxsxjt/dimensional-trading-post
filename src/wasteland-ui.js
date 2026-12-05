@@ -1300,6 +1300,16 @@
       item.expiry  != null ? ['保质期',   item.expiry + ' 天'] : null,
       item.origin  != null ? ['来源',     coreName('ORIGIN_NAMES', item.origin) || item.origin] : null,
       item.agedDays != null ? ['陈年天数', item.agedDays + ' 天'] : null,
+      /* 缺陷 D85：越放越值钱的**倍率**必须看得见。
+       *
+       * 以前这里只有「陈年天数」——
+       * 玩家知道酒放了 40 天，却不知道这 40 天让它**贵了 40%**。
+       *
+       * aging 是 core 的唯一口径（Core.agingMultiplier），
+       * 界面只负责显示，不许自己重写公式 —— 抄一份就会走散（D61 的教训）。 */
+      (item.aging && Number.isFinite(item.aging.mult) && item.aging.mult > 1)
+        ? ['陈年涨价', '+' + Math.round((item.aging.mult - 1) * 100) + '%（×' + item.aging.mult.toFixed(2) + '）']
+        : null,
       /* 缺陷 D19：品牌必须看得见，还要看得出它值多少溢价。
        * 以前品牌只是数据里的一个字段，详情面板里连一行都没有 ——
        * 玩家挑品牌货、认出品牌货，全靠货名里那两个字。 */
@@ -1327,6 +1337,45 @@
         attrGrid.appendChild(row);
       });
       container.appendChild(attrGrid);
+    }
+
+    /* 缺陷 D85：酒「越放越值钱」这条规则本身要写在脸上。
+     *
+     * 以前界面上只有一行「陈年天数：N 天」——
+     * 玩家看到「陈年 40 天」，只知道数字，不知道这 40 天让它贵了 40%，
+     * 更不知道涨到哪儿为止。
+     *
+     * 结果「这瓶酒再放二十天值不值」这个决策根本没法回答：
+     *   · 不知道每天涨多少（+1%）；
+     *   · 不知道封顶在哪儿（×3，200 天到顶）；
+     *   · 不知道离顶还有几天。
+     *
+     * 现在三样都写出来：每天涨多少、封顶多少、还差几天到顶。
+     * 数字全部来自 core 的唯一口径（item.aging），界面不写死。
+     *
+     * 注意这跟 D84 的「陈年酒加成 ×1.30」是**两回事**：
+     *   · 陈年涨价（本块）  = 酒本身因为放久了而更值钱，影响**所有**估值口径；
+     *   · 陈年酒加成（D84） = 藏家额外多给三成，只在柜台出价里生效。
+     * 两者都叫「陈年」，不写清楚玩家会以为是一回事。 */
+    var aging = item.aging;
+    if (aging && Number.isFinite(aging.mult) && aging.days > 0) {
+      var agBox = el('div', {class:'wl-detail__aging'});
+      /* 数字全部直接取 core 的口径 —— 这里不写任何兜底常量。
+       * 写兜底（比如 rate 缺失就当 0.01）等于在界面上又埋了一份数字，
+       * core 改了封顶而界面还写着旧的 —— 两处口径分叉就是这么来的。
+       * core 的 agingMultiplier 保证这几个字段永远在。 */
+      var agRate = aging.rate;
+      var agCap = aging.cap;
+      agBox.appendChild(el('span', {class:'wl-detail__aging-label'}, '越放越值钱'));
+      var agText = '每放一天涨 ' + Math.round(agRate * 100) + '%，封顶 ×' + agCap.toFixed(2) + '。';
+      agText += '现在 ×' + aging.mult.toFixed(2) + '。';
+      if (aging.capped) {
+        agText += '已经到顶了，再放也不涨。';
+      } else if (Number.isFinite(aging.daysToCap)) {
+        agText += '再放 ' + aging.daysToCap + ' 天到顶（最多 ×' + agCap.toFixed(2) + '）。';
+      }
+      agBox.appendChild(el('p', {class:'wl-detail__aging-body'}, agText));
+      container.appendChild(agBox);
     }
 
     /* 缺陷 D41：鉴定区。
@@ -1555,9 +1604,21 @@
         sub += ' · 保质期 ' + expDays + ' 天';
         if (expDays <= 3) sub += '（快过期）';
       }
-      /* 陈年酒的陈年天数同样会走 —— 放着不动也是白放着。 */
+      /* 陈年酒的陈年天数同样会走 —— 放着不动也是白放着。
+       *
+       * 缺陷 D85：光写天数不够 —— 玩家要知道这 N 天让它**贵了多少**。
+       * 倍数走 core 的唯一口径（Core.agingMultiplier），
+       * 不许在这里重写一遍公式。 */
       if (loot.agedDays != null && loot.agedDays > 0) {
         sub += ' · 陈年 ' + loot.agedDays + ' 天';
+        var ageMult = 1;
+        var coreRef2 = window.WastelandCore;
+        if (coreRef2 && coreRef2.agingMultiplier) {
+          ageMult = coreRef2.agingMultiplier(loot).mult;
+        }
+        if (ageMult > 1) {
+          sub += '（估值 ×' + ageMult.toFixed(2) + '）';
+        }
       }
       info.appendChild(el('span', {
         style: 'font-size:10px;color:' + (loot.expiry != null && loot.expiry <= 3 ? '#e8a33d' : MUTED) + ';'

@@ -787,14 +787,57 @@
       var purity=item.purity!=null?item.purity:3;
       var purityMult=PURITY_MULT[purity]||1.0;
       var base=item.basePrice*purityMult*coeff*brandMult*genuineMult;
-      if(item.agedDays!=null&&item.agedDays>0){
-        var ageMult=Math.min(3, 1+item.agedDays*0.01);
-        base=base*ageMult;
-      }
+      var ageMult=agingMultiplier(item).mult;
+      if(ageMult>1)base=base*ageMult;
       return Math.round(base);
     }
     var qualityMult=QUALITY_MULT[item.quality]||1.0;
     return Math.round(item.basePrice*qualityMult*coeff*genuineMult*brandMult);
+  }
+
+  /* 缺陷 D85：酒会越放越值钱 —— 这条规则以前**只活在 computePrice 里**。
+   *
+   * 以前 computePrice 里直接写：
+   *     var ageMult=Math.min(3, 1+item.agedDays*0.01);
+   *
+   * 界面上只有一行「陈年天数：N 天」——
+   * 玩家知道酒放了 40 天，却不知道这 40 天让它**贵了 40%**，
+   * 也不知道涨到哪儿为止（×3 封顶，200 天到顶）。
+   *
+   * 于是「这瓶酒再放二十天值不值」这个决策根本没法回答。
+   *
+   * 现在把这条规则提成一个**纯函数**并导出：
+   *   · computePrice 用它算 —— 口径只有这一处；
+   *   · 界面用它显示 —— 界面不许自己重写一遍公式；
+   *   · 测试用它断言 —— 期望值只有一个来源（D5 的教训）。
+   *
+   * 返回值是给界面看的完整口径：
+   *   {mult, days, rate, cap, capped, daysToCap}
+   *   mult       当前倍率（1.0 = 没陈）
+   *   days       已陈天数
+   *   rate       每天涨百分之几（0.01）
+   *   cap        封顶倍率（3.0）
+   *   capped     是否已经到顶
+   *   daysToCap  还差几天到顶（已经到顶则为 0）
+   *
+   * 【PRNG 契约】这是纯查表算术，不抽随机数。 */
+  var AGING_RATE=0.01;      /* 每天 +1% */
+  var AGING_CAP=3.0;        /* 封顶 ×3 */
+  var AGING_CAP_DAYS=200;   /* 200 天到顶（(3-1)/0.01） */
+
+  function agingMultiplier(item){
+    if(!item)return {mult:1,days:0,rate:AGING_RATE,cap:AGING_CAP,capped:false,daysToCap:AGING_CAP_DAYS};
+    var days=(typeof item.agedDays==='number'&&isFinite(item.agedDays))?Math.max(0,Math.round(item.agedDays)):0;
+    var mult=Math.min(AGING_CAP,1+days*AGING_RATE);
+    var capped=days*AGING_RATE>=AGING_CAP-1;
+    return {
+      mult: mult,
+      days: days,
+      rate: AGING_RATE,
+      cap: AGING_CAP,
+      capped: capped,
+      daysToCap: capped?0:Math.ceil((AGING_CAP-1- days*AGING_RATE)/AGING_RATE)
+    };
   }
 
   /* 品牌倍率查询。单独一个函数，是为了让 computePrice 保持线性，
@@ -2205,6 +2248,12 @@
     BRAND_MULT: BRAND_MULT,
     BRAND_MULT_DEFAULT: BRAND_MULT_DEFAULT,
     brandMultiplier: brandMultiplier,
+    /* 缺陷 D85：老化（越放越值钱）规则的**唯一**口径。
+     * computePrice 用它算，界面用它显示，测试用它断言 —— 三处不许各写一份。 */
+    agingMultiplier: agingMultiplier,
+    AGING_RATE: AGING_RATE,
+    AGING_CAP: AGING_CAP,
+    AGING_CAP_DAYS: AGING_CAP_DAYS,
     categoryName: categoryName,
     /* 缺陷 D66：违禁品的**唯一**判据。
      * 其它模块（shop / npc / ui）必须来问它，不许自己抄一份 ——

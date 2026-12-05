@@ -318,6 +318,29 @@
   line-height: 1.55;
 }
 
+/* 缺陷 D85：越放越值钱 —— 这一块要让玩家一眼看出「还会继续涨」还是「到顶了」 */
+.wl-detail__aging {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--gold, #ffc867);
+  border-radius: 0 var(--wl-radius-sm) var(--wl-radius-sm) 0;
+  background: rgba(255, 200, 103, .05);
+}
+.wl-detail__aging-label {
+  display: block;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .1em;
+  color: #c8a84a;
+  margin-bottom: 5px;
+}
+.wl-detail__aging-body {
+  margin: 0;
+  color: #b0c4d8;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
 .wl-detail__tools { margin-top: 4px; }
 .wl-detail__tools-label {
   display: block;

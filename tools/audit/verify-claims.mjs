@@ -295,6 +295,7 @@ const TEST_SUITES = [
   ['visitor-fake-chance-visibility-contract', 'tests/visitor-fake-chance-visibility-contract.cjs'],
   ['market-shock-duration-visibility-contract', 'tests/market-shock-duration-visibility-contract.cjs'],
   ['counter-bid-multiplier-visibility-contract', 'tests/counter-bid-multiplier-visibility-contract.cjs'],
+  ['aging-value-visibility-contract', 'tests/aging-value-visibility-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -6031,6 +6032,174 @@ ok('D84 契约必须进默认 test 链',
     return /counter-bid-multiplier-visibility-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
+
+
+/* ══════════════════════════════════════════════════════════════════
+ * 缺陷 D85：酒会越放越值钱，这笔「越放越赚」在界面上完全看不见。
+ *
+ * core 的 computePrice 对纯度类酒有一条独立分支：
+ *
+ *   if(item.puritySystem){
+ *     var base = item.basePrice*purityMult*coeff*brandMult*genuineMult;
+ *     if(item.agedDays!=null && item.agedDays>0){
+ *       var ageMult = Math.min(3, 1+item.agedDays*0.01);
+ *       base = base*ageMult;
+ *     }
+ *     return Math.round(base);
+ *   }
+ *
+ * 也就是：**酒每放一天估值涨 1%，涨到 200 天封顶 ×3**。
+ *
+ * 而界面上只有一行「陈年天数：N 天」——
+ * 玩家知道放了 40 天，却不知道这 40 天让它**贵了 40%**，
+ * 更不知道涨到哪儿为止。
+ *
+ * 后果（具体到钱，威士忌 basePrice 200）：
+ *   放 0 天   → ¤200
+ *   放 30 天  → ¤260（+30%）  ← 玩家不知道
+ *   放 100 天 → ¤400（+100%） ← 玩家更不知道
+ *   放 200 天 → ¤600（封顶 ×3）← 玩家完全不知道有封顶
+ *
+ * 于是「这瓶酒再放二十天值不值」这个决策根本没法回答。
+ *
+ * 修法（口径单一来源）：
+ *   core 把老化规则提成纯函数 agingMultiplier 并导出，
+ *   computePrice 用它算，界面用它显示 —— 规则只有这一处。
+ */
+const coreSrc85 = src('src/wasteland-core.js');
+const shopSrc85 = src('src/wasteland-shop.js');
+const uiSrc85 = src('src/wasteland-ui.js');
+const cssSrc85 = src('src/wasteland-shop.css');
+const coreCode85 = coreSrc85.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
+const shopCode85 = shopSrc85.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
+const uiCode85 = uiSrc85.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
+
+ok('D85 老化规则必须写成命名常量（不许内联数字）',
+  /var\s+AGING_RATE\s*=\s*0\.01/.test(coreCode85) &&
+  /var\s+AGING_CAP\s*=\s*3\.0/.test(coreCode85) &&
+  /var\s+AGING_CAP_DAYS\s*=\s*200/.test(coreCode85),
+  '没有常量 = 公式、界面、测试三处各写一份，走散只是时间问题');
+ok('D85 三个老化常量必须一起导出（界面要答出「还差几天到顶」）',
+  /AGING_RATE\s*:\s*AGING_RATE/.test(coreCode85) &&
+  /AGING_CAP\s*:\s*AGING_CAP/.test(coreCode85) &&
+  /AGING_CAP_DAYS\s*:\s*AGING_CAP_DAYS/.test(coreCode85),
+  '少导一个 = 界面有一个问题答不出来');
+ok('D85 core 必须导出 agingMultiplier（结算与界面的唯一口径）',
+  /agingMultiplier\s*:\s*agingMultiplier/.test(coreCode85),
+  '不导出 = 界面只能自己抄一份公式');
+ok('D85 agingMultiplier 必须是纯函数（PRNG 契约）',
+  (() => {
+    const i = coreCode85.indexOf('function agingMultiplier');
+    if (i < 0) return false;
+    return !/Math\.random/.test(coreCode85.slice(i, i + 900));
+  })(),
+  '抽了随机数 = 整条种子随机流偏移');
+ok('D85 computePrice 必须走 agingMultiplier（不许自己再算一遍）',
+  (() => {
+    const i = coreCode85.indexOf('function computePrice');
+    if (i < 0) return false;
+    return /agingMultiplier\(/.test(coreCode85.slice(i, i + 1200));
+  })(),
+  '自己另算 = 改一处漏一处');
+ok('D85 core 里不许再内联老化公式',
+  !/Math\.min\(\s*3\s*,\s*1\s*\+\s*item\.agedDays\s*\*\s*0\.01/.test(coreCode85),
+  '老化公式还内联在某处 —— 必须只有 agingMultiplier 一处');
+ok('D85 全仓不许有第二份老化公式',
+  !/agedDays\s*\*\s*0\.01/.test(shopCode85) &&
+  !/agedDays\s*\*\s*0\.01/.test(uiCode85),
+  'shop / ui 各抄一份 = 早晚跟 core 走散');
+ok('D85 shop 必须把老化口径带给界面（adaptItem.aging）',
+  /aging\s*:\s*Core\.agingMultiplier\s*\?\s*Core\.agingMultiplier\(item\)/.test(shopCode85),
+  '不带 = 界面没东西可显示');
+ok('D85 shop 不许自己算老化倍率',
+  !/Math\.min\(\s*3\s*,\s*1\s*\+/.test(shopCode85),
+  'shop 自己算 = 口径分叉');
+ok('D85 界面必须显示陈年涨价（倍率）',
+  /陈年涨价/.test(uiSrc85),
+  '只写天数不够 —— 玩家不知道这 40 天值多少钱');
+ok('D85 界面必须写清每天涨多少',
+  /每放一天涨/.test(uiSrc85),
+  '不说 = 「再放二十天值不值」这个决策没法回答');
+ok('D85 界面必须写清封顶在哪儿',
+  /封顶/.test(uiSrc85),
+  '不说 = 玩家不知道涨到哪儿为止');
+ok('D85 界面必须说还差几天到顶',
+  /再放\s*|到顶/.test(uiSrc85),
+  '不说 = 玩家不知道还能等多久');
+ok('D85 到顶之后界面必须说「已经到顶了」',
+  /已经到顶/.test(uiSrc85),
+  '不说 = 玩家还在傻等一瓶早就涨满的酒');
+ok('D85 界面必须读 core 的口径，不许自己写死数字',
+  (() => {
+    const i = uiCode85.indexOf('var aging = item.aging');
+    if (i < 0) return false;
+    const body = uiCode85.slice(i, i + 1400);
+    return /var\s+agRate\s*=\s*aging\.rate\s*;/.test(body) &&
+           /var\s+agCap\s*=\s*aging\.cap\s*;/.test(body);
+  })(),
+  '界面写死 1% / ×3 = core 改了封顶界面还写着旧的');
+ok('D85 界面不许兜底写死老化数字',
+  (() => {
+    const i = uiCode85.indexOf('var aging = item.aging');
+    if (i < 0) return true;
+    const body = uiCode85.slice(i, i + 1400);
+    return !/aging\.rate\s*\)\s*\?\s*aging\.rate\s*:\s*[0-9]/.test(body) &&
+           !/aging\.cap\s*\)\s*\?\s*aging\.cap\s*:\s*[0-9]/.test(body);
+  })(),
+  '兜底写死 = 缺字段时界面会撒谎');
+ok('D85 待领区也必须显示老化倍率',
+  (() => {
+    const i = uiCode85.indexOf("sub += ' · 陈年 '");
+    if (i < 0) return false;
+    return /agingMultiplier/.test(uiCode85.slice(i, i + 600));
+  })(),
+  '只写天数等于没写 —— 待领区也是玩家做决策的地方');
+ok('D85 老化说明块的样式必须存在（不是死样式）',
+  /\.wl-detail__aging\b/.test(cssSrc85) &&
+  /\.wl-detail__aging-label\b/.test(cssSrc85) &&
+  /\.wl-detail__aging-body\b/.test(cssSrc85),
+  '整套 CSS 是死样式 = 界面其实什么都没画');
+ok('D85 界面用的类名必须与 CSS 对得上',
+  (() => {
+    const m = uiCode85.match(/el\('div',\s*\{class:\s*'(wl-detail__aging)'\}\)/);
+    if (!m) return false;
+    const esc = m[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('\\.' + esc + '(?![\\w-])').test(cssSrc85);
+  })(),
+  '类名对不上 = 那一块拿不到样式，看着像没写');
+ok('D85 契约测试文件存在',
+  existsSync(resolve(root, 'tests/aging-value-visibility-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D85 变异测试文件存在',
+  existsSync(resolve(root, 'tests/aging-value-visibility-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D85 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/aging-value-visibility-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D85 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:aging:visibility'] &&
+              pkg.scripts['test:aging:visibility:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D85 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /aging-value-visibility-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
 
 
 /* 6c. 报告声明的「audit:verify 项数」必须等于本脚本自身的检查项数
