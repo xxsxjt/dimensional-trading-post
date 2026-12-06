@@ -1,0 +1,12 @@
+* text=auto eol=lf
+*.java text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.gd text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.png binary
+*.jar binary
