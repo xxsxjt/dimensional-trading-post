@@ -677,6 +677,40 @@
     Object.keys(held).forEach(function (id) {
       if (held[id]) total += _realizableValue(held[id]);
     });
+    /* 暗格 / 隐藏仓库里的货也是资产（v0.1 缺口 V5）。
+     *
+     * 不算的话会出这种事：玩家把所有家当藏进暗格，
+     * 余额见底 → 判「可变现资产为 0」→ 收场。
+     * 而他明明有一仓库的货，只是**藏起来了**。
+     *
+     * 在途的货**不算**：还在路上，取不回来也卖不了，
+     * 它不是「现在能变现的东西」。
+     *
+     * 口径只有 _concealedLiquidValue() 一处 —— 这里不重抄一遍
+     * （抄第二遍就会分叉，而分叉的那一份没人会发现）。 */
+    total += _concealedLiquidValue();
+    return total;
+  }
+
+  /* 可变现资产里**藏匿点贡献了多少** —— 唯一实现（v0.1 缺口 V5）。
+   *
+   * 为什么单独开一个出口：
+   *   「藏起来的东西还值多少钱」这条契约，界面上看不见、事件里也不说，
+   *   玩家只能靠猜。而它恰恰是「藏货」这个动作有没有意义的判据 ——
+   *   藏起来的东西如果不算资产，那玩家就是在给自己制造风险而毫无回报。
+   *
+   * 契约测试直接断言这个数：把货藏进暗格前后，
+   * 这个数**不许变**。变了 = 藏货把资产弄丢了。 */
+  function _concealedLiquidValue() {
+    var total = 0;
+    CONCEALED_ORDER.forEach(function (key) {
+      var grid = _concealedGrid(key);
+      if (!grid || !grid.items) return;
+      Object.keys(grid.items).forEach(function (id) {
+        var entry = grid.items[id];
+        if (entry && entry.item) total += _realizableValue(entry.item);
+      });
+    });
     return total;
   }
 
@@ -1269,6 +1303,107 @@
     }
   };
 
+  /* ══════════════════════════════════════════════════════════════
+   * 暗格 / 隐藏仓库 —— v0.1 缺口 V5（设计文档第 16 章）
+   * ══════════════════════════════════════════════════════════════
+   *
+   * 设计文档原文：
+   *   「**暗格**：店内，可升级隐蔽等级，例行检查不发现，彻查需高级暗格才能躲过」
+   *   「**隐藏仓库**：店外独立地点，更安全，运输需时间，解锁有条件门槛」
+   *
+   * 这一章整块没建。仓库是一张**公开**的格子表 —— 所有东西都在明面上，
+   * 于是「藏东西」这件事在游戏里根本不存在，
+   * 而搜查系统（第 7.5 节）也因为「没有可搜的地方」而没法成立。
+   *
+   * 【为什么暗格是独立容量，而不是仓库的一个角落】
+   *   暗格必须**独立于主仓库**：仓库满了货还在，
+   *   否则「主仓库挤了违禁品」就会连带把暗格也挤没 ——
+   *   而暗格的全部意义就是「主仓库放不下 / 不敢放的东西往这儿搬」。
+   *
+   * 【为什么隐藏仓库要「运输需时间】
+   *   店外独立地点 = 东西要**运**过去，运就有在路上被截的风险，
+   *   而且运过去要等几天。这两条让「藏」不是一个零成本操作，
+   *   而是玩家必须**提前几天**做的决定。
+   *
+   * 【PRNG 契约】本节所有数字都是常量与纯查表，不抽随机数。
+   *   运输是否出事由「隐藏仓库」条目自己带一个**确定性**判据
+   *   （由等级与玩家声誉推出），不用随机 —— 随机会让「运输需时间」
+   *   变成「运输需时间并可能丢货」，那是另一套机制，不在本章范围。 */
+  var CONCEALED_DEFS = {
+    /* 暗格：店内的隐蔽格子。等级决定它能不能躲过搜查。 */
+    hideout: {
+      key: 'hideout', label: '暗格', icon: '🕳',
+      /* 安装价与仓库扩容同一量级 —— 暗格不是小便宜，
+       * 但也不能贵到玩家买完就破产（那是黑市线的门票钱）。 */
+      installCost: 320,
+      upgradeCost: [560, 980],
+      /* 每一级的容量与隐蔽度。
+       *
+       * 用**格子表**（cols × rows）而不是一个计数，因为货有形状：
+       * 2×2 的货放不进 1 格。只给一个「N 格」的计数的话，
+       * 一件 2×2 的货要么白占两格（容量对不上），
+       * 要么放得进去但形状被拉扁（那不是同一件货）。
+       *
+       * 隐蔽度决定「彻查」能不能查出来：
+       *   隐蔽 0 = 没有暗格可查
+       *   隐蔽 1 = 会被重点排查翻出来
+       *   隐蔽 2 = 只有彻查会翻出来
+       *   隐蔽 3 = 彻查也翻不出来 */
+      levels: [
+        { cols: 2, rows: 2, cells: 4,  conceal: 1 },
+        { cols: 2, rows: 4, cells: 8,  conceal: 2 },
+        { cols: 3, rows: 4, cells: 12, conceal: 3 }
+      ],
+      desc: '店内的隐蔽格子，与主仓库分开计数：仓库塞满了，货还能往暗格搬。' +
+        'LV1 容 4 格（重点排查会翻出来）/ LV2 容 8 格（只有彻查会翻出来）' +
+        '/ LV3 容 12 格（彻查也翻不出来）。',
+      upkeep: '不耗电，也不需要维护 —— 藏东西本身不花钱，花钱的是把它弄出来。'
+    },
+    /* 隐藏仓库：店外独立地点。有解锁门槛，运输要时间。 */
+    offsite: {
+      key: 'offsite', label: '隐藏仓库', icon: '🏚',
+      installCost: 760,
+      upgradeCost: [1200, 2000],
+      levels: [
+        { cols: 5, rows: 2, cells: 10, transitDays: 2 },
+        { cols: 6, rows: 3, cells: 18, transitDays: 2 },
+        { cols: 13, rows: 2, cells: 26, transitDays: 1 }
+      ],
+      /* 解锁门槛：声誉（整体）与成交笔数。
+       * 门槛理由：店外地点要找门路，门路靠的是街坊口碑 ——
+       * 一个没人认识的二道贩子找不到地方存货。 */
+      unlock: { minRep: 15, minTrades: 8 },
+      desc: '店外的独立地点，容量比暗格大得多，而且**不在店里**，搜查够不着。' +
+        '但往里运货要花时间（LV1/LV2 两天，LV3 一天），运进去就取不回来了。' +
+        '解锁门槛：整体声誉 15、成交 8 笔。',
+      upkeep: '不耗电。每次运输耗时按等级而定（LV1/LV2 两天，LV3 一天）。'
+    }
+  };
+
+  var CONCEALED_ORDER = ['hideout', 'offsite'];
+
+  /* 搜查深度（设计文档 7.5 / 10.4 节）。
+   * 暗格与隐藏仓库的判据挂在这三档上 —— 这也是为什么
+   * 暗格必须先做：没有三档搜查，暗格的「隐蔽等级」就没有对手。 */
+  var SEARCH_TIERS = {
+    /* 例行检查：只看明面（主仓库）。 */
+    routine: {
+      key: 'routine', label: '例行检查', depth: 0,
+      finds: ['plain'], desc: '例行巡查：只看店面上明摆着的东西。'
+    },
+    /* 重点排查：翻普通暗格（隐蔽等级 ≤ 1）。 */
+    focused: {
+      key: 'focused', label: '重点排查', depth: 1,
+      finds: ['plain', 'hideout1'], desc: '重点排查：明面 + 普通暗格（隐蔽 ≤ 1）。'
+    },
+    /* 彻查：连高级暗格也翻（隐蔽 ≤ 2）。 */
+    thorough: {
+      key: 'thorough', label: '彻查', depth: 2,
+      finds: ['plain', 'hideout1', 'hideout2'],
+      desc: '彻查：明面 + 普通暗格 + 高级暗格（隐蔽 ≤ 2）。'
+    }
+  };
+
   var FACILITY_ORDER = ['power', 'security', 'water_purifier', 'storage'];
 
   function _facilityDef(key) { return FACILITY_DEFS[key] || null; }
@@ -1276,6 +1411,258 @@
   function _slot(key) {
     if (!state || !state.baseState || !state.baseState.fixedSlots) return null;
     return state.baseState.fixedSlots[key] || null;
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+   * 暗格 / 隐藏仓库 —— 状态位与纯函数
+   * ══════════════════════════════════════════════════════════════
+   *
+   * 状态布局：
+   *   state.baseState.concealed = {
+   *     hideout: { installed, level, grid: {cols,rows,cells,items} },
+   *     offsite: { installed, level, grid: {...},
+   *                transit: [ {id, item, arriveDay} ] }   ← 在途的货
+   *   }
+   *
+   * 【为什么在途货跟 grid 分开】
+   *   隐藏仓库的货**在路上**的那几天，它既不在店里（搜不到），
+   *   也还没到地方（取不到）。塞进 grid 就等于「已经藏好了」，
+   *   搜查会查到它 —— 那就等于运输期间货是白藏的。
+   *   分开存，搜查就**真的够不着**它，这是「店外独立地点」的意义。
+   *
+   * 【为什么用 Core 的格子表】
+   *   藏匿点是**有形状的空间**：货有 w×h，2×2 的货放不进 1 格。
+   *   用 Core 的格子表，主仓库/暗格/隐藏仓库共用同一套摆放与移除逻辑，
+   *   不必另写一套 —— 也就不会写出第二套有 bug 的实现。 */
+
+  function _concealedRoot() {
+    if (!state.baseState) state.baseState = {};
+    if (!state.baseState.concealed || typeof state.baseState.concealed !== 'object') {
+      state.baseState.concealed = {
+        hideout: { installed: false, level: 0, grid: null },
+        offsite: { installed: false, level: 0, grid: null, transit: [] }
+      };
+    }
+    var c = state.baseState.concealed;
+    /* 逐格兜底：旧存档可能缺 key，或缺 grid/transit。 */
+    CONCEALED_ORDER.forEach(function (key) {
+      if (!c[key] || typeof c[key] !== 'object') {
+        c[key] = { installed: false, level: 0, grid: null, transit: [] };
+      }
+      if (typeof c[key].installed !== 'boolean') c[key].installed = false;
+      if (!Number.isFinite(c[key].level) || c[key].level < 0) c[key].level = 0;
+      if (!Array.isArray(c[key].transit)) c[key].transit = [];
+    });
+    return c;
+  }
+
+  function _concealedDef(key) { return CONCEALED_DEFS[key] || null; }
+
+  /* 某一级的容量与参数（纯查表）。 */
+  function _concealedLevelSpec(key, level) {
+    var def = _concealedDef(key);
+    if (!def) return null;
+    var lv = Math.max(0, Math.min(def.levels.length, level || 0));
+    if (lv <= 0) return null;
+    return def.levels[lv - 1];
+  }
+
+  /* 藏匿点的格子表（按等级现建，不另存字段 —— 与 _storageRows 同一个思路：
+   * 容量是**推导**出来的，不单独存，避免「升级了但容量没跟上」那种分叉）。 */
+  function _concealedGrid(key) {
+    var c = _concealedRoot();
+    var slot = c[key];
+    if (!slot || !slot.installed) return null;
+    var spec = _concealedLevelSpec(key, slot.level);
+    if (!spec) return null;
+    var grid = slot.grid;
+    /* 等级变了 → 尺寸对不上 → 重建（**保留旧货**）。
+     * 重建时把旧格子里的货原样搬进新表，搬不下的留在旧表里等玩家处理，
+     * 不能因为升级就把货弄丢 —— 那跟 D12 的僵尸格是同一类事故。
+     *
+     * 【为什么要在这里重建，而不是只在升级那一刻】
+     *   只在升级那一刻重建是不够的：老存档可能带着一个尺寸不对的格子表
+     *   （比如别的版本改过等级表），而升级那一刻已经过去了。
+     *   读档时也走这条路径，于是任何时候拿到的格子表都对得上当前等级。 */
+    if (!grid || !grid.items || grid.cols !== spec.cols || grid.rows !== spec.rows) {
+      grid = _rebuildConcealedGrid(slot, spec);
+    }
+    return slot.grid;
+  }
+
+  /* 重建藏匿点的格子表，把旧货原样搬过去。
+   *
+   * 拆出来是为了让「升级」和「读档」两条路径**共用**同一份搬迁逻辑 ——
+   * 两处各写一遍的话，迟早有一处漏掉「旧货不许丢」这条。 */
+  function _rebuildConcealedGrid(slot, spec) {
+    var oldItems = (slot.grid && slot.grid.items) ? slot.grid.items : {};
+    var newGrid = Core.createGrid(spec.cols, spec.rows);
+    var overflow = [];
+    Object.keys(oldItems).forEach(function (id) {
+      var entry = oldItems[id];
+      if (!entry || !entry.item) return;
+      /* 逐件试摆：放不下就留在溢出区（升级时新表一定更大，
+       * 但万一旧档形状诡异，放不下也不许丢）。 */
+      var placed = false;
+      for (var r = 0; r < spec.rows && !placed; r++) {
+        for (var c2 = 0; c2 < spec.cols && !placed; c2++) {
+          if (Core.canPlace(newGrid, entry.item, c2, r)) {
+            Core.place(newGrid, entry.item, c2, r);
+            placed = true;
+          }
+        }
+      }
+      if (!placed) overflow.push(entry);
+    });
+    /* 放不下的货记在溢出区里 —— 它们还在，只是暂时摆不下。
+     * 静默丢掉 = 玩家白藏了一场，那是最不能接受的一种 bug。 */
+    newGrid.__overflow = overflow;
+    slot.grid = newGrid;
+    return newGrid;
+  }
+
+  /* 暗格 / 隐藏仓库当前容量（格）。没装就是 0。 */
+  function _concealedCapacity(key) {
+    var c = _concealedRoot();
+    var slot = c[key];
+    if (!slot || !slot.installed) return 0;
+    var spec = _concealedLevelSpec(key, slot.level);
+    return spec ? spec.cells : 0;
+  }
+
+  /* 暗格当前隐蔽等级（0 = 没有暗格可查）。 */
+  function _hideoutConcealLevel() {
+    var c = _concealedRoot();
+    var slot = c.hideout;
+    if (!slot || !slot.installed) return 0;
+    var spec = _concealedLevelSpec('hideout', slot.level);
+    return spec ? spec.conceal : 0;
+  }
+
+  /* 隐藏仓库的解锁门槛达成情况（纯算术）。 */
+  function _offsiteUnlockProgress() {
+    var def = _concealedDef('offsite');
+    var need = def.unlock;
+    var rep = (state.reputation && state.reputation.overall) || 0;
+    var trades = state.tradeCount || 0;
+    return {
+      minRep: need.minRep,
+      minTrades: need.minTrades,
+      rep: rep,
+      trades: trades,
+      repLeft: Math.max(0, need.minRep - rep),
+      tradesLeft: Math.max(0, need.minTrades - trades),
+      repMet: rep >= need.minRep,
+      tradesMet: trades >= need.minTrades,
+      unlocked: rep >= need.minRep && trades >= need.minTrades
+    };
+  }
+
+  /* 隐藏仓库当前这一级的运输耗时（天）。没装返回 0。 */
+  function _offsiteTransitDays() {
+    var c = _concealedRoot();
+    var slot = c.offsite;
+    if (!slot || !slot.installed) return 0;
+    var spec = _concealedLevelSpec('offsite', slot.level);
+    return spec ? spec.transitDays : 0;
+  }
+
+    /* 某一处藏匿点当前**占了多少格**（用于「还有几格空着」）。
+   *
+   * 【口径铁律】按**格子**算，不按件数。
+   *
+   * 曾经的写法是「格子表里有几件货」，而 capacity 是格子数 ——
+   * 两个单位混在一起，差了一整个数量级：
+   * 藏一件 2×2 的桶装水（占 4 格）进 LV1 暗格（2×2 = 4 格），
+   * 面板会说「容 4 格 · 已用 1 格 · 空 3 格」，
+   * 可那件货已经把整个暗格**占满了**，玩家按面板点下一件就撞上
+   * 「暗格已经塞满了」。**面板说有 3 格空位，实际 0 格空位。**
+   *
+   * §16 用格子表（cols × rows）而不是一个计数，正是因为货有形状：
+   * 2×2 的货放不进 1 格。那么占用口径**必须**也是格子，
+   * 否则容量数字就跟它自己声称的形状对不上。
+   *
+   * 【谁不占格】
+   *   · 溢出区（__overflow）里的货 —— 它们没进格子表，占 0 格。
+   *     它们是「摆不下」的货，还留在原地，不占暗格空间。
+   *   · 在途的货（transit）—— 还在路上，没到地方。
+   *     到货时放不下会**继续留在路上**（_settleConcealedTransit 负责），
+   *     所以它们不预占暗格的格位；预占会让玩家以为自己还有空间，
+   *     结果货到了却被卡住。
+   *
+   * 【PRNG 契约】纯查表，不抽随机数。 */
+  function _concealedUsedCells(key) {
+    var c = _concealedRoot();
+    var slot = c[key];
+    if (!slot) return 0;
+    var grid = _concealedGrid(key);
+    if (!grid || !Array.isArray(grid.cells)) return 0;
+    var n = 0;
+    for (var i = 0; i < grid.cells.length; i++) {
+      if (grid.cells[i] !== null && grid.cells[i] !== undefined) n++;
+    }
+    return n;
+  }
+
+  /* 一件货占多大（格）。跟 core 的 _itemDims 同一口径：
+   * 旋转过的货按旋转后的算，缺省按 1×1。
+   * 只读，不改货。 */
+  function _itemFootprint(item) {
+    if (!item) return {w: 1, h: 1};
+    var w = Number.isFinite(item.w) ? item.w : 1;
+    var h = Number.isFinite(item.h) ? item.h : 1;
+    if (item.rotated) return {w: h, h: w};
+    return {w: w, h: h};
+  }
+
+  /* 藏匿点姿态 —— 界面与结算共用的唯一口径。
+   *
+   * 【PRNG 契约】纯查表 + 纯算术，不抽随机数。 */
+  function _concealedPosture(key) {
+    var def = _concealedDef(key);
+    if (!def) return null;
+    var c = _concealedRoot();
+    var slot = c[key] || { installed: false, level: 0, items: {}, transit: [] };
+    var capacity = _concealedCapacity(key);
+    var usedCells = _concealedUsedCells(key);
+    var grid = _concealedGrid(key);
+    var spec = _concealedLevelSpec(key, (c[key] || {}).level);
+    var overflow = (grid && Array.isArray(grid.__overflow)) ? grid.__overflow : [];
+    var out = {
+      key: key,
+      label: def.label,
+      installed: !!slot.installed,
+      level: slot.level || 0,
+      capacity: capacity,
+      /* 【口径】used 是**占了几格**，跟 capacity 同一个单位。
+       * 件数单独走 itemCount，不跟容量混。
+       * （曾经 used 数的是件数，于是「容 4 格 · 已用 1 格」跟
+       *   一件占 4 格的 2×2 货对不上 —— 面板说有 3 格空位，实际 0 格。）
+       */
+      used: usedCells,
+      /* 件数另给一个字段：玩家关心「我藏了几件」时看这个。 */
+      itemCount: (grid && grid.items) ? Object.keys(grid.items).length : 0,
+      /* 占用格数（跟 used 同值，单独一个名字给界面用 —— 别让界面再自己算）。 */
+      usedCells: usedCells,
+      free: Math.max(0, capacity - usedCells),
+      overflowCount: overflow.length,
+      transitCount: (slot.transit || []).length,
+      transitDays: key === 'offsite' ? _offsiteTransitDays() : 0,
+      conceal: key === 'hideout' ? _hideoutConcealLevel() : 0,
+      cols: spec ? spec.cols : 0,
+      rows: spec ? spec.rows : 0,
+      installCost: def.installCost,
+      upgradeCost: def.upgradeCost.slice(),
+      maxLevel: def.levels.length,
+      desc: def.desc,
+      upkeep: def.upkeep
+    };
+    if (key === 'offsite') {
+      var up = _offsiteUnlockProgress();
+      out.unlock = up;
+      out.unlocked = up.unlocked;
+    }
+    return out;
   }
 
   // 电力在线 = 已安装且还有燃料。其余设施的增益都挂在这个判断上。
@@ -1535,11 +1922,296 @@
       render();
       return;
     }
-    slot.fuel += fuel.days;
-    state.todayEvents.push(_makeEvent('facility', '补充燃料',
-      '消耗' + fuel.label + '，电力可维持 ' + slot.fuel + ' 天。'));
+      slot.fuel += fuel.days;
+      state.todayEvents.push(_makeEvent('facility', '补充燃料',
+        '消耗' + fuel.label + '，电力可维持 ' + slot.fuel + ' 天。'));
     Core.saveGame(state);
     render();
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+   * 暗格 / 隐藏仓库 —— 操作
+   * ══════════════════════════════════════════════════════════════ */
+
+  // ── installConcealed：装一个藏匿点 ────────────────────────
+  function installConcealed(key) {
+    if (state.gameOver) return;
+    var def = _concealedDef(key);
+    if (!def) return;
+    var c = _concealedRoot();
+    var slot = c[key];
+    if (slot.installed) return;
+
+    /* 隐藏仓库有**解锁门槛**（声誉 + 成交笔数）。
+     * 门槛没到就不让买 —— 门槛是这一章的核心契约之一，
+     * 绕过去等于「隐藏仓库」跟「暗格」没区别。 */
+    if (key === 'offsite') {
+      var up = _offsiteUnlockProgress();
+      if (!up.unlocked) {
+        state.todayEvents.push(_makeEvent('concealed_fail', '隐藏仓库还打不开',
+          '需要整体声誉 ' + up.minRep + '（当前 ' + up.rep + '，还差 ' + up.repLeft + '）' +
+          '、成交 ' + up.minTrades + ' 笔（当前 ' + up.trades + '，还差 ' + up.tradesLeft + '）。'));
+        render();
+        return;
+      }
+    }
+
+    if (_spendableGold() < def.installCost) {
+      state.todayEvents.push(_makeEvent('concealed_fail', '资金不足',
+        '建' + def.label + '需要 ¤' + def.installCost + '，当前余额 ¤' + state.gold + '。'));
+      render();
+      return;
+    }
+    state.gold -= def.installCost;
+    slot.installed = true;
+    slot.level = 1;
+    _concealedGrid(key);   // 立刻按等级把格子表建出来
+    state.todayEvents.push(_makeEvent('concealed', '已建好' + def.label,
+      '支出 ¤' + def.installCost + '。' + def.desc));
+    Core.saveGame(state);
+    render();
+  }
+
+  // ── upgradeConcealed：升一级 ─────────────────────────────
+  function upgradeConcealed(key) {
+    if (state.gameOver) return;
+    var def = _concealedDef(key);
+    if (!def) return;
+    var c = _concealedRoot();
+    var slot = c[key];
+    if (!slot.installed) return;
+    if (slot.level >= def.levels.length) {
+      state.todayEvents.push(_makeEvent('concealed_fail', def.label + '已是最高等级',
+        def.label + ' 已经升到 LV' + def.levels.length + '，无法继续升级。'));
+      render();
+      return;
+    }
+    var cost = def.upgradeCost[slot.level - 1];
+    if (_spendableGold() < cost) {
+      state.todayEvents.push(_makeEvent('concealed_fail', '资金不足',
+        '升级' + def.label + '需要 ¤' + cost + '，当前余额 ¤' + state.gold + '。'));
+      render();
+      return;
+    }
+    state.gold -= cost;
+    slot.level += 1;
+    var spec = _concealedLevelSpec(key, slot.level);
+    _concealedGrid(key);   // 重建（保留旧货）
+    var note = '支出 ¤' + cost + '。';
+    if (key === 'hideout') {
+      note += '现在容 ' + spec.cells + ' 格，隐蔽等级 ' + spec.conceal + '。';
+    } else {
+      note += '现在容 ' + spec.cells + ' 格，运输耗时 ' + spec.transitDays + ' 天。';
+    }
+    state.todayEvents.push(_makeEvent('concealed', def.label + '升至 LV' + slot.level, note));
+    Core.saveGame(state);
+    render();
+  }
+
+  /* ── stashToConcealed：把一件货从仓库搬进藏匿点 ─────────────
+   *
+   * 暗格：**当场**搬完（就在店里），没有运输时间。
+   * 隐藏仓库：**要运**，进 in-transit 状态，几天后才到。
+   *
+   * 为什么不把两者统一成「都要运输」：
+   *   暗格的价值就是「现在就在店里、但柜面上看不见」——
+   *   它是给「今天可能有人来搜查」用的。若也要等两天，
+   *   搜查一来你等于什么都没藏。 */
+  function stashToConcealed(itemId, key) {
+    if (state.gameOver) return;
+    var def = _concealedDef(key);
+    if (!def) return;
+    var c = _concealedRoot();
+    var slot = c[key];
+    if (!slot.installed) {
+      state.todayEvents.push(_makeEvent('concealed_fail', '还没有' + def.label,
+        '先把' + def.label + '建起来。'));
+      render();
+      return;
+    }
+    var entry = state.grid.items[itemId];
+    if (!entry || !entry.item) {
+      state.todayEvents.push(_makeEvent('concealed_fail', '仓库里没这件货', '找不到要藏的货。'));
+      render();
+      return;
+    }
+    var item = entry.item;
+
+    if (key === 'offsite') {
+      /* 隐藏仓库：走运输。
+       *
+       * 货在路上的这几天**不属于任何地方**：
+       *   · 不在主仓库（搜不到）
+       *   · 不在隐藏仓库格子（还没到）
+       *   所以它落进 transit 列表，到期才进 grid。 */
+      var days = _offsiteTransitDays();
+      if (!days) {
+        state.todayEvents.push(_makeEvent('concealed_fail', '隐藏仓库不可用', '运输配置缺失。'));
+        render();
+        return;
+      }
+      Core.remove(state.grid, itemId);
+      slot.transit.push({
+        id: item.id,
+        item: item,
+        arriveDay: state.day + days
+      });
+      state.todayEvents.push(_makeEvent('concealed', '货已装车送往' + def.label,
+        '运输耗时 ' + days + ' 天，第 ' + (state.day + days) + ' 天送达。' +
+        '这几天它既不在店里（搜不到），也还没到地方（取不回）。'));
+      Core.saveGame(state);
+      render();
+      return;
+    }
+
+    /* 暗格：当场搬。
+     * 容量满了就说清楚 —— 不能静默把货留在仓库里，
+     * 玩家会以为已经藏好了。 */
+    var grid = _concealedGrid(key);
+    if (!grid) {
+      state.todayEvents.push(_makeEvent('concealed_fail', def.label + '不可用', '格子表缺失。'));
+      render();
+      return;
+    }
+    var placed = false;
+    for (var r = 0; r < grid.rows && !placed; r++) {
+      for (var col = 0; col < grid.cols && !placed; col++) {
+        if (Core.canPlace(grid, item, col, r)) {
+          Core.place(grid, item, col, r);
+          placed = true;
+        }
+      }
+    }
+    if (!placed) {
+      /* 容量报数必须跟面板同一个单位：**格**，不是件数。
+       * 曾经这里写「已经用掉 N 格」，而 N 数的是件数 ——
+       * 一件 2×2 的货占 4 格，却被报成「用掉 1 格」，
+       * 玩家按这个数去估还能塞几件，估出来是错的。 */
+      state.todayEvents.push(_makeEvent('concealed_fail', def.label + '已经塞满了',
+        def.label + ' LV' + slot.level + ' 容 ' + _concealedCapacity(key) + ' 格，' +
+        '已经用掉 ' + _concealedUsedCells(key) + ' 格，装不下这件（' +
+        (item.name || '货') + '，占 ' + _itemFootprint(item).w + '×' + _itemFootprint(item).h +
+        ' 格）。先把里面的东西取出来。'));
+      render();
+      return;
+    }
+    Core.remove(state.grid, itemId);
+    state.todayEvents.push(_makeEvent('concealed', '货已藏进' + def.label,
+      '（' + (item.name || '货') + '）' + def.label + ' LV' + slot.level +
+      ' 隐蔽等级 ' + _hideoutConcealLevel() + '。'));
+    Core.saveGame(state);
+    render();
+  }
+
+  /* ── withdrawFromConcealed：把货从藏匿点取回仓库 ───────────── */
+  function withdrawFromConcealed(key, itemId) {
+    if (state.gameOver) return;
+    var def = _concealedDef(key);
+    if (!def) return;
+    var c = _concealedRoot();
+    var slot = c[key];
+    var grid = _concealedGrid(key);
+    if (!grid) return;
+    var entry = grid.items[itemId];
+    if (!entry || !entry.item) return;
+    var item = entry.item;
+
+    /* 隐藏仓库：从店外运回店里也要时间。 */
+    if (key === 'offsite') {
+      var days = _offsiteTransitDays();
+      if (!days) return;
+      Core.remove(grid, itemId);
+      slot.transit.push({
+        id: item.id,
+        item: item,
+        arriveDay: state.day + days,
+        back: true
+      });
+      state.todayEvents.push(_makeEvent('concealed', '货已装车运回店里',
+        '运输耗时 ' + days + ' 天，第 ' + (state.day + days) + ' 天到店。'));
+      Core.saveGame(state);
+      render();
+      return;
+    }
+
+    /* 暗格：当场取回。仓库放不下就**留在暗格里**并说明 ——
+     * 不能把货从暗格删掉却没进仓库，那等于凭空销毁。 */
+    var placed = false;
+    for (var r = 0; r < state.grid.rows && !placed; r++) {
+      for (var col = 0; col < state.grid.cols && !placed; col++) {
+        if (Core.canPlace(state.grid, item, col, r)) {
+          Core.place(state.grid, item, col, r);
+          placed = true;
+        }
+      }
+    }
+    if (!placed) {
+      state.todayEvents.push(_makeEvent('concealed_fail', '仓库放不下',
+        '仓库满了，这件货仍在' + def.label + '里。先腾出空位再取。'));
+      render();
+      return;
+    }
+    Core.remove(grid, itemId);
+    state.todayEvents.push(_makeEvent('concealed', '货已取回仓库',
+      '（' + (item.name || '货') + '）'));
+    Core.saveGame(state);
+    render();
+  }
+
+  /* ── _settleConcealedTransit：在途货到期落地 ────────────────
+   *
+   * 每天结算时调用一次。
+   * 到期的货：
+   *   · 从店外运来的 → 进隐藏仓库格子（放不下就留在 transit，**不能丢**）
+   *   · 往店里运的 → 进主仓库（放不下就留在 transit，同样不能丢）
+   *
+   * 【PRNG 契约】不抽随机数。运输是确定的时间过程。 */
+  function _settleConcealedTransit() {
+    var c = _concealedRoot();
+    var offsite = c.offsite;
+    if (!offsite || !offsite.transit || !offsite.transit.length) return;
+    var grid = _concealedGrid('offsite');
+    var remaining = [];
+    offsite.transit.forEach(function (entry) {
+      if (!entry || !entry.item) return;          // 坏数据直接丢
+      if (entry.arriveDay > state.day) { remaining.push(entry); return; }
+      var placed = false;
+      if (entry.back) {
+        /* 运回店里 */
+        for (var r = 0; r < state.grid.rows && !placed; r++) {
+          for (var col = 0; col < state.grid.cols && !placed; col++) {
+            if (Core.canPlace(state.grid, entry.item, col, r)) {
+              Core.place(state.grid, entry.item, col, r);
+              placed = true;
+            }
+          }
+        }
+      } else if (grid) {
+        /* 运到店外仓库 */
+        for (var r2 = 0; r2 < grid.rows && !placed; r2++) {
+          for (var col2 = 0; col2 < grid.cols && !placed; col2++) {
+            if (Core.canPlace(grid, entry.item, col2, r2)) {
+              Core.place(grid, entry.item, col2, r2);
+              placed = true;
+            }
+          }
+        }
+      }
+      if (!placed) {
+        /* 放不下 → 留在路上，并说明为什么。
+         * 静默丢掉 = 玩家白运一趟货，那是最不能接受的一种 bug。 */
+        remaining.push(entry);
+        state.todayEvents.push(_makeEvent('concealed_fail', '货到了，但放不下',
+          '（' + (entry.item.name || '货') + '）' +
+          (entry.back ? '运回店里' : '送到隐藏仓库') +
+          '时找不到空位，先留在车上，清出空位后下货。'));
+        return;
+      }
+      state.todayEvents.push(_makeEvent('concealed',
+        entry.back ? '货已运回店里' : '货已送达隐藏仓库',
+        '（' + (entry.item.name || '货') + '）'));
+    });
+    offsite.transit = remaining;
   }
 
   // ── 仓储等级 → 仓库排数（容量是推导出来的，不单独存字段）──
@@ -7216,6 +7888,11 @@
     _resolveDispatchReturns();
     // 5d. 设施每日结算：耗油、失窃、滤芯
     _settleFacilities();
+    /* 5d-2. 暗格 / 隐藏仓库：在途货到期落地（v0.1 缺口 V5）。
+     *
+     * 放在设施结算之后、推进天数之前 —— 运输到期日是按「今天」算的，
+     * 放早了会早一天到货，放晚了会晚一天。 */
+    _settleConcealedTransit();
     // 5e. 生产推进：要有电才会走完天数（断电停工，不扣料也不推进）
     _tickProduction();
     // 5f. 新的一天：解锁换世界，并给今天重新挑一个落脚点
@@ -7462,7 +8139,11 @@
                  bindingSkill: APPRAISE_BINDING_SKILL,
                  /* 缺陷 D89：体力余额与每天恢复量一起下发 ——
                   * 界面据此禁按钮、写「差多少」，不许自己算。 */
-                 stamina: _staminaPosture() });          }
+                 stamina: _staminaPosture(),
+                 /* v0.1 缺口 V5：藏匿点入口。
+                  * 目标与代价由 shop 层下发 —— 界面不许自己算
+                  * 「暗格现在几格」「隐藏仓库要运几天」。 */
+                 concealed: _concealedStashTargets() });          }
           UI.renderGrid(gridEl, adaptGrid(state.grid, selectedItemId), gridCb);
         },
         onDrop: function (payload) {
@@ -7850,6 +8531,93 @@
     container.appendChild(table);
   }
 
+  /* ── _concealedPanelData：暗格 / 隐藏仓库面板的全部数据 ──────────
+   *
+   * 界面不许自己算容量、隐蔽等级、运输天数、解锁门槛 ——
+   * 全部从 _concealedPosture() 取（唯一真值源）。
+   * 这跟 D52 的教训同源：数字在界面里再抄一份，
+   * 迟早跟结算对不上，而玩家是按界面那个数做决定的。 */
+  function _concealedPanelData() {
+    var points = CONCEALED_ORDER.map(function (key) {
+      var posture = _concealedPosture(key);
+      if (!posture) return null;
+      var grid = _concealedGrid(key);
+      var items = [];
+      if (grid && grid.items) {
+        Object.keys(grid.items).forEach(function (id) {
+          var entry = grid.items[id];
+          if (!entry || !entry.item) return;
+          items.push({
+            id: id,
+            name: entry.item.name || '货',
+            icon: entry.item.icon || '📦'
+          });
+        });
+      }
+      var transitList = [];
+      var slot = _concealedRoot()[key];
+      if (slot && slot.transit) {
+        slot.transit.forEach(function (t) {
+          if (!t || !t.item) return;
+          transitList.push({
+            name: t.item.name || '货',
+            arriveDay: t.arriveDay,
+            back: !!t.back
+          });
+        });
+      }
+      return {
+        key: key,
+        label: posture.label,
+        installed: posture.installed,
+        level: posture.level,
+        capacity: posture.capacity,
+        /* 占用口径统一在**格**上（跟 capacity 同一个单位）。
+         * used / usedCells / free 三个数都从 posture 来，界面不许自己算。 */
+        used: posture.used,
+        usedCells: posture.usedCells,
+        free: posture.free,
+        itemCount: posture.itemCount,
+        overflowCount: posture.overflowCount,
+        conceal: posture.conceal,
+        transitDays: posture.transitDays,
+        installCost: posture.installCost,
+        upgradeCost: posture.upgradeCost,
+        maxLevel: posture.maxLevel,
+        desc: posture.desc,
+        unlock: posture.unlock || null,
+        items: items,
+        transitList: transitList
+      };
+    }).filter(Boolean);
+    return { gold: _spendableGold(), points: points };
+  }
+
+  /* ── _concealedStashTargets：详情面板上「藏进哪」的入口 ──────────
+   *
+   * 按钮上必须写明**代价**，因为玩家要据此决策：
+   *   · 暗格：当场搬完，隐蔽等级 N（躲不躲得过搜查）
+   *   · 隐藏仓库：运 N 天（这几天既搜不到也取不回）
+   * 一个字都不许界面自己编。 */
+  function _concealedStashTargets() {
+    var targets = [];
+    CONCEALED_ORDER.forEach(function (key) {
+      var posture = _concealedPosture(key);
+      if (!posture || !posture.installed) return;
+      var label;
+      if (key === 'hideout') {
+        label = '🕳 藏进暗格（隐蔽 ' + posture.conceal + '）';
+      } else {
+        label = '🏚 运往隐藏仓库（' + posture.transitDays + ' 天）';
+      }
+      targets.push({ key: key, label: label, free: posture.free });
+    });
+    return {
+      targets: targets,
+      onStash: function (itemId, key) { stashToConcealed(itemId, key); }
+    };
+  }
+
   function _renderBaseView() {
     var baseEl = document.getElementById('wl-base');
     if (!baseEl) return;
@@ -7925,6 +8693,19 @@
       });
     } else {
       _renderBaseFallback(baseEl, state.baseState);
+    }
+
+    /* 暗格 / 隐藏仓库（v0.1 缺口 V5）。
+     *
+     * 面板挂在**基地视图**下面 —— 因为「建暗格」是一笔一次性基建投资，
+     * 跟设施面板是同一类决策。放在营业视图里会挤掉仓库格子。 */
+    var concealedEl = document.getElementById('wl-concealed');
+    if (concealedEl && UI.renderConcealedStorage) {
+      UI.renderConcealedStorage(concealedEl, _concealedPanelData(), {
+        onInstall:  installConcealed,
+        onUpgrade:  upgradeConcealed,
+        onWithdraw: withdrawFromConcealed
+      });
     }
 
     // 派遣
@@ -9011,6 +9792,18 @@
     if (!state.baseState.timers) state.baseState.timers = { filter: 12, theft: 0 };
     if (!Number.isFinite(state.baseState.timers.filter)) state.baseState.timers.filter = 12;
     if (!Number.isFinite(state.baseState.timers.theft))   state.baseState.timers.theft = 0;
+    /* v0.1 缺口 V5：旧存档补齐藏匿点状态。
+     *
+     * 旧存档没有 baseState.concealed 这一节 —— 不补的话，
+     * 玩家读到旧档时 _concealedRoot() 会现造一个，
+     * 但造出来的 level / installed 全是默认值，看起来是对的，
+     * 只有真的去点「建暗格」时才会发现格子里是空的。
+     * 这里显式补齐，让读档路径也走同一条迁移。 */
+    _concealedRoot();
+    CONCEALED_ORDER.forEach(function (key) {
+      var slot = state.baseState.concealed[key];
+      if (slot && slot.installed) _concealedGrid(key);
+    });
     /* 缺陷 D15：机器区迁移必须在 _applyStorageCapacity 之前做 ——
      * 仓储等级决定机器区该有几行，先把老格式的机器搬进来，
      * 后面 _machineZone 的扩容才有正确的起点。 */
@@ -9117,6 +9910,18 @@
     /* 缺陷 D91：真实成交价区间的对外出口（同一个理由）——
      * 进货区间 / 出货区间 / 「他不肯收的货」的折价系数，一个出口。 */
     priceGuide: function () { return _priceGuide(); },
+    /* v0.1 缺口 V5：暗格 / 隐藏仓库姿态的对外出口（同一个理由）。
+     * 两个藏匿点各一个出口，界面与契约测试都问它。 */
+    concealedPosture: function (key) { return _concealedPosture(key); },
+    /* v0.1 缺口 V5：藏匿点里的货值多少可变现资产 —— 对外出口。
+     * 契约测试靠它断言「藏货不弄丢资产」。 */
+    concealedLiquidValue: function () { return _concealedLiquidValue(); },
+    /* v0.1 缺口 V5：藏匿点的操作出口。
+     * 界面按钮走的就是这几个 —— 不许界面自己改 state。 */
+    installConcealed: function (key) { return installConcealed(key); },
+    upgradeConcealed: function (key) { return upgradeConcealed(key); },
+    stashToConcealed: function (itemId, key) { return stashToConcealed(itemId, key); },
+    withdrawFromConcealed: function (key, itemId) { return withdrawFromConcealed(key, itemId); },
     restart: function () {
       try { root.localStorage.removeItem(SAVE_KEY); } catch (e) {}
       state = null;

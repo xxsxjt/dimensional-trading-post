@@ -92,8 +92,8 @@ const MUTATIONS = [
      * 界面拿不到余额 → 不禁按钮 → 体力不够也亮着。 */
     name: 'M9 详情调用处不再下发体力姿态',
     file: SHOP,
-    from: `                 stamina: _staminaPosture() });`,
-    to: `                 stamina: null });`
+    from: `                 stamina: _staminaPosture(),`,
+    to: `                 stamina: null,`
   },
   {
     /* 详情面板（render() 那一路）不再下发体力姿态。 */

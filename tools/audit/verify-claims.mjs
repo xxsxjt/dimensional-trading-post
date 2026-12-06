@@ -303,6 +303,8 @@ const TEST_SUITES = [
   ['auction-min-increment-visibility-contract', 'tests/auction-min-increment-visibility-contract.cjs'],
   ['price-guide-band-contract', 'tests/price-guide-band-contract.cjs'],
   ['contact-terms-visibility-contract', 'tests/contact-terms-visibility-contract.cjs'],
+  ['concealed-storage-contract', 'tests/concealed-storage-contract.cjs'],
+  ['concealed-capacity-unit-contract', 'tests/concealed-capacity-unit-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -2247,6 +2249,281 @@ ok('D36-D40 契约必须进默认 test 链',
   })(),
   '不进默认链 = CI 跑不到');
 
+
+/* ── D93：藏匿点容量口径（「格」与「件」混用）─────────────────
+ *
+ * 藏匿点（暗格 / 隐藏仓库）的容量是**格子表**（cols × rows），
+ * 因为货有形状：2×2 的桶装水放不进 1 格。
+ * 这一层的设计是对的。
+ *
+ * 但占用口径写岔了：
+ *   capacity = spec.cells               ← 格数
+ *   used     = Object.keys(items).length ← **件数**
+ *
+ * 两个数混在一起，差了一整个数量级。
+ * 藏一件 2×2 的桶装水（占 4 格）进 LV1 暗格（正好 4 格）之后：
+ *   面板说「容 4 格 · 已用 1 格 · 空 3 格」
+ *   实际是 0 格空位 —— 那一件就把整个暗格占满了。
+ *
+ * 玩家按面板点下一件货，撞上「暗格已经塞满了」。
+ * **面板说有 3 格空位，实际 0 格空位。**
+ *
+ * 这跟 D52「界面自己抄一份口径」是同一族，但更坏：
+ * 抄口径至少是两份公式各说各话；
+ * 这里是**同一个函数里**两个数用了两个单位，
+ * 界面老老实实转述了错的那个。
+ *
+ * 守门靠的是一条机械的不变式：
+ *   **used + free === capacity，且 used 与 capacity 同单位（格）。**
+ * 这条等式一立，「件数混进格数」立刻暴露。 */
+const shopSrc93 = src('src/wasteland-shop.js');
+const uiSrc93   = src('src/wasteland-ui.js');
+
+ok('D93 必须有按「格」计的占用口径函数',
+  /function\s+_concealedUsedCells\s*\(/.test(shopSrc93),
+  '占用必须按格子算，不按件数');
+ok('D93 占用口径必须真的数格子表',
+  (() => {
+    const i = shopSrc93.indexOf('function _concealedUsedCells');
+    if (i < 0) return false;
+    const body = shopSrc93.slice(i, i + 900);
+    return /grid\.cells/.test(body) &&
+           /!==\s*null/.test(body);
+  })(),
+  '数件数就是没修');
+ok('D93 占用口径不许数件数',
+  (() => {
+    const i = shopSrc93.indexOf('function _concealedUsedCells');
+    if (i < 0) return false;
+    const body = shopSrc93.slice(i, i + 900);
+    return !/Object\.keys\s*\(\s*grid\.items/.test(body);
+  })(),
+  '一件 2×2 的货占 4 格，不占 1 格');
+ok('D93 姿态口径的 used 必须取格子数',
+  /used:\s*usedCells/.test(shopSrc93),
+  'used 与 capacity 必须同单位');
+ok('D93 姿态口径必须另外给出格数与件数两个字段',
+  /usedCells:\s*usedCells/.test(shopSrc93) &&
+  /itemCount:\s*\(grid\s*&&\s*grid\.items\)/.test(shopSrc93),
+  '「我藏了几件」与「还剩多少空间」是两个问题');
+ok('D93 剩余格数必须由容量减占用推出',
+  /free:\s*Math\.max\s*\(\s*0\s*,\s*capacity\s*-\s*usedCells\s*\)/.test(shopSrc93),
+  '写死就与 capacity 走散了');
+ok('D93 塞满提示必须报「格」',
+  /已经用掉\s*'\s*\+\s*_concealedUsedCells\(key\)\s*\+\s*'\s*格/.test(shopSrc93),
+  '报件数 = 玩家按错数估容量');
+ok('D93 塞满提示必须报出这件货占多大',
+  /占\s*'\s*\+\s*_itemFootprint\(item\)\.w/.test(shopSrc93),
+  '玩家撞上「装不下」时最想知道的是「它多大」');
+ok('D93 货的占格必须按旋转后的口径算',
+  (() => {
+    const i = shopSrc93.indexOf('function _itemFootprint');
+    if (i < 0) return false;
+    const body = shopSrc93.slice(i, i + 600);
+    return /item\.rotated/.test(body);
+  })(),
+  '跟 core 的 _itemDims 不同口径 = 同一件货转一下就少占一半格');
+ok('D93 面板下发的占用必须来自姿态',
+  /used:\s*posture\.used/.test(shopSrc93) &&
+  /free:\s*posture\.free/.test(shopSrc93) &&
+  /capacity:\s*posture\.capacity/.test(shopSrc93),
+  '面板另算 = 第二份口径');
+ok('D93 界面不许自己数格子',
+  !/renderConcealedStorage[\s\S]{0,6000}?\.cells\b/.test(
+    uiSrc93.slice(uiSrc93.indexOf('function renderConcealedStorage'),
+                  uiSrc93.indexOf('function renderConcealedStorage') + 6000)),
+  '界面自己去数格子表 = 又一份口径');
+ok('D93 界面不许自己数件数',
+  !/renderConcealedStorage[\s\S]{0,6000}?Object\.keys\s*\(/.test(
+    uiSrc93.slice(uiSrc93.indexOf('function renderConcealedStorage'),
+                  uiSrc93.indexOf('function renderConcealedStorage') + 6000)),
+  '又一份口径');
+ok('D93 界面必须读下发的占用与剩余',
+  /pt\.used/.test(uiSrc93) && /pt\.free/.test(uiSrc93) && /pt\.capacity/.test(uiSrc93),
+  '界面自己算 = 抄了第二份口径');
+ok('D93 界面必须把「格」这个单位写出来',
+  /已用\s*'\s*\+\s*pt\.used\s*\+\s*'\s*格/.test(uiSrc93),
+  '不写单位 = 玩家分不清那是格还是件');
+ok('D93 契约测试文件存在',
+  existsSync(resolve(root, 'tests/concealed-capacity-unit-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('D93 变异测试文件存在',
+  existsSync(resolve(root, 'tests/concealed-capacity-unit-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('D93 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/concealed-capacity-unit-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('D93 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:concealed:capacity'] &&
+              pkg.scripts['test:concealed:capacity:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('D93 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /concealed-capacity-unit-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+
+/* ── 6b1.5. v0.1 缺口 V5：暗格 / 隐藏仓库（设计文档第 16 章）────────
+ *
+ * 这一条不是「缺陷」，是**整块机制从没建过**：
+ *   · 游戏里没有「把货藏起来」这个动作；
+ *   · 第 7.5 节的搜查系统因此没法成立 —— 没有可搜的地方；
+ *   · 第 17 章的黑市私留也没法成立 —— 没有藏货的地方。
+ *
+ * 所以它不是「一个功能缺失」，它是两块功能的地基。
+ *
+ * 这一组核验盯的是**契约的形状**，不是实现细节：
+ *   · 两张格子表必须存在，且尺寸各自三档；
+ *   · 隐蔽等级三档必须两两不同（否则是死维度）；
+ *   · 隐藏仓库的解锁门槛必须是**两条**（声誉 AND 成交）；
+ *   · 在途的货必须**独立于 grid 存**（塞进 grid 就等于「已经藏好了」，
+ *     那运输期间藏匿等于白藏，「运输耗时」这条代价就变成装饰）；
+ *   · 藏匿点里的货必须计入可变现资产（否则全藏起来会被判成「无货可卖」）；
+ *   · 界面不许自己算容量 / 隐蔽等级 / 运输天数。
+ */
+const shopSrcV5 = src('src/wasteland-shop.js');
+const uiSrcV5 = src('src/wasteland-ui.js');
+
+/* 藏匿点定义表 —— 必须跟**表**对齐，不跟实现的输出对齐。
+ * 否则实现把容量写死成同一个值，测试拿实现比实现，永远绿。 */
+const concealedDefsV5 = (() => {
+  const i = shopSrcV5.indexOf('var CONCEALED_DEFS = {');
+  if (i < 0) return null;
+  const j = shopSrcV5.indexOf('\n  };', i);
+  /* slice 到 j + 5：'\n  };' 共 5 个字符，必须把 '};' 一并带上，
+   * 否则切出来的是一段没闭合的对象字面量，vm 直接抛语法错。 */
+  const body = shopSrcV5.slice(i, j < 0 ? i + 4000 : j + 5);
+  const sandboxV5 = vm.createContext({
+    Math: Math, JSON: JSON, Object: Object, Array: Array, Number: Number,
+    Boolean: Boolean, String: String, isFinite: isFinite,
+    console: {log: () => {}}
+  });
+  try {
+    return vm.runInContext(body + '\n;CONCEALED_DEFS;', sandboxV5);
+  } catch (e) {
+    return null;
+  }
+})();
+
+ok('V5 藏匿点定义表必须存在', !!concealedDefsV5, '没有定义表 = 机制没建');
+ok('V5 必须同时有暗格与隐藏仓库两条线',
+  !!(concealedDefsV5 && concealedDefsV5.hideout && concealedDefsV5.offsite),
+  '两条线对抗的是不同的搜查，少一条就有一半风险无处安放');
+ok('V5 暗格与隐藏仓库必须各有三档',
+  !!(concealedDefsV5 &&
+     Array.isArray(concealedDefsV5.hideout.levels) &&
+     concealedDefsV5.hideout.levels.length === 3 &&
+     Array.isArray(concealedDefsV5.offsite.levels) &&
+     concealedDefsV5.offsite.levels.length === 3),
+  '三档 = 有升级可买');
+ok('V5 暗格三档的隐蔽等级必须两两不同',
+  !!(concealedDefsV5 &&
+     (function () {
+       var cs = concealedDefsV5.hideout.levels.map(function (l) { return l.conceal; });
+       return cs[0] !== cs[1] && cs[1] !== cs[2] && cs[0] !== cs[2];
+     })()),
+  '两档同等级 = 一档白设（死维度）');
+ok('V5 暗格三档的容量必须递增',
+  !!(concealedDefsV5 &&
+     (function () {
+       var cs = concealedDefsV5.hideout.levels.map(function (l) { return l.cells; });
+       return cs[0] < cs[1] && cs[1] < cs[2];
+     })()),
+  '升级不涨容量 = 升级没意义');
+ok('V5 暗格最高档必须能躲过彻查',
+  !!(concealedDefsV5 && concealedDefsV5.hideout.levels[2].conceal >= 3),
+  '彻查的 finds 只到 hideout2，隐蔽 3 才躲得过');
+ok('V5 隐藏仓库的解锁门槛必须是两条（声誉与成交）',
+  !!(concealedDefsV5 && concealedDefsV5.offsite.unlock &&
+     Number.isFinite(concealedDefsV5.offsite.unlock.minRep) &&
+     Number.isFinite(concealedDefsV5.offsite.unlock.minTrades)),
+  '一条门槛 = 半个门槛');
+ok('V5 隐藏仓库的运输天数必须写在等级表上',
+  !!(concealedDefsV5 &&
+     concealedDefsV5.offsite.levels.every(function (l) {
+       return Number.isFinite(l.transitDays) && l.transitDays > 0;
+     })),
+  '运输要时间 = 放进去不是即时的');
+ok('V5 必须定义搜查三档（例行 / 重点 / 彻查）',
+  /var\s+SEARCH_TIERS\s*=\s*\{/.test(shopSrcV5) &&
+  /routine/.test(shopSrcV5) && /focused/.test(shopSrcV5) && /thorough/.test(shopSrcV5),
+  '三档是暗格隐蔽等级的「对手」');
+ok('V5 搜查判据必须按暗格隐蔽等级分档',
+  /hideout1/.test(shopSrcV5) && /hideout2/.test(shopSrcV5),
+  '例行查不到暗格 / 重点翻普通暗格 / 彻查翻高级暗格');
+ok('V5 在途的货必须独立于 grid 存',
+  /transit\s*:\s*\[\]/.test(shopSrcV5) &&
+  /_settleConcealedTransit/.test(shopSrcV5),
+  '塞进 grid = 「已经藏好了」= 运输期间白藏');
+ok('V5 藏匿点里的货必须计入可变现资产',
+  /function\s+_concealedLiquidValue\s*\(/.test(shopSrcV5) &&
+  /concealedLiquidValue/.test(shopSrcV5),
+  '全藏起来被判「无货可卖」= 玩家白藏一场');
+ok('V5 藏匿点资产口径必须与主仓库同源（不许自己算价）',
+  /function\s+_concealedLiquidValue\s*\([\s\S]{0,1200}?_realizableValue/.test(shopSrcV5),
+  '自己算价 = 第二份口径');
+ok('V5 迁移必须补齐 concealed（旧存档要能读）',
+  /concealed/.test(shopSrcV5.slice(Math.max(0, shopSrcV5.indexOf('function _migrate')))),
+  '不补 = 老存档一读就崩');
+ok('V5 姿态出口必须存在',
+  /concealedPosture:\s*function/.test(shopSrcV5),
+  '界面与测试都拿不到数字');
+ok('V5 界面不许自己算容量',
+  !/renderConcealedStorage[\s\S]{0,6000}?\.cells\b/.test(
+    uiSrcV5.slice(uiSrcV5.indexOf('function renderConcealedStorage'),
+                   uiSrcV5.indexOf('function renderConcealedStorage') + 6000)),
+  '界面自己去数格子表 = 又一份口径');
+ok('V5 界面必须显示隐蔽等级',
+  /conceal/.test(uiSrcV5.slice(uiSrcV5.indexOf('function renderConcealedStorage'),
+                                uiSrcV5.indexOf('function renderConcealedStorage') + 6000)),
+  '隐蔽等级不写出来 = 玩家不知道自己在赌什么');
+ok('V5 契约测试文件存在',
+  existsSync(resolve(root, 'tests/concealed-storage-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('V5 变异测试文件存在',
+  existsSync(resolve(root, 'tests/concealed-storage-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('V5 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/concealed-storage-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return r.status === 0 && all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('V5 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:concealed'] &&
+              pkg.scripts['test:concealed:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('V5 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /concealed-storage-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
 
 /* ── 6b2. D92：人脉的合约条款（折扣带 + 解锁门槛）必须看得见 ──────────
  *

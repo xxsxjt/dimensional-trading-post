@@ -1855,6 +1855,32 @@
       container.appendChild(rotBtn);
     }
 
+    /* 藏匿点入口（v0.1 缺口 V5）。
+     *
+     * 「藏东西」的入口放在**货物详情**里，而不是单独一个面板 ——
+     * 因为要藏的是「这一件」，玩家是看着某件货决定藏不藏的。
+     *
+     * 按钮上必须写明**代价**：
+     *   · 暗格：当场搬进去，隐蔽等级多少（玩家据此判断躲不躲得过搜查）
+     *   · 隐藏仓库：要运几天（几天内既搜不到也取不回）
+     * 这些数由 shop 层下发，界面不许自己算（SSOT 铁律）。 */
+    var concealOpts = aOpts.concealed || null;
+    if (concealOpts && concealOpts.targets && concealOpts.targets.length) {
+      var concealRow = el('div', {style:'display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;'});
+      concealOpts.targets.forEach(function (t) {
+        var b = el('button', {
+          type: 'button',
+          style: 'padding:3px 10px;border:1px solid ' + PHOSPHOR_DIM + ';background:transparent;' +
+            'color:' + PHOSPHOR + ';cursor:pointer;font-family:inherit;font-size:11px;',
+        }, t.label);
+        on(b, 'click', function () {
+          if (concealOpts.onStash) concealOpts.onStash(item.id, t.key);
+        });
+        concealRow.appendChild(b);
+      });
+      container.appendChild(concealRow);
+    }
+
     // Tools
     var matchTools = (tools || []).filter(function (t) {
       return !t.targetType || t.targetType === item.type;
@@ -2322,6 +2348,124 @@
     }
     rightPanel.appendChild(fGrid);
     container.appendChild(rightPanel);
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+   * 暗格 / 隐藏仓库 —— 界面（v0.1 缺口 V5，设计文档第 16 章）
+   * ══════════════════════════════════════════════════════════════
+   *
+   * 这一块以前根本不存在 —— 游戏里没有「藏东西」这个动作。
+   *
+   * 【界面不许自己算】容量、隐蔽等级、运输天数、解锁门槛
+   * 全部由 shop 层的 _concealedPosture() 下发，界面只负责显示。
+   * 这跟 D52 的教训是同一条：数字在界面里再抄一份，
+   * 迟早会跟结算对不上，而玩家是按界面那个数做决定的。 */
+  function renderConcealedStorage(container, data, callbacks) {
+    ensureStyles();
+    var d = data || {};
+    var cb = callbacks || {};
+    container.innerHTML = '';
+    container.className = (container.className || '').replace(/\bwl-concealed\b/g, '').trim() + ' wl-concealed';
+
+    var points = d.points || [];
+    if (!points.length) return;
+
+    container.appendChild(el('span', {
+      style: 'font-size:10px;color:' + MUTED + ';letter-spacing:.1em;',
+    }, '◧ 藏匿点'));
+
+    points.forEach(function (pt) {
+      var card = el('div', {class:'wl-concealed__card'});
+      var head = el('div', {class:'wl-concealed__head'});
+      head.appendChild(el('b', {style:'font-size:12px;color:' + PHOSPHOR + ';'},
+        (pt.label || pt.key) + (pt.installed ? ' LV' + pt.level : '')));
+      head.appendChild(el('span', {class:'wl-concealed__cap'},
+        pt.installed
+          ? ('容 ' + pt.capacity + ' 格 · 已用 ' + pt.used + ' 格 · 空 ' + pt.free + ' 格'
+             + (pt.itemCount != null ? ' · 共 ' + pt.itemCount + ' 件' : ''))
+          : '未建'));
+      card.appendChild(head);
+
+      /* 暗格：隐蔽等级必须写在脸上 ——
+       * 玩家要能自己判断「这批货蹲不躲得过搜查」。 */
+      if (pt.key === 'hideout') {
+        var concealText = !pt.installed ? '没有暗格可查'
+          : (pt.conceal >= 3 ? '隐蔽 3：彻查也翻不出来'
+            : (pt.conceal === 2 ? '隐蔽 2：只有彻查会翻出来'
+              : '隐蔽 1：重点排查就会翻出来'));
+        card.appendChild(el('p', {class:'wl-concealed__desc'}, concealText));
+      }
+
+      /* 隐藏仓库：解锁门槛与运输天数。
+       * 门槛没到就把「还差多少」写出来 —— 玩家得知道差什么才能去挣。 */
+      if (pt.key === 'offsite') {
+        if (!pt.installed && pt.unlock) {
+          var u = pt.unlock;
+          card.appendChild(el('p', {class:'wl-concealed__desc'},
+            '解锁需要：整体声誉 ' + u.minRep + '（' + (u.repMet ? '已达成' : '还差 ' + u.repLeft) + '）' +
+            '、成交 ' + u.minTrades + ' 笔（' + (u.tradesMet ? '已达成' : '还差 ' + u.tradesLeft) + '）。'));
+        }
+        if (pt.installed) {
+          card.appendChild(el('p', {class:'wl-concealed__desc'},
+            '运输耗时 ' + pt.transitDays + ' 天 —— 货在路上的这几天既搜不到也取不回。'));
+        }
+      }
+
+      if (pt.desc) card.appendChild(el('p', {class:'wl-concealed__desc'}, pt.desc));
+
+      /* 在途的货：单列，玩家看得见「还有几天到」。 */
+      if (pt.transitList && pt.transitList.length) {
+        var tr = el('div', {class:'wl-concealed__transit'});
+        tr.appendChild(el('span', {class:'wl-concealed__transit-title'}, '在途 ' + pt.transitList.length + ' 件'));
+        pt.transitList.forEach(function (t) {
+          var line = el('div', {class:'wl-concealed__transit-row'});
+          line.appendChild(el('span', {}, t.name || '货'));
+          line.appendChild(el('b', {}, '第 ' + t.arriveDay + ' 天' + (t.back ? '到店' : '送达')));
+          tr.appendChild(line);
+        });
+        card.appendChild(tr);
+      }
+
+      /* 藏匿点里的货：逐件列出，可取回。 */
+      if (pt.items && pt.items.length) {
+        var list = el('div', {class:'wl-concealed__items'});
+        pt.items.forEach(function (it) {
+          var row = el('div', {class:'wl-concealed__item-row'});
+          row.appendChild(el('span', {}, it.icon + ' ' + (it.name || '货')));
+          var btn = el('button', {type:'button',class:'wl-btn wl-btn--sm'},
+            pt.key === 'offsite' ? '运回（' + pt.transitDays + ' 天）' : '取回');
+          on(btn, 'click', function () {
+            if (cb.onWithdraw) cb.onWithdraw(pt.key, it.id);
+          });
+          row.appendChild(btn);
+          list.appendChild(row);
+        });
+        card.appendChild(list);
+      }
+
+      /* 建 / 升级 */
+      var actions = el('div', {class:'wl-concealed__actions'});
+      if (!pt.installed) {
+        var blocked = (pt.key === 'offsite' && pt.unlock && !pt.unlock.unlocked);
+        var iBtn = el('button', {type:'button',class:'wl-btn wl-btn--sm'},
+          '建 ' + pt.label + ' ¤' + pt.installCost);
+        iBtn.disabled = blocked || (d.gold || 0) < pt.installCost;
+        if (blocked) iBtn.title = '解锁条件未达成';
+        on(iBtn, 'click', function () { if (cb.onInstall) cb.onInstall(pt.key); });
+        actions.appendChild(iBtn);
+      } else if (pt.level < pt.maxLevel) {
+        var cost = (pt.upgradeCost || [])[pt.level - 1];
+        var uBtn = el('button', {type:'button',class:'wl-btn wl-btn--sm'},
+          '升级 LV' + (pt.level + 1) + ' ¤' + cost);
+        uBtn.disabled = (d.gold || 0) < cost;
+        on(uBtn, 'click', function () { if (cb.onUpgrade) cb.onUpgrade(pt.key); });
+        actions.appendChild(uBtn);
+      } else {
+        actions.appendChild(el('small', {class:'wl-concealed__max'}, '已达最高等级'));
+      }
+      card.appendChild(actions);
+      container.appendChild(card);
+    });
   }
 
   // ── Legacy: renderMarketTicker ────────────────────────────
@@ -3518,6 +3662,7 @@
     renderItemDetail: renderItemDetail,
     renderLootClaim: renderLootClaim,
     renderBaseView: renderBaseView,
+    renderConcealedStorage: renderConcealedStorage,
     renderMachineZone: renderMachineZone,
     renderWorldPicker: renderWorldPicker,
     // Legacy compat

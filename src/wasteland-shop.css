@@ -1015,6 +1015,30 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
   margin: 4px 0 0 !important; font-size: 10px; line-height: 1.6; color: var(--wl-muted);
 }
 
+/* ── 暗格 / 隐藏仓库（v0.1 缺口 V5）──────────────────────────── */
+.wl-concealed { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--wl-rule); }
+.wl-concealed__card {
+  margin-top: 8px; padding: 9px 11px;
+  border: 1px solid var(--wl-rule); border-radius: 5px; background: #132330;
+}
+.wl-concealed__head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.wl-concealed__cap { font-size: 10px; color: var(--wl-muted); }
+.wl-concealed__desc { margin: 5px 0 0 !important; font-size: 10px; line-height: 1.6; color: var(--wl-muted); }
+.wl-concealed__transit { margin-top: 7px; padding-top: 6px; border-top: 1px dashed var(--wl-rule); }
+.wl-concealed__transit-title { font-size: 10px; color: var(--wl-amber); letter-spacing: .06em; }
+.wl-concealed__transit-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 3px; font-size: 11px; color: #b9cbd8;
+}
+.wl-concealed__transit-row b { color: var(--wl-amber); font-size: 10px; }
+.wl-concealed__items { margin-top: 7px; }
+.wl-concealed__item-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 3px; font-size: 11px; color: #e1e9ed;
+}
+.wl-concealed__actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+.wl-concealed__max { font-size: 10px; color: var(--wl-muted); }
+
 .wl-dispatch { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--wl-rule); }
 .wl-dispatch__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .wl-dispatch__title { font-size: 13px; font-weight: 650; color: var(--wl-accent); }
