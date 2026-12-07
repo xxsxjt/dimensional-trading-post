@@ -305,6 +305,7 @@ const TEST_SUITES = [
   ['contact-terms-visibility-contract', 'tests/contact-terms-visibility-contract.cjs'],
   ['concealed-storage-contract', 'tests/concealed-storage-contract.cjs'],
   ['concealed-capacity-unit-contract', 'tests/concealed-capacity-unit-contract.cjs'],
+  ['search-system-contract', 'tests/search-system-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -2522,6 +2523,192 @@ ok('V5 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /concealed-storage-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── 6b1b. V3：搜查系统 —— 三档、多条件触发、预警 ──────────────────
+ *
+ * 缺陷本体：设计文档 7.5 / 10.4 节写着搜查系统，
+ * 而代码里只有一个空的 SEARCH_TIERS 表 —— 没有任何一处读它。
+ * 玩家藏了货，但没有任何力量会来翻。
+ *
+ * 这一批的审计盯的是：
+ *   · 三档各有独立判据（判据一样 = 暗格升级是死维度）
+ *   · 触发条件是六条且**全部满足**才触发
+ *   · 天数资格线与资产阶梯都真的在起作用
+ *   · 搜查查违禁品、没收、扣款、扣声望、留痕
+ *   · 暗格升级真的换来了「翻不出来」
+ *   · 隐藏仓库与在途货任何一档都搜不到
+ *   · 界面不许自己带一份判据表（SSOT）
+ */
+const shopSrcV3 = src('src/wasteland-shop.js');
+const uiSrcV3 = src('src/wasteland-ui.js');
+
+/* 三档定义表 —— 必须跟**表**对齐，不跟实现的输出对齐。 */
+const searchTiersV3 = (() => {
+  const i = shopSrcV3.indexOf('var SEARCH_TIERS = {');
+  if (i < 0) return null;
+  const j = shopSrcV3.indexOf('\n  };', i);
+  if (j < 0) return null;
+  const body = shopSrcV3.slice(i, j + 5);
+  const keys = [];
+  const re = /key:\s*'(\w+)'[^}]*?finds:\s*\[([^\]]*)\]/g;
+  let m;
+  while ((m = re.exec(body)) !== null) {
+    const finds = (m[2].match(/'[^']+'/g) || []).map(x => x.replace(/'/g, ''));
+    keys.push({key: m[1], finds: finds});
+  }
+  return keys.length ? keys : null;
+})();
+
+ok('V3 必须定义搜查三档',
+  !!searchTiersV3 && searchTiersV3.length === 3,
+  '三档 = 有轻重可分');
+ok('V3 三档的判据必须两两不同',
+  !!searchTiersV3 &&
+  (function () {
+    var s = searchTiersV3.map(function (t) { return t.finds.join(','); });
+    return s[0] !== s[1] && s[1] !== s[2] && s[0] !== s[2];
+  })(),
+  '判据一样 = 暗格升级变死维度');
+ok('V3 例行检查只能查明面',
+  !!searchTiersV3 &&
+  searchTiersV3[0].finds.indexOf('hideout1') < 0 &&
+  searchTiersV3[0].finds.indexOf('hideout2') < 0,
+  '例行不该翻暗格');
+ok('V3 重点排查要能翻普通暗格但翻不了高级暗格',
+  !!searchTiersV3 &&
+  searchTiersV3[1].finds.indexOf('hideout1') >= 0 &&
+  searchTiersV3[1].finds.indexOf('hideout2') < 0,
+  '隐蔽等级分档必须真的分开');
+ok('V3 彻查要能翻高级暗格',
+  !!searchTiersV3 && searchTiersV3[2].finds.indexOf('hideout2') >= 0,
+  '三档最高必须翻得最深');
+ok('V3 触发条件必须是六条',
+  /var SEARCH_TRIGGERS = \[[\s\S]{0,2400}?\];/.test(shopSrcV3) &&
+  (shopSrcV3.slice(shopSrcV3.indexOf('var SEARCH_TRIGGERS = ['),
+      shopSrcV3.indexOf('var SEARCH_TRIGGERS = [') + 2400)
+    .match(/key:\s*'\w+'/g) || []).length === 6,
+  '六条 = 多条件同时满足');
+ok('V3 六条必须逐条记判据（不许只写名字）',
+  /key: '\w+', label: '[^']+',[\s\S]{0,200}?target: \d+/.test(shopSrcV3),
+  '每条都要有门槛值，否则界面显示不出「还差多少」');
+ok('V3 必须是六条**全部满足**才触发',
+  /var ready = metCount === total;/.test(shopSrcV3),
+  '满足一条就触发 = 六条判据形同虚设');
+ok('V3 投诉条件必须是「不是钱能换来的」那一条',
+  /key: 'complaints'/.test(shopSrcV3),
+  '六条里少这条 = 举报没有后果');
+ok('V3 必须有档位的资产阶梯',
+  /var SEARCH_TIER_TRIGGER = \{[\s\S]{0,600}?minAssets/.test(shopSrcV3),
+  '查多深 = 你多像个目标');
+ok('V3 资产阶梯必须逐档递增',
+  /routine:\s*\{[^}]*minAssets: (\d+)/.test(shopSrcV3) &&
+  (function () {
+    function grab(key) {
+      var m = new RegExp(key + '\\s*:\\s*\\{[^}]*minAssets: (\\d+)').exec(shopSrcV3);
+      return m ? Number(m[1]) : 0;
+    }
+    var a = grab('routine'), b = grab('focused'), c = grab('thorough');
+    return a > 0 && b > a && c > b;
+  })(),
+  '阶梯不递增 = 三档白分');
+ok('V3 必须有天数资格线',
+  /if \(day < gate\.minDays\) return;/.test(shopSrcV3),
+  '前期不该被查');
+ok('V3 搜查必须只查违禁品',
+  /_isContrabandItem/.test(shopSrcV3),
+  '查普通货 = 搜查没有意义');
+ok('V3 搜查必须真的没收货',
+  /Core\.remove\(state\.grid/.test(shopSrcV3),
+  '查到了不没收 = 白查');
+ok('V3 搜查必须扣罚款',
+  /state\.gold -= fine/.test(shopSrcV3),
+  '没有代价 = 搜查不可怕');
+ok('V3 搜查必须扣声望',
+  /NPC\.applyEffect\(state\.reputation, effect\)/.test(shopSrcV3),
+  '只罚款不扣名声 = 代价少一半');
+ok('V3 搜查必须留痕',
+  /baseState\.searchLog/.test(shopSrcV3),
+  '玩家要能回头看被查过几次');
+ok('V3 必须有预警',
+  /search_warn/.test(shopSrcV3),
+  '被查才知道会被查 = 没有预警');
+ok('V3 预警必须说清还差多少',
+  /SEARCH_WARN_RATIO/.test(shopSrcV3),
+  '「可能被查」这种话对玩家没用');
+ok('V3 预警只提醒一次',
+  /baseState\.searchWarned/.test(shopSrcV3),
+  '天天刷屏 = 没预警');
+ok('V3 搜查必须每天最多一次',
+  /baseState\.searched/.test(shopSrcV3),
+  '天天被查 = 玩不下去');
+ok('V3 累计盈利必须真的记账',
+  /function\s+_addEarnings\s*\(/.test(shopSrcV3) &&
+  /_addEarnings\(earned\)/.test(shopSrcV3),
+  '不记 = 「累计总盈利」那条永远满足不了');
+ok('V3 投诉必须真的记账',
+  /function\s+_addComplaint\s*\(/.test(shopSrcV3) &&
+  /_addComplaint\(\)/.test(shopSrcV3),
+  '不记 = 「近期投诉」那条永远满足不了');
+ok('V3 投诉必须有保鲜期（不能自己消失）',
+  /function\s+_ageComplaints\s*\(/.test(shopSrcV3),
+  '「有人举报过你」这件事不会自己消失');
+ok('V3 搜查必须在每日结算里真的被调用',
+  /_settleSearch\(\)/.test(shopSrcV3) &&
+  /_searchWarnCheck\(\)/.test(shopSrcV3),
+  '不接线 = 判据满足也不会被查');
+ok('V3 迁移必须补齐搜查状态位',
+  /baseState\.complaints/.test(shopSrcV3) &&
+  /baseState\.searchLog/.test(shopSrcV3),
+  '不补 = 旧存档一读就崩');
+ok('V3 姿态出口必须存在',
+  /searchPressure:\s*function/.test(shopSrcV3) &&
+  /searchTiers:\s*function/.test(shopSrcV3) &&
+  /searchTriggers:\s*function/.test(shopSrcV3),
+  '界面与测试都拿不到数字');
+ok('V3 界面不许自己带一份判据表',
+  !/SEARCH_TRIGGERS/.test(uiSrcV3) && !/SEARCH_TIERS/.test(uiSrcV3) &&
+  !/SEARCH_OUTCOMES/.test(uiSrcV3),
+  '界面自己算 = 第二份口径');
+ok('V3 界面必须显示六条逐条状态',
+  /renderSearchPressure/.test(uiSrcV3) &&
+  /pressure\.triggers/.test(uiSrcV3),
+  '「可能会被查」这种话对玩家没用');
+ok('V3 界面必须把三档后果写出来',
+  /t\.repLoss/.test(uiSrcV3) && /t\.fine/.test(uiSrcV3),
+  '不写后果 = 升级暗格是次数值盲选');
+ok('V3 页面必须有挂载点',
+  /id="wl-search"/.test(src('wasteland.html')),
+  '挂载点不在 = 面板永远不显示');
+ok('V3 契约测试文件存在',
+  existsSync(resolve(root, 'tests/search-system-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('V3 变异测试文件存在',
+  existsSync(resolve(root, 'tests/search-system-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('V3 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/search-system-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    return all > 0 && got === all;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('V3 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:search'] &&
+              pkg.scripts['test:search:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('V3 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /search-system-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

@@ -24,6 +24,28 @@ const CORE = path.join(root, 'src', 'wasteland-core.js');
  * 看起来像「测试抓不住」，其实是锚点没命中。
  * 所以这里统一把锚点里的 \n 换成 \r\n。 */
 function crlf(s) { return s.replace(/\r?\n/g, '\r\n'); }
+/* 行尾无关的变异补丁器 ——
+ *
+ * 【为什么必须这样】
+ *   以前锚点只按 CRLF 试（crlf(m.from)）——
+ *   源码只要有一处行尾是 LF，锚点就打不中，
+ *   变异**根本没施加**，但结果被算成「漏网」。
+ *   也就是说那不是「测试抓不住」，是「测试根本没跑变异」——
+ *   假红，而且假得很有说服力。
+ *   现在两种行尾都试：原始、CRLF、LF；
+ *   只要那段文字对得上，变异就一定生效。 */
+function applyEither(src, from, to) {
+  const variants = [
+    [from, to],
+    [from.replace(/\r?\n/g, '\r\n'), to.replace(/\r?\n/g, '\r\n')],
+    [from.replace(/\r?\n/g, '\n'), to.replace(/\r?\n/g, '\n')]
+  ];
+  for (const [f, t] of variants) {
+    if (src.includes(f)) return src.replace(f, t);
+  }
+  return null;
+}
+
 
 const MUTATIONS = [
   /* ── D27 柜台滞留货物 ─────────────────────────────────── */
@@ -240,9 +262,7 @@ function applyMutation(src, m) {
     if (!src.includes(anchor)) return null;
     return src.replace(anchor, crlf(m.insert) + anchor);
   }
-  const from = crlf(m.from), to = crlf(m.to);
-  if (!src.includes(from)) return null;
-  return src.replace(from, to);
+  return applyEither(src, m.from, m.to);
 }
 
 function runTests() {

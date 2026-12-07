@@ -20,7 +20,8 @@
  *   · 界面不再算「睡几天」
  *   · 界面不再写当前体力余额
  */
-'use strict';
+'use strict'
+require('./lib/mutation-guard.cjs');;
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');

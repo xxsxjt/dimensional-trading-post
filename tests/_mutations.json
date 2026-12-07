@@ -1,0 +1,122 @@
+[
+  {
+    "name": "M1 三档判据写死（重点排查翻不到普通暗格）",
+    "file": "SHOP",
+    "from": "    focused: {\n      key: 'focused', label: '重点排查', depth: 1,\n      finds: ['plain', 'hideout1'], desc: '重点排查：明面 + 普通暗格（隐蔽 ≤ 1）。'",
+    "to": "    focused: {\n      key: 'focused', label: '重点排查', depth: 1,\n      finds: ['plain'], desc: '重点排查：明面 + 普通暗格（隐蔽 ≤ 1）。'"
+  },
+  {
+    "name": "M2 彻查判据写死（翻不到高级暗格）",
+    "file": "SHOP",
+    "from": "finds: ['plain', 'hideout1', 'hideout2'],",
+    "to": "finds: ['plain', 'hideout1'],"
+  },
+  {
+    "name": "M3 三档后果一样（暗格升级变成死维度）",
+    "file": "SHOP",
+    "from": "    focused: {\n      repLoss: 8, blackRepLoss: 5, seizeRatio: 1.0, fine: 200, closes: false,\n      desc: '重点排查连普通暗格一起翻，没收并重罚。'",
+    "to": "    focused: {\n      repLoss: 3, blackRepLoss: 2, seizeRatio: 1.0, fine: 60, closes: false,\n      desc: '重点排查连普通暗格一起翻，没收并重罚。'"
+  },
+  {
+    "name": "M4 触发条件少一条（近期投诉不算数）",
+    "file": "SHOP",
+    "from": "    {\n      key: 'complaints', label: '近期投诉',\n      desc: '最近有人举报过你 —— 这一条不是钱能换来的。',\n      target: 2,\n      readout: '近期投诉'",
+    "to": "  ];"
+  },
+  {
+    "name": "M5 触发条件改成满足一条就触发",
+    "file": "SHOP",
+    "from": "var ready = metCount === total;",
+    "to": "var ready = metCount >= 1;"
+  },
+  {
+    "name": "M6 天数资格线取消（第 3 天也可能被彻查）",
+    "file": "SHOP",
+    "from": "if (day < gate.minDays) return;",
+    "to": ""
+  },
+  {
+    "name": "M7 档位资产阶梯写死（查多深不再看资产）",
+    "file": "SHOP",
+    "from": "routine:  { minDays: 30, minAssets: 6000 },\n    focused:  { minDays: 30, minAssets: 15000 },\n    thorough: { minDays: 30, minAssets: 30000 }",
+    "to": "routine:  { minDays: 25, minAssets: 6000 },\n    focused:  { minDays: 25, minAssets: 6000 },\n    thorough: { minDays: 25, minAssets: 6000 }"
+  },
+  {
+    "name": "M8 搜查不查暗格（暗格完全没用）",
+    "file": "SHOP",
+    "from": "var hideoutFound = _searchHideoutContraband(tierKey);",
+    "to": "var hideoutFound = [];"
+  },
+  {
+    "name": "M9 搜到不没收（货还在，等于没查）",
+    "file": "SHOP",
+    "from": "plainIds.forEach(function (id) {\n        if (state.grid.items[id]) Core.remove(state.grid, id);\n      });",
+    "to": "plainIds.forEach(function (id) { /* 变异：不没收 */ });"
+  },
+  {
+    "name": "M10 搜到不扣罚款（搜查没有代价）",
+    "file": "SHOP",
+    "from": "if (fine > 0) state.gold -= fine;",
+    "to": "if (fine > 0) { /* 变异：不扣罚款 */ }"
+  },
+  {
+    "name": "M11 搜到不扣声望（代价少一半）",
+    "file": "SHOP",
+    "from": "NPC.applyEffect(state.reputation, effect)",
+    "to": "/* 变异：不扣声望 */"
+  },
+  {
+    "name": "M12 每天都查（没有「只查一次」）",
+    "file": "SHOP",
+    "from": "baseState.searched",
+    "to": "baseState.searchedX"
+  },
+  {
+    "name": "M13 不预警（被查才知道会被查）",
+    "file": "SHOP",
+    "from": "'search_warn'",
+    "to": "'search_warnX'"
+  },
+  {
+    "name": "M14 预警天天刷屏（没预警可言）",
+    "file": "SHOP",
+    "from": "baseState.searchWarned",
+    "to": "baseState.searchWarnedX"
+  },
+  {
+    "name": "M15 累计盈利不记（那条判据永远满足不了）",
+    "file": "SHOP",
+    "from": "_addEarnings(earned)",
+    "to": "/* 变异：不记累计盈利 */"
+  },
+  {
+    "name": "M16 投诉不记（那条判据永远满足不了）",
+    "file": "SHOP",
+    "from": "_addComplaint()",
+    "to": "/* 变异：不记投诉 */"
+  },
+  {
+    "name": "M17 迁移不补搜查状态位（旧存档读档即崩）",
+    "file": "SHOP",
+    "from": "if (!Array.isArray(state.baseState.searchLog)) state.baseState.searchLog = [];",
+    "to": "if (!Array.isArray(state.baseState.searchLog)) state.baseState.searchLog = null;"
+  },
+  {
+    "name": "M18 界面自带一份判据表（第二份口径）",
+    "file": "UI",
+    "from": "function renderSearchPressure(container, data, callbacks) {",
+    "to": "function renderSearchPressure(container, data, callbacks) {\n    var SEARCH_TRIGGERS = [{ key: 'profit', label: '累计总盈利', target: 4000 }];"
+  },
+  {
+    "name": "M19 商店层不再下发搜查数据",
+    "file": "SHOP",
+    "from": "searchPressure: function () { return _searchPressure(); },",
+    "to": "searchPressureX: function () { return _searchPressure(); },"
+  },
+  {
+    "name": "M20 HTML 少挂载点（面板永远不显示）",
+    "file": "HTML",
+    "from": "<div id=\"wl-search\"></div>",
+    "to": ""
+  }
+]

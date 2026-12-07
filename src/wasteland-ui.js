@@ -2468,6 +2468,126 @@
     });
   }
 
+  /* ══════════════════════════════════════════════════════════════
+   * 搜查压力面板 —— v0.1 缺口 V3
+   * ══════════════════════════════════════════════════════════════
+   *
+   * 这一块以前根本不存在 —— 游戏里没有「搜查」这个动作，
+   * 玩家也就没有任何理由去建暗格、升级暗格。
+   *
+   * 【界面不许自己算】
+   *   压力条、还差多少、够得着哪一档 —— 全部由 shop 层的
+   *   searchPressure() 下发，界面只负责显示。
+   *   跟 D52 的教训同一条：数字在界面里再抄一份，
+   *   迟早会跟结算对不上，而玩家是按界面那个数做决定的。
+   *
+   * 【为什么这六条必须全列出来】
+   *   「可能会被查」这种话对玩家没用。
+   *   玩家要的是：哪几条已经满足、还差哪几条、差多少。
+   *   差多少 → 他知道该先卖货还是先做别的。 */
+  function renderSearchPressure(container, data, callbacks) {
+    ensureStyles();
+    var d = data || {};
+    var cb = callbacks || {};
+    container.innerHTML = '';
+    container.className = (container.className || '').replace(/\bwl-search\b/g, '').trim() + ' wl-search';
+
+    var pressure = d.pressure || {};
+    var triggers = pressure.triggers || [];
+    var tiers = d.tiers || [];
+
+    container.appendChild(el('span', {
+      style: 'font-size:10px;color:' + MUTED + ';letter-spacing:.1em;',
+    }, '🔍 搜查压力'));
+
+    /* 压力条：已满足 / 总条数。 */
+    var met = pressure.metCount || 0;
+    var total = pressure.total || triggers.length || 0;
+    var bar = el('div', {class:'wl-search__bar'});
+    var fill = el('div', {class:'wl-search__fill'});
+    fill.style.width = (total ? Math.round(met / total * 100) : 0) + '%';
+    if (pressure.ready) fill.className += ' wl-search__fill--hot';
+    bar.appendChild(fill);
+    bar.appendChild(el('span', {class:'wl-search__bar-text'},
+      met + ' / ' + total + ' 条'));
+    container.appendChild(bar);
+
+    /* 六条条件逐条列出：已达 / 还差多少。 */
+    var list = el('div', {class:'wl-search__list'});
+    triggers.forEach(function (t) {
+      var row = el('div', {class:'wl-search__row' + (t.met ? ' wl-search__row--met' : '')});
+      row.appendChild(el('span', {class:'wl-search__row-label'},
+        (t.met ? '✓ ' : '· ') + t.label));
+      row.appendChild(el('span', {class:'wl-search__row-value'},
+        t.met
+          ? ('已达成（' + t.current + '）')
+          : (t.current + ' / ' + t.target + '，还差 ' + t.left)));
+      row.title = t.desc || '';
+      list.appendChild(row);
+    });
+    container.appendChild(list);
+
+    /* 三档搜查分别会查到哪、后果是什么。
+     *
+     * 玩家必须能看见「暗格升级买到了什么」——
+     * 否则升级暗格就成了一次数值盲选。 */
+    if (tiers.length) {
+      var tlist = el('div', {class:'wl-search__tiers'});
+      tiers.forEach(function (t) {
+        var card = el('div', {class:'wl-search__tier'});
+        var head = el('div', {class:'wl-search__tier-head'});
+        head.appendChild(el('b', {}, t.label));
+        head.appendChild(el('span', {class:'wl-search__tier-min'},
+          '第 ' + t.minDays + ' 天起'));
+        card.appendChild(head);
+        card.appendChild(el('p', {class:'wl-search__tier-desc'}, t.desc || ''));
+        var cost = el('p', {class:'wl-search__tier-cost'},
+          '查到：' + (t.finds || []).map(function (f) {
+            if (f === 'plain') return '明面';
+            if (f === 'hideout1') return '普通暗格';
+            if (f === 'hideout2') return '高级暗格';
+            return f;
+          }).join(' + ') +
+          '　后果：声望 -' + (t.repLoss || 0) +
+          '，黑市声望 -' + (t.blackRepLoss || 0) +
+          '，罚款 ¤' + (t.fine || 0) +
+          (t.closes ? '，并停业整顿一天' : ''));
+        card.appendChild(cost);
+        tlist.appendChild(card);
+      });
+      container.appendChild(tlist);
+    }
+
+    /* 当前状态一句话说清。 */
+    var status;
+    if (pressure.ready) {
+      status = '六条条件都已满足 —— 官方随时会来查。' +
+        (pressure.tier ? '按现在的经营天数，会来的是「' + (pressure.tierLabel || '') + '」。' : '');
+    } else if (met > 0) {
+      status = '风声紧起来了，但还没到动手的时候。';
+    } else {
+      status = '现在没人盯着你。';
+    }
+    container.appendChild(el('p', {class:'wl-search__status'}, status));
+
+    /* 历史：被查过几次、每次查到了什么。 */
+    var log = d.log || [];
+    if (log.length) {
+      var lbox = el('div', {class:'wl-search__log'});
+      lbox.appendChild(el('span', {class:'wl-search__log-title'},
+        '搜查记录 ' + log.length + ' 次'));
+      log.slice().reverse().forEach(function (r) {
+        var line = el('div', {class:'wl-search__log-row'});
+        line.appendChild(el('span', {}, '第 ' + r.day + ' 天 · ' + (r.label || r.tier)));
+        line.appendChild(el('b', {}, r.seizedCount > 0
+          ? ('查获 ' + r.seizedCount + ' 件，罚 ¤' + r.fine)
+          : ('未查获，罚 ¤' + r.fine)));
+        lbox.appendChild(line);
+      });
+      container.appendChild(lbox);
+    }
+  }
+
   // ── Legacy: renderMarketTicker ────────────────────────────
   function renderMarketTicker(container, events) {
     ensureStyles();
@@ -3663,6 +3783,8 @@
     renderLootClaim: renderLootClaim,
     renderBaseView: renderBaseView,
     renderConcealedStorage: renderConcealedStorage,
+    /* v0.1 缺口 V3：搜查压力面板。 */
+    renderSearchPressure: renderSearchPressure,
     renderMachineZone: renderMachineZone,
     renderWorldPicker: renderWorldPicker,
     // Legacy compat

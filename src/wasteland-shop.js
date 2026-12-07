@@ -1404,6 +1404,308 @@
     }
   };
 
+  /* ══════════════════════════════════════════════════════════════
+   * 搜查系统 —— v0.1 缺口 V3（设计文档 7.5 / 10.4 节）
+   * ══════════════════════════════════════════════════════════════
+   *
+   * 这一整块以前**从来没建过**：
+   *   7.5 节写着「例行检查 / 重点排查 / 彻查」三档，
+   *   10.4 节写着深度搜查的触发条件是**多项同时满足**，
+   *   而代码里只有 SEARCH_TIERS 这个**空壳表** —— 没有任何一处读它。
+   *
+   * 所以「搜查」在这个游戏里是不存在的：玩家藏了货，
+   * 但没有任何力量会来翻。
+   *
+   * ── 三条设计决定 ──────────────────────────────────────────
+   *
+   * ① **三档各有独立判据，也各有独立后果。**
+   *    例行只查明面；重点翻普通暗格；彻查连高级暗格也翻。
+   *    藏匿等级与搜查深度的对抗关系挂在这张表上（V5 已经对齐）。
+   *
+   * ② **深度搜查的触发条件是「多条同时满足」，不是单条。**
+   *    设计文档列了六条：累计总盈利、当前持有资金、总资产、
+   *    经营天数、黑市声誉、近期投诉。
+   *    全部满足才触发 —— 否则「赚够钱」就成了必然被查，
+   *    玩家还没开始藏货就被盯上，玩法没法玩。
+   *
+   * ③ **前期不可能触发，首次出现前有明确预警。**
+   *    六条里任何一条在前期都不可能满足（天数与声望门槛），
+   *    所以「前期一定不会被查」是结构性的，不是靠概率。
+   *    预警不是「可能会被查」这种废话 —— 是**哪几条已满足、还差多少**。
+   */
+
+  /* 深度搜查的触发条件（六条，全部满足才触发）。
+   *
+   * 【为什么写死在这里，不散落在代码分支上】
+   *   跟 D5 的教训一样：判据必须挂在**数据**上。
+   *   散落的 if/else 迟早会漏掉一条，而漏掉的那条会让触发变得
+   *   更容易或者不可能 —— 玩家看不出来，但结论全错。
+   *
+   * 【口径只有这一处】
+   *   每一条的 current / target / met / left 都在 _searchPressure 里算，
+   *   界面只负责显示。界面自己再算一遍 = 第二份口径 = 迟早对不上。 */
+  var SEARCH_TRIGGERS = [
+    {
+      key: 'profit', label: '累计总盈利',
+      desc: '开店以来赚到的钱累计到一定数目，官方才会觉得你在赚不该赚的钱。',
+      target: 4000,
+      /* 当前值从哪来 —— 口径函数 _searchPressure 里给。 */
+      readout: '累计盈利'
+    },
+    {
+      key: 'cash', label: '当前持有资金',
+      desc: '账上趴着太多现金，是最容易被盯上的信号。',
+      target: 3000,
+      readout: '手上现金'
+    },
+    {
+      key: 'assets', label: '总资产',
+      desc: '仓库加暗格加隐藏仓库加余额，全算进去。',
+      target: 6000,
+      readout: '总资产'
+    },
+    {
+      key: 'days', label: '经营天数',
+      desc: '生意做久了才有人记得你 —— 新店不会被查。',
+      target: 25,
+      readout: '经营天数'
+    },
+    {
+      key: 'blackRep', label: '黑市声誉',
+      desc: '跟黑市走得越近，越容易被当成他们的收货点。',
+      target: 30,
+      readout: '黑市派声望'
+    },
+    {
+      key: 'complaints', label: '近期投诉',
+      desc: '最近有人举报过你 —— 这一条不是钱能换来的。',
+      target: 2,
+      readout: '近期投诉'
+    }
+  ];
+
+  /* 搜查的后果 —— 每一档的后果**不同**，不许共用一套。
+   *
+   *  · 例行检查：查到明面的违禁品 → 没收 + 罚声望（轻）。
+   *  · 重点排查：明面 + 普通暗格 → 罚更重 + 扣黑市声誉。
+   *  · 彻查：明面 + 普通暗格 + 高级暗格 → 最重，还要查封禁账号。
+   *
+   * 【为什么后果要分级】
+   *   如果三档后果一样，玩家就完全没有理由升级暗格 ——
+   *   暗格的存在意义是「用更高的隐蔽等级换更低的代价」。
+   *   后果一样 = 暗格是死维度（D71 那种坑）。 */
+  var SEARCH_OUTCOMES = {
+    routine: {
+      repLoss: 3, blackRepLoss: 2, seizeRatio: 1.0, fine: 60, closes: false,
+      desc: '例行检查只没收明面上的违禁品，罚一笔小钱。'
+    },
+    focused: {
+      repLoss: 8, blackRepLoss: 5, seizeRatio: 1.0, fine: 200, closes: false,
+      desc: '重点排查连普通暗格一起翻，没收并重罚。'
+    },
+    thorough: {
+      repLoss: 15, blackRepLoss: 10, seizeRatio: 1.0, fine: 600, closes: true,
+      desc: '彻查连高级暗格都翻，货全被没收，店铺停业整顿。'
+    }
+  };
+
+  /* 每档搜查的**触发门槛**（要查到哪一档）。
+   *
+   * 两道卡：
+   *   · minDays  —— 经营到这个天数才可能挨查（跟六条里的天数条件一致，
+   *     防止「一夜暴富」的新店第二天就被彻查）；
+   *   · minAssets —— 总资产到这个数才够得上这一档。
+   *
+   * 【为什么资产是逐档递增的】
+   *   查得越深 = 玩家越像个值得深查的目标。
+   *   六条条件管「会不会被查」，资产阶梯管「查多深」——
+   *   两者正交，于是三档每一档都有它自己的场景：
+   *     刚够线 → 例行；生意做大了 → 重点；赚了大钱 → 彻查。
+   *
+   * 【口径只有这一处】
+   *   minAssets 与 SEARCH_TRIGGERS 里 assets 那条的 target 必须一致 ——
+   *   不一致的话会出现「资产过了线却连例行都够不着」的空档。 */
+  var SEARCH_TIER_TRIGGER = {
+    routine:  { minDays: 30, minAssets: 6000 },
+    focused:  { minDays: 30, minAssets: 15000 },
+    thorough: { minDays: 30, minAssets: 30000 }
+  };
+
+  /* 预警阈值：压力条到这个数就发预警。 */
+  var SEARCH_WARN_RATIO = 0.5;
+
+  var SEARCH_ORDER = ['routine', 'focused', 'thorough'];
+
+  /* ── 投诉计数：近期举报过玩家的人次 ─────────────────────────
+   *
+   * 这条条件**不是钱能换来的** —— 它数的是「有人举报过你」。
+   * 现有的假货反馈里，'report'（举报）这一种后果正好是「举报」，
+   * 于是它就是天然的投诉来源。
+   *
+   * 【为什么用滚动窗口，不数反馈队列】
+   *   反馈队列里那几条举报会在 1~3 天后到期消失 ——
+   *   用队列长度当「投诉数」的话，投诉会**自己消失**，
+   *   而「有人举报过你」这件事不会自己消失。
+   *   所以这里记一个计数，每过一天减一（低于 0 归零）：
+   *   最近 3 天内的举报都算数。
+   *
+   * 【口径只有这一处】
+   *   界面不许自己数 fbPending，也不许自己数 state.baseState.complaints。 */
+  function _complaintCount() {
+    if (!state || !state.baseState) return 0;
+    var n = state.baseState.complaints;
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  /* 记一次投诉（有人举报了玩家）。 */
+  function _addComplaint() {
+    if (!state.baseState) state.baseState = {};
+    var n = state.baseState.complaints;
+    if (!Number.isFinite(n) || n < 0) n = 0;
+    state.baseState.complaints = n + 1;
+  }
+
+  /* 投诉保鲜期到了：每天减一。 */
+  function _ageComplaints() {
+    if (!state.baseState) return;
+    var n = state.baseState.complaints;
+    if (!Number.isFinite(n) || n <= 0) { state.baseState.complaints = 0; return; }
+    state.baseState.complaints = n - 1;
+  }
+
+  /* ── 累计盈利：开店以来真正赚到的钱 ────────────────────────
+   *
+   * 不是「现在有多少钱」，是**赚过多少**。
+   * 这个数以前不存在 —— 没有一个字段记着它，
+   * 于是「累计总盈利」这条触发条件永远没法判。
+   *
+   * 【口径只有这一处】
+   *   每次进账（成交、欠条回收、拆机器回收）都往 state.earnings.earned 上加。
+   *   进货、装设施、付租这些是**支出**，不算盈利。 */
+  function _earnedTotal() {
+    if (!state) return 0;
+    if (state.earnings && Number.isFinite(state.earnings.earned)) {
+      return state.earnings.earned;
+    }
+    return 0;
+  }
+
+  /* 记一笔盈利。 */
+  function _addEarnings(amount) {
+    if (!state) return;
+    if (!state.earnings || typeof state.earnings !== 'object') {
+      state.earnings = { earned: 0 };
+    }
+    var cur = state.earnings.earned;
+    if (!Number.isFinite(cur) || cur < 0) cur = 0;
+    state.earnings.earned = cur + (Number(amount) || 0);
+  }
+
+  /* ── 搜查压力：六条条件的当前值 / 达标情况 ──────────────────
+   *
+   * 【纯函数，不抽随机数】
+   *   这条口径同时喂给：触发判定、预警判定、界面显示。
+   *   三处读同一个函数，玩家看到的「还差多少」就是真的还差多少。
+   *
+   * 返回：
+   *   {
+   *     triggers: [ {key,label,current,target,met,left,desc,readout} ],
+   *     metCount, total, ratio,
+   *     ready:      是否**全部**满足（= 可以触发深度搜查），
+   *     tier:       当前够得着的最高档（null = 连例行都还早）
+   *   }
+   */
+  function _searchPressure() {
+    var day = (state && state.day) ? state.day : 0;
+    var cash = state ? (_spendableGold ? _spendableGold() : (state.gold || 0)) : 0;
+    var assets = (_liquidValue ? _liquidValue() : 0) + Math.max(0, cash);
+    var blackRep = 0;
+    if (state && state.reputation && state.reputation.factions &&
+        typeof state.reputation.factions['黑市派'] === 'number') {
+      blackRep = state.reputation.factions['黑市派'];
+    }
+    var complaint = _complaintCount();
+
+    var currents = {
+      profit:     _earnedTotal(),
+      cash:       cash,
+      assets:     assets,
+      days:       day,
+      blackRep:   blackRep,
+      complaints: complaint
+    };
+
+    var triggers = SEARCH_TRIGGERS.map(function (t) {
+      var cur = Number(currents[t.key]) || 0;
+      var target = t.target;
+      var met = cur >= target;
+      return {
+        key: t.key,
+        label: t.label,
+        readout: t.readout,
+        desc: t.desc,
+        current: cur,
+        target: target,
+        met: met,
+        left: met ? 0 : Math.max(0, target - cur)
+      };
+    });
+
+    var metCount = triggers.filter(function (t) { return t.met; }).length;
+    var total = triggers.length;
+    var ratio = total ? metCount / total : 0;
+    var ready = metCount === total;
+
+    /* 够得着的最高档 —— 由**天数门槛**、**资产阶梯**与
+     * **六条是否全满足**三者共同决定。
+     *
+     * 六条是「会不会被查」，资产阶梯是「查多深」，天数是「资格」。
+     * 三者都过了才谈得上档位。 */
+    var tier = null;
+    if (ready) {
+      SEARCH_ORDER.forEach(function (key) {
+        var gate = SEARCH_TIER_TRIGGER[key];
+        if (day < gate.minDays) return;
+        if (assets < gate.minAssets) return;
+        tier = key;
+      });
+    }
+
+    return {
+      triggers: triggers,
+      metCount: metCount,
+      total: total,
+      ratio: ratio,
+      ready: ready,
+      tier: tier,
+      day: day,
+      assets: assets,
+      cash: cash,
+      complaint: complaint
+    };
+  }
+
+  /* ── 搜查的可见后果：某一档会带来什么 ──────────────────────
+   *
+   * 界面要能提前告诉玩家「被查这一档会怎样」——
+   * 不然暗格升级就成了一次数值盲选。 */
+  function _searchOutcomePosture(tierKey) {
+    var t = SEARCH_TIERS[tierKey];
+    if (!t) return null;
+    var o = SEARCH_OUTCOMES[tierKey] || {};
+    return {
+      key: tierKey,
+      label: t.label,
+      desc: t.desc,
+      finds: t.finds.slice(),
+      repLoss: o.repLoss || 0,
+      blackRepLoss: o.blackRepLoss || 0,
+      fine: o.fine || 0,
+      closes: !!o.closes,
+      outcomeDesc: o.desc || ''
+    };
+  }
+
   var FACILITY_ORDER = ['power', 'security', 'water_purifier', 'storage'];
 
   function _facilityDef(key) { return FACILITY_DEFS[key] || null; }
@@ -2212,6 +2514,280 @@
         '（' + (entry.item.name || '货') + '）'));
     });
     offsite.transit = remaining;
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+   * 搜查的执行 —— v0.1 缺口 V3
+   * ══════════════════════════════════════════════════════════════
+   *
+   * ── 搜查查的是「哪里」 ──────────────────────────────────────
+   *
+   * 判据完全由 SEARCH_TIERS[tier].finds 决定，**不看藏匿点的等级**——
+   * 藏匿点的等级已经被换算成「哪一档搜得到」：
+   *
+   *   finds 含 'plain'      → 查主仓库（明面）
+   *   finds 含 'hideout1'   → 查隐蔽等级 ≤ 1 的暗格
+   *   finds 含 'hideout2'   → 查隐蔽等级 ≤ 2 的暗格
+   *
+   * 隐藏仓库**任何一档都搜不到** —— 它不在店里。
+   * 在途的货同样搜不到（它们在车上）。
+   *
+   * 【为什么判据不写在搜查这一侧】
+   *   跟 V5 同一个道理：藏匿的强度与搜查的深度是**同一组数**，
+   *   写在两边迟早对不上。这里单向依赖 SEARCH_TIERS，
+   *   所以藏匿等级改了就自动跟着变。
+   *
+   * ── 查到了什么 ──────────────────────────────────────────────
+   *
+   * 只没收**违禁品**。普通货不动 —— 搜查查的是走私，不是抄家。
+   * （设计文档 7.5：「例行检查（明面违禁品）」。）
+   *
+   * ── 后果必须如实 ────────────────────────────────────────────
+   *
+   * 事件要写清三件事：**查到了什么、丢了什么、损失多少**。
+   * 少一件，玩家就没法复盘自己亏在哪 —— 这跟 D46「收场浮层说假话」
+   * 是同一族。
+   */
+
+  /* 这一档搜得到哪些藏匿点 —— 由 finds 换算成「隐蔽等级上限」。 */
+  function _searchConcealLimit(tierKey) {
+    var t = SEARCH_TIERS[tierKey];
+    if (!t || !Array.isArray(t.finds)) return -1;   // -1 = 一点暗格都搜不到
+    var limit = -1;
+    t.finds.forEach(function (f) {
+      if (f === 'hideout1' && limit < 1) limit = 1;
+      if (f === 'hideout2' && limit < 2) limit = 2;
+    });
+    return limit;
+  }
+
+  /* 从一张格子表里挑出**该搜到的违禁品**。
+   *
+   * 返回要没收的条目数组（不改动格子表 —— 由调用方统一移除，
+   * 这样「先算清要收什么，再收」的两步才分得开）。 */
+  function _searchContrabandIn(grid, limit) {
+    var found = [];
+    if (!grid || !grid.items) return found;
+    Object.keys(grid.items).forEach(function (id) {
+      var entry = grid.items[id];
+      if (!entry || !entry.item) return;
+      if (!_isContrabandItem(entry.item)) return;
+      found.push({ id: id, item: entry.item, source: 'plain' });
+    });
+    return found;
+  }
+
+  /* 暗格里被搜到的违禁品 —— 受**隐蔽等级上限**限制。
+   *
+   * 这一段是「暗格升级有没有用」的唯一判定点：
+   * 隐蔽等级高于本档上限的暗格，这一档搜不到。 */
+  function _searchHideoutContraband(tierKey) {
+    var limit = _searchConcealLimit(tierKey);
+    if (limit < 0) return [];
+    var slot = _concealedRoot().hideout;
+    if (!slot || !slot.installed) return [];
+    var conceal = _hideoutConcealLevel();
+    if (conceal > limit) return [];      /* 藏得够深，这一档翻不出来 */
+    var grid = _concealedGrid('hideout');
+    var found = _searchContrabandIn(grid, limit);
+    found.forEach(function (f) { f.source = 'hideout'; });
+    return found;
+  }
+
+  /* ── 真正执行一次搜查 ────────────────────────────────────────
+   *
+   * 【PRNG 契约】不抽随机数。
+   *   搜查不是抽签 —— 它由条件**推导**出来。
+   *   玩家在面板上看到的「六条全满足」，就是他会被查的原因，
+   *   不是「他运气不好」。
+   *
+   * 返回结果摘要（事件与界面都用它）：
+   *   { tier, label, seized:[{name,source}], seizedCount,
+   *     seizedValue, fine, repLoss, blackRepLoss, closes }
+   */
+  function _runSearch(tierKey) {
+    var t = SEARCH_TIERS[tierKey];
+    var outcome = SEARCH_OUTCOMES[tierKey];
+    if (!t || !outcome) return null;
+
+    var seized = _searchContrabandIn(state.grid, 0);
+    var hideoutFound = _searchHideoutContraband(tierKey);
+    seized = seized.concat(hideoutFound);
+
+    var seizedValue = 0;
+    var names = [];
+    seized.forEach(function (f) {
+      seizedValue += _realizableValue(f.item);
+      names.push({
+        name: f.item.name || '货',
+        source: f.source,
+        value: _realizableValue(f.item)
+      });
+    });
+
+    /* 1) 没收 —— 从**真的藏在那儿的地方**拿走。
+     *
+     * 明面的从主仓库拿，暗格的从暗格拿。
+     * 顺序很重要：先记清楚拿了什么，再动手 ——
+     * 不然中间抛异常就会「货没了但没记账」。 */
+    if (seized.length) {
+      var plainIds = seized.filter(function (f) { return f.source === 'plain'; })
+                           .map(function (f) { return f.id; });
+      var hideIds  = seized.filter(function (f) { return f.source === 'hideout'; })
+                           .map(function (f) { return f.id; });
+      plainIds.forEach(function (id) {
+        if (state.grid.items[id]) Core.remove(state.grid, id);
+      });
+      if (hideIds.length) {
+        var hgrid = _concealedGrid('hideout');
+        hideIds.forEach(function (id) {
+          if (hgrid && hgrid.items[id]) Core.remove(hgrid, id);
+        });
+      }
+    }
+
+    /* 2) 罚款 —— 钱不够也要罚，罚到负数为止。
+     *
+     * 罚款是「多出来的」惩罚，不是「剩下的」。所以直接减，
+     * 余额变负是设计内的。 */
+    var fine = outcome.fine || 0;
+    if (fine > 0) state.gold -= fine;
+
+    /* 3) 声望 —— 总体与黑市派**两个方向**都要动。
+     *
+     * 为什么黑市派也要扣：违禁品走的是黑市那条线，
+     * 执法派查到你跟黑市有来往 → 黑市派那边也在撇清关系。
+     * （跟 V4 黑市系统的双向声誉是同一个道理。） */
+    var repLoss = outcome.repLoss || 0;
+    var blackLoss = outcome.blackRepLoss || 0;
+    if (state.reputation && (repLoss || blackLoss)) {
+      var effect = { overall: -repLoss, factions: {} };
+      if (NPC.FACTIONS && NPC.FACTIONS.indexOf('黑市派') !== -1) {
+        effect.factions['黑市派'] = -blackLoss;
+      }
+      NPC.applyEffect(state.reputation, effect);
+    }
+
+    /* 4) 彻查会停业整顿。
+     *
+     * 停业不是 gameOver（那叫经营失败，是另一回事）——
+     * 这里只是「今天别开门」，明天照常。
+     * 【为什么不停业】
+     *   设计文档说彻查「查封」，但如果直接判 gameOver，
+     *   一次彻查就等于整局结束，玩家几十天的经营一朝尽废，
+     *   那惩罚就没有可玩性了。停业一天 + 货被没收 + 罚重金，
+     *   已经足够痛。 */
+    var closes = !!outcome.closes;
+
+    /* 5) 记下这次搜查 —— 存档里要留痕。
+     *
+     * 玩家要能回头看「被查过几次、每次查到了什么」。 */
+    if (!state.baseState) state.baseState = {};
+    if (!state.baseState.searchLog) state.baseState.searchLog = [];
+    state.baseState.searchLog.push({
+      day: state.day,
+      tier: tierKey,
+      label: t.label,
+      seizedCount: seized.length,
+      seizedValue: seizedValue,
+      fine: fine
+    });
+    if (state.baseState.searchLog.length > 20) {
+      state.baseState.searchLog = state.baseState.searchLog.slice(-20);
+    }
+
+    /* 6) 事件 —— 三件事都要写：查到什么、丢了什么、损失多少。 */
+    var srcText = '';
+    if (hideoutFound.length) {
+      srcText = '（其中 ' + hideoutFound.length + ' 件藏在暗格里，被翻了出来）';
+    }
+    var detail;
+    if (seized.length) {
+      detail = '查获违禁品 ' + seized.length + ' 件' + srcText + '：' +
+        names.map(function (n) { return '【' + n.name + '】'; }).join('') +
+        '，货值 ¤' + seizedValue + '，已全部没收。' +
+        '罚款 ¤' + fine + '，声誉 -' + repLoss +
+        (blackLoss ? '，黑市派声望 -' + blackLoss : '') + '。';
+    } else {
+      detail = '翻遍了店里，没查出违禁品。' +
+        '罚款 ¤' + fine + '，声誉 -' + repLoss +
+        (blackLoss ? '，黑市派声望 -' + blackLoss : '') + '。';
+    }
+    var searchEv = _makeEvent('search', t.label, detail);
+    /* 搜到的东西要能在事件里被查到 —— 界面与存档都靠这个字段。
+     * 【为什么单独存一份】
+     *   desc 是给人看的话，seized 是给机器看的数。
+     *   玩家翻日志想知道「那次查到了什么」，界面要能按结构取，
+     *   而不是去解析一句话。 */
+    searchEv.seized = names.slice();
+    searchEv.seizedCount = seized.length;
+    searchEv.seizedValue = seizedValue;
+    searchEv.fine = fine;
+    searchEv.repLoss = repLoss;
+    searchEv.blackRepLoss = blackLoss;
+    searchEv.closes = closes;
+    state.todayEvents.push(searchEv);
+    if (closes) {
+      state.todayEvents.push(_makeEvent('search_close', '店铺被查封整顿',
+        '彻查之后店铺停业整顿一天。所有货可以照常进出，但今天开不了门。'));
+    }
+
+    return {
+      tier: tierKey,
+      label: t.label,
+      seized: names,
+      seizedCount: seized.length,
+      seizedValue: seizedValue,
+      fine: fine,
+      repLoss: repLoss,
+      blackRepLoss: blackLoss,
+      closes: closes
+    };
+  }
+
+  /* ── 预警：压力条过半就提醒一次 ─────────────────────────────
+   *
+   * 【为什么要有预警】
+   *   设计文档：「首次出现前有明确预警」。
+   *   没有预警的话，玩家被彻查的那天才第一次听说「原来会被查」，
+   *   那不是难度，是偷袭。
+   *
+   * 【为什么只提醒一次】
+   *   每��提醒一次 = 每天刷屏 = 玩家学会无视它。 */
+  function _searchWarnCheck() {
+    var pressure = _searchPressure();
+    if (!pressure || pressure.ready) return null;
+    if (pressure.ratio < SEARCH_WARN_RATIO) return null;
+    if (state.baseState && state.baseState.searchWarned) return null;
+    if (!state.baseState) state.baseState = {};
+    state.baseState.searchWarned = true;
+
+    var unmet = pressure.triggers.filter(function (t) { return !t.met; });
+    var text = unmet.map(function (t) {
+      return t.label + '还差 ' + t.left;
+    }).join('、');
+    state.todayEvents.push(_makeEvent('search_warn', '风声紧起来了',
+      '最近有人在打听你的生意。' + text + '。这些条件一旦全部满足，官方就会来查。'));
+    return { pressure: pressure, unmet: unmet };
+  }
+
+  /* ── 每日结算：今天要不要被查 ────────────────────────────────
+   *
+   * 【顺序】放在藏匿点在途结算**之后** ——
+   *   搜查查的是「已经在店里 / 暗格里」的货，
+   *   还在车上的货本来就搜不到，先落地再查反而会多查一批。
+   *
+   * 【PRNG 契约】不抽随机数 —— 搜查由条件推导，不靠运气。 */
+  function _settleSearch() {
+    var pressure = _searchPressure();
+    if (!pressure || !pressure.tier) return null;
+    /* 只在**首次**达标的那一天查一次。
+     * 之后压力还在（条件没变），但不该天天被查 ——
+     * 天天被查 = 这条线变成常态，玩家会直接放弃藏货。 */
+    if (state.baseState && state.baseState.searched) return null;
+    if (!state.baseState) state.baseState = {};
+    state.baseState.searched = true;
+    return _runSearch(pressure.tier);
   }
 
   // ── 仓储等级 → 仓库排数（容量是推导出来的，不单独存字段）──
@@ -4179,6 +4755,8 @@
     if (!grid) return;
     Core.remove(grid, machineId);
     state.gold += value;
+    /* v0.1 缺口 V3：拆回来的残值也算赚到的钱。 */
+    _addEarnings(value);
     state.todayEvents.push(_makeEvent('machine', '拆掉了' + machine.name,
       '回收 ¤' + value + '，机器区腾出了 ' + (machine.w || 1) + '×' + (machine.h || 1) + ' 格。'));
     Core.saveGame(state);
@@ -5705,6 +6283,8 @@
       var willDefault = risk > 0 && factionRep < 0;
       if (!willDefault) {
         state.gold += rec.amount;
+        /* v0.1 缺口 V3：回收的尾款也是赚到的钱。 */
+        _addEarnings(rec.amount);
         collected += rec.amount;
         state.todayEvents.push(_makeEvent('receivable_paid',
           (rec.label || '尾款') + ' 已回收',
@@ -6330,6 +6910,8 @@
       earned = earned - deferred;
     }
     state.gold += earned;
+    /* v0.1 缺口 V3：累计盈利是搜查触发条件之一，必须记着。 */
+    _addEarnings(earned);
 
     if (deferred > 0) {
       if (!Array.isArray(state.receivables)) state.receivables = [];
@@ -6477,8 +7059,14 @@
       var feedback = {
         label:     npc.name + ' 发现商品有问题',
         desc:      '购买的【' + rec.item.name + '】被认定为假货（' + _outcomeLabel(rec.outcome) + '）。',
-        repEffect: { overall: -5 }
+        repEffect: { overall: -5 },
+        /* v0.1 缺口 V3：只有「举报」算投诉。
+         * 记下 / 传出 / 翻脸都不是投诉 —— 它们已经在扣声望了，
+         * 再算一次投诉就是同一件事罚两遍。 */
+        searchComplaint: rec.outcome === 'report'
       };
+      /* v0.1 缺口 V3：投诉是搜查触发条件之一（「近期投诉」）。 */
+      if (rec.outcome === 'report') _addComplaint();
       var fbFaction = _npcFaction(npc);
       var fbEffect = NPC.factionConsequence
         ? NPC.factionConsequence(rec.outcome, fbFaction) : null;
@@ -7893,6 +8481,24 @@
      * 放在设施结算之后、推进天数之前 —— 运输到期日是按「今天」算的，
      * 放早了会早一天到货，放晚了会晚一天。 */
     _settleConcealedTransit();
+    /* 5d-3. 搜查系统（v0.1 缺口 V3）。
+     *
+     * 顺序：
+     *   1. _ageComplaints —— 投诉保鲜期减一（先减，再判今天）
+     *   2. _searchWarnCheck —— 压力过半就预警（只预警一次）
+     *   3. _settleSearch —— 六条全满足且天数够 → 今天被查
+     *
+     * 为什么放在藏匿点在途结算**之后**：
+     *   搜查查的是「已经在店里 / 暗格里」的货。
+     *   还在车上的货本来就搜不到 —— 先落地再查，
+     *   等于把「运输中」这个保护窗口提前关掉了。
+     *
+     * 为什么放在推进天数**之前**：
+     *   天数门槛与到期日都是按「今天」算的。
+     *   放晚了会晚一天被查。 */
+    _ageComplaints();
+    _searchWarnCheck();
+    _settleSearch();
     // 5e. 生产推进：要有电才会走完天数（断电停工，不扣料也不推进）
     _tickProduction();
     // 5f. 新的一天：解锁换世界，并给今天重新挑一个落脚点
@@ -8537,6 +9143,38 @@
    * 全部从 _concealedPosture() 取（唯一真值源）。
    * 这跟 D52 的教训同源：数字在界面里再抄一份，
    * 迟早跟结算对不上，而玩家是按界面那个数做决定的。 */
+  /* ── 搜查面板数据（v0.1 缺口 V3）──────────────────────────
+   *
+   * 【界面不许自己算】
+   *   压力条、还差多少、三档后果 —— 全部在这里算好下发。
+   *   界面只负责显示。
+   *
+   * 三档的后果也在这里**并进**每一档里 ——
+   * 界面要显示「重点排查会罚多少声望」，
+   *   而那个数只存在于 SEARCH_OUTCOMES 这一张表里，
+   *   不下发的话界面就得自己查表 = 第二份口径。 */
+  function _searchPanelData() {
+    var pressure = _searchPressure();
+    var tiers = SEARCH_ORDER.map(function (key) {
+      var p = _searchOutcomePosture(key);
+      if (!p) return null;
+      p.minDays = (SEARCH_TIER_TRIGGER[key] || {}).minDays || 0;
+      p.minAssets = (SEARCH_TIER_TRIGGER[key] || {}).minAssets || 0;
+      return p;
+    }).filter(Boolean);
+    if (pressure.tier) {
+      pressure.tierLabel = (SEARCH_TIERS[pressure.tier] || {}).label || '';
+    }
+    return {
+      pressure: pressure,
+      tiers: tiers,
+      log: state && state.baseState && Array.isArray(state.baseState.searchLog)
+        ? state.baseState.searchLog.slice()
+        : [],
+      gold: _spendableGold()
+    };
+  }
+
   function _concealedPanelData() {
     var points = CONCEALED_ORDER.map(function (key) {
       var posture = _concealedPosture(key);
@@ -8693,6 +9331,16 @@
       });
     } else {
       _renderBaseFallback(baseEl, state.baseState);
+    }
+
+    /* 搜查压力面板（v0.1 缺口 V3）。
+     *
+     * 面板挂在**基地视图**下面 —— 跟设施面板、藏匿点面板是同一类
+     * 「经营风险」信息。跟藏匿点放在一起是有意的：
+     * 玩家看着「还差 3 条」就该明白暗格是干什么用的。 */
+    var searchEl = document.getElementById('wl-search');
+    if (searchEl && UI.renderSearchPressure) {
+      UI.renderSearchPressure(searchEl, _searchPanelData(), {});
     }
 
     /* 暗格 / 隐藏仓库（v0.1 缺口 V5）。
@@ -9845,6 +10493,23 @@
     if (!state.fbQueue || typeof state.fbQueue.tick !== 'function') {
       state.fbQueue = NPC.createFeedbackQueue(state.fbPending);
     }
+    /* v0.1 缺口 V3：搜查相关状态位补齐。
+     *
+     * 旧存档没有这些字段 —— 不补的话：
+     *   · baseState 为 undefined 时 _searchPressure 会读到 undefined，
+     *     数字全变 NaN，触发条件永远判不出；
+     *   · 存档往返后投诉数丢失，玩家会发现「举报过的人白举报了」。 */
+    if (!state.baseState) state.baseState = {};
+    if (!Number.isFinite(state.baseState.complaints) || state.baseState.complaints < 0) {
+      state.baseState.complaints = 0;
+    }
+    if (!Array.isArray(state.baseState.searchLog)) state.baseState.searchLog = [];
+    if (!state.earnings || typeof state.earnings !== 'object') {
+      state.earnings = { earned: 0 };
+    }
+    if (!Number.isFinite(state.earnings.earned) || state.earnings.earned < 0) {
+      state.earnings.earned = 0;
+    }
 
     // 重置当日状态——但如果存档里有同一天的NPC列表则不刷新（防止退出重进刷客户）
     var savedDay = state._savedDay || 0;
@@ -9922,6 +10587,35 @@
     upgradeConcealed: function (key) { return upgradeConcealed(key); },
     stashToConcealed: function (itemId, key) { return stashToConcealed(itemId, key); },
     withdrawFromConcealed: function (key, itemId) { return withdrawFromConcealed(key, itemId); },
+    /* v0.1 缺口 V3：搜查系统的对外出口。
+     *
+     * 界面与契约测试都问这几个函数拿数，
+     * 界面**不许**自己算压力条、不许自己数投诉、不许自己判藏得够不够深。 */
+    searchPressure: function () { return _searchPressure(); },
+    searchOutcomePosture: function (tier) { return _searchOutcomePosture(tier); },
+    searchTiers: function () {
+      return SEARCH_ORDER.map(function (k) {
+        return {
+          key: k,
+          label: SEARCH_TIERS[k].label,
+          desc: SEARCH_TIERS[k].desc,
+          finds: SEARCH_TIERS[k].finds.slice(),
+          depth: SEARCH_TIERS[k].depth,
+          minDays: (SEARCH_TIER_TRIGGER[k] || {}).minDays || 0,
+          minAssets: (SEARCH_TIER_TRIGGER[k] || {}).minAssets || 0
+        };
+      });
+    },
+    searchTriggers: function () { return SEARCH_TRIGGERS.slice(); },
+    searchLog: function () {
+      if (!state || !state.baseState || !Array.isArray(state.baseState.searchLog)) return [];
+      return state.baseState.searchLog.slice();
+    },
+    complaintCount: function () { return _complaintCount(); },
+    earnedTotal: function () { return _earnedTotal(); },
+    /* 手动触发一次搜查 —— 只给测试与「查封后重开」用。
+     * 日常流程由 _settleSearch 按条件自动判，不走这个口。 */
+    runSearch: function (tier) { return _runSearch(tier); },
     restart: function () {
       try { root.localStorage.removeItem(SAVE_KEY); } catch (e) {}
       state = null;

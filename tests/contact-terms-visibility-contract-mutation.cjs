@@ -21,7 +21,8 @@
  *   · 达标了还写「还差」
  *   · 折扣带只写一条边
  */
-'use strict';
+'use strict'
+require('./lib/mutation-guard.cjs');;
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');

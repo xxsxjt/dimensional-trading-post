@@ -21,7 +21,8 @@
  *   · 参考估价表退回写死的 1.3 / 0.65
  *   · 基础区间与加成区间不再分开报
  */
-'use strict';
+'use strict'
+require('./lib/mutation-guard.cjs');;
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');

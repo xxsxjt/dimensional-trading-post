@@ -82,7 +82,9 @@ function createSession(seed, random) {
     renderWorldPicker(n, d, cb) { callbacks.worlds = { data: d, cb }; },
     renderLootClaim(n, i, cb) { callbacks.loot = { items: i, cb }; },
     /* v0.1 缺口 V5：暗格 / 隐藏仓库面板。 */
-    renderConcealedStorage(n, d, cb) { callbacks.concealed = { data: d, cb }; }
+    renderConcealedStorage(n, d, cb) { callbacks.concealed = { data: d, cb }; },
+    /* v0.1 缺口 V3：搜查压力面板。 */
+    renderSearchPressure(n, d, cb) { callbacks.search = { data: d, cb }; }
   };
   window.WastelandUI = ui;
   const math = Object.create(Math);

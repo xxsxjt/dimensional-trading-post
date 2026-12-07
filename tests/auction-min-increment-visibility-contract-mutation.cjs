@@ -16,7 +16,8 @@
  *   · 出价失败的提示不再写「弃权」
  *   · NPC 抬价退回自己写一遍加法
  */
-'use strict';
+'use strict'
+require('./lib/mutation-guard.cjs');;
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');

@@ -18,7 +18,8 @@
  *
  * 用法：node tests/concealed-capacity-unit-contract-mutation.cjs
  */
-'use strict';
+'use strict'
+require('./lib/mutation-guard.cjs');;
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');

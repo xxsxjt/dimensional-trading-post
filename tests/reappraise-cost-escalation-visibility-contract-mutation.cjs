@@ -16,7 +16,8 @@
  *   · 台面上的按钮退回只读全局值
  *   · 详情面板退回只读 opts.retryCost
  */
-'use strict';
+'use strict'
+require('./lib/mutation-guard.cjs');;
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');

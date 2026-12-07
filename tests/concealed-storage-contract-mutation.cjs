@@ -21,7 +21,8 @@
  *   · 界面不再下发藏匿点数据
  *   · 口径函数抽了随机数（PRNG 契约）
  */
-'use strict';
+'use strict'
+require('./lib/mutation-guard.cjs');;
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');

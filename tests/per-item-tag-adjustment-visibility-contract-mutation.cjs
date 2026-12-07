@@ -13,7 +13,8 @@
  *   · fallback 少显示一条
  *   · CSS 样式没了 / 类名对不上
  */
-'use strict';
+'use strict'
+require('./lib/mutation-guard.cjs');;
 const fs = require('node:fs');
 const path = require('node:path');
 const {execFileSync} = require('node:child_process');
