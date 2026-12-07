@@ -1084,6 +1084,42 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 }
 .wl-search__log-row b { color: var(--wl-amber); font-size: 10px; }
 
+/* ══ 黑市面板 —— v0.1 缺口 V4 ══════════════════════════════════
+ * 挂在搜查压力面板下面 —— 两条线是同一件事的两面：
+ * 搜查是「官方盯上你」，黑市是「你自己走进去」。
+ * 两个面板并排，玩家才能看出这是一次取舍而不是两个独立功能。 */
+.wl-black { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--wl-rule); }
+.wl-black__access { margin: 8px 0 0 !important; font-size: 10px; color: var(--wl-muted); font-variant-numeric: tabular-nums; }
+/* 挂账队列：持续风险必须一直在眼前，不能只留在玩家记忆里。 */
+.wl-black__holds { margin-top: 9px; padding: 7px 9px; border: 1px solid #6d3a3a; border-radius: 5px; background: #1d1620; }
+.wl-black__holds-title { font-size: 10px; color: #e2605c; letter-spacing: .06em; }
+.wl-black__hold-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  margin-top: 3px; font-size: 11px; color: #d5e2e9;
+}
+.wl-black__hold-meta { color: #e2605c; font-size: 10px; font-variant-numeric: tabular-nums; }
+.wl-black__goods { margin-top: 10px; }
+.wl-black__good {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  padding: 3px 0; font-size: 11px; color: #e1e9ed;
+}
+.wl-black__good-value { font-size: 10px; color: var(--wl-muted); font-variant-numeric: tabular-nums; }
+.wl-black__options { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 7px; }
+.wl-black__option {
+  flex: 1 1 200px; padding: 8px 10px;
+  border: 1px solid var(--wl-rule); border-radius: 5px; background: #132330;
+}
+/* 有风险的那张卡描红边 —— 玩家扫一眼就知道哪个是赌。 */
+.wl-black__option--risky { border-color: #6d3a3a; background: #1d1620; }
+.wl-black__option-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.wl-black__option-head b { font-size: 12px; color: var(--wl-accent); }
+.wl-black__option-payout { font-size: 10px; color: var(--wl-amber); font-variant-numeric: tabular-nums; }
+.wl-black__option-desc { margin: 4px 0 0 !important; font-size: 10px; line-height: 1.6; color: var(--wl-muted); }
+.wl-black__option-rep { margin: 5px 0 0 !important; font-size: 10px; line-height: 1.6; color: #b9cbd8; }
+.wl-black__option-risk { margin: 3px 0 0 !important; font-size: 10px; line-height: 1.6; color: var(--wl-muted); }
+.wl-black__btn { margin-top: 7px; }
+.wl-black__status { margin: 9px 0 0 !important; font-size: 11px; color: #d5e2e9; }
+
 .wl-dispatch { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--wl-rule); }
 .wl-dispatch__head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .wl-dispatch__title { font-size: 13px; font-weight: 650; color: var(--wl-accent); }

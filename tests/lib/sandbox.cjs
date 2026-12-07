@@ -84,7 +84,9 @@ function createSession(seed, random) {
     /* v0.1 缺口 V5：暗格 / 隐藏仓库面板。 */
     renderConcealedStorage(n, d, cb) { callbacks.concealed = { data: d, cb }; },
     /* v0.1 缺口 V3：搜查压力面板。 */
-    renderSearchPressure(n, d, cb) { callbacks.search = { data: d, cb }; }
+    renderSearchPressure(n, d, cb) { callbacks.search = { data: d, cb }; },
+    /* v0.1 缺口 V4：黑市面板。 */
+    renderBlackMarket(n, d, cb) { callbacks.black = { data: d, cb }; }
   };
   window.WastelandUI = ui;
   const math = Object.create(Math);
@@ -124,4 +126,22 @@ function rewrite(session, mutate) {
   return createSession({ [SAVE_KEY]: session.values.get(SAVE_KEY) }, session._rnd);
 }
 
-module.exports = { createSession, makeRnd, rewrite, makeNode, root, SAVE_KEY };
+/* 同一个 session 内改活状态。
+ *
+ * 【为什么要有它】
+ *   rewrite() 返回的是一个**新** session（新的 vm 上下文、新的 state），
+ *   于是「改存档 → 放货 → 调函数」这条链上，调用点必须把 session 换掉，
+ *   漏换一处就是在**旧 state** 上验断言 —— 症状是断言莫名其妙地全 false。
+ *
+ *   mutate() 不换 session：写完存档后在**同一个 vm 上下文**里重新 enter()，
+ *   mount() 会把存档读回 state，window.WastelandShop 仍是同一个对象。
+ *   这样调用点不用改 session，链条是直的。 */
+function mutate(session, fn) {
+  const live = session.state();
+  fn(live);
+  session.values.set(SAVE_KEY, JSON.stringify(live));
+  session.window.WastelandShop.enter();
+  return session;
+}
+
+module.exports = { createSession, makeRnd, rewrite, mutate, makeNode, root, SAVE_KEY };

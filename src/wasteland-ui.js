@@ -2588,6 +2588,133 @@
     }
   }
 
+  /* ══════════════════════════════════════════════════════════════
+   * 黑市面板 —— v0.1 缺口 V4
+   * ══════════════════════════════════════════════════════════════
+   *
+   * 【门槛没到 → 面板整个不出现】
+   *   「接触不到」必须真的接触不到。
+   *   如果面板还在、按钮还在、只是灰掉，玩家会一直点、
+   *   一直看到「条件不够」——
+   *   那不是「接触不到」，那是「天天被提醒自己不够格」。
+   *   所以 unlocked 为假时直接 return，界面上连痕迹都不留。
+   *
+   * 【界面不许自己算】
+   *   门槛、还差多少、每个选项给多少钱、风险多大 ——
+   *   全部由 shop 层的 blackMarketPosture() 下发。
+   *   跟 D52 的教训同一条：数字在界面里再抄一份，
+   *   迟早会跟结算对不上，而玩家是按界面那个数做决定的。
+   *
+   * 【持续风险必须看得见】
+   *   私留的货进挂账队列之后，界面要一直显示：
+   *   还有几天脱手、每天多少概率被查。
+   *   风险如果只在玩家记忆里，它就不是风险，是陷阱。 */
+  function renderBlackMarket(container, data, callbacks) {
+    ensureStyles();
+    var d = data || {};
+    var cb = callbacks || {};
+    container.innerHTML = '';
+    container.className = (container.className || '').replace(/\bwl-black\b/g, '').trim() + ' wl-black';
+
+    /* 门槛 —— 不够就整个面板不出现。 */
+    if (!d.unlocked) return;
+
+    container.appendChild(el('span', {
+      style: 'font-size:10px;color:' + MUTED + ';letter-spacing:.1em;',
+    }, '🗡 黑市渠道'));
+
+    /* 门槛达成状态（已经是解锁后的样子，但玩家还是该看见自己站在哪）。 */
+    var access = d.access || {};
+    container.appendChild(el('p', {class:'wl-black__access'},
+      '黑市派声望 ' + (access.blackRep || 0) +
+      '（要 ' + (access.blackRepNeed || 0) + '）· 成交 ' + (access.trades || 0) +
+      ' 笔（要 ' + (access.tradesNeed || 0) + ' 笔）'));
+
+    /* 挂账队列 —— 持续风险必须一直在眼前。 */
+    var holds = d.holds || [];
+    if (holds.length) {
+      var hbox = el('div', {class:'wl-black__holds'});
+      hbox.appendChild(el('span', {class:'wl-black__holds-title'},
+        '黑市挂账 ' + holds.length + ' 笔 · 共值 ¤' + (d.totalHoldValue || 0)));
+      holds.forEach(function (h) {
+        var line = el('div', {class:'wl-black__hold-row'});
+        line.appendChild(el('span', {}, h.name || '货'));
+        line.appendChild(el('b', {class:'wl-black__hold-meta'},
+          h.riskLabel + ' · 每天 ' + Math.round((h.dailyCheckChance || 0) * 100) +
+          '% 被查 · 还有 ' + h.daysLeft + ' 天脱手'));
+        line.title = '到期自动脱手 —— 钱早收好了，风险到此为止。';
+        hbox.appendChild(line);
+      });
+      container.appendChild(hbox);
+    }
+
+    /* 违禁品清单 + 三个处置选项。
+     *
+     * 每个选项单独一张卡：钱、两个方向的声望、风险，三样都要写出来。
+     * 玩家做的是**权衡**，不是点一个按钮。 */
+    var contraband = d.contraband || [];
+    if (!contraband.length) {
+      container.appendChild(el('p', {class:'wl-black__status'},
+        '仓库里没有违禁品。这条线用不上。'));
+      return;
+    }
+
+    var goods = el('div', {class:'wl-black__goods'});
+    contraband.forEach(function (g) {
+      var row = el('div', {class:'wl-black__good'});
+      row.appendChild(el('span', {class:'wl-black__good-name'}, g.name || '违禁品'));
+      row.appendChild(el('span', {class:'wl-black__good-value'},
+        '¤' + g.value + ' · ' + (g.risk ? g.risk.label : '')));
+      goods.appendChild(row);
+    });
+    container.appendChild(goods);
+
+    var opts = d.options || [];
+    var list = el('div', {class:'wl-black__options'});
+    opts.forEach(function (o) {
+      var card = el('div', {class:'wl-black__option wl-black__option--' + (o.riskTag || 'safe')});
+      var head = el('div', {class:'wl-black__option-head'});
+      head.appendChild(el('b', {}, (o.icon || '') + ' ' + o.label));
+      head.appendChild(el('span', {class:'wl-black__option-payout'},
+        o.payout ? ('收下 ¤' + o.payout) : '不给钱'));
+      card.appendChild(head);
+
+      card.appendChild(el('p', {class:'wl-black__option-desc'}, o.desc || ''));
+
+      /* 双向声誉 —— 上报和私留都是一边涨一边跌。 */
+      var rep = el('p', {class:'wl-black__option-rep'});
+      var repParts = [];
+      if (o.repGain) repParts.push('总体 +' + o.repGain);
+      if (o.repLoss) repParts.push('总体 -' + o.repLoss);
+      if (o.blackRepGain) repParts.push('黑市派 +' + o.blackRepGain);
+      if (o.blackRepLoss) repParts.push('黑市派 -' + o.blackRepLoss);
+      rep.textContent = repParts.length
+        ? ('声望：' + repParts.join(' · '))
+        : '声望：两个方向都不动';
+      card.appendChild(rep);
+
+      card.appendChild(el('p', {class:'wl-black__option-risk'},
+        '风险：' + (o.risk || '') +
+        (o.key === 'keep' && o.dailyCheckChance
+          ? '（每天 ' + Math.round(o.dailyCheckChance * 100) + '%，' + o.holdDays + ' 天）'
+          : '')));
+
+      var btn = el('button', {type:'button',class:'wl-btn wl-btn--sm wl-black__btn'},
+        o.label);
+      on(btn, 'click', function () {
+        if (cb.onDispose) cb.onDispose(contraband[0].itemId, o.key);
+      });
+      card.appendChild(btn);
+      list.appendChild(card);
+    });
+    container.appendChild(list);
+
+    /* 玩家手里的两档声望 —— 上报/私留的取舍全在这两个数之间。 */
+    container.appendChild(el('p', {class:'wl-black__status'},
+      '当前：执法派 ' + (d.lawRep || 0) + ' · 黑市派 ' + (d.blackRep || 0) +
+      ' —— 上报和私留是**相反**的两条路，走一条就得罪另一头。'));
+  }
+
   // ── Legacy: renderMarketTicker ────────────────────────────
   function renderMarketTicker(container, events) {
     ensureStyles();
@@ -3785,6 +3912,8 @@
     renderConcealedStorage: renderConcealedStorage,
     /* v0.1 缺口 V3：搜查压力面板。 */
     renderSearchPressure: renderSearchPressure,
+    /* v0.1 缺口 V4：黑市面板。 */
+    renderBlackMarket: renderBlackMarket,
     renderMachineZone: renderMachineZone,
     renderWorldPicker: renderWorldPicker,
     // Legacy compat

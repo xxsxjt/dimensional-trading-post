@@ -306,6 +306,7 @@ const TEST_SUITES = [
   ['concealed-storage-contract', 'tests/concealed-storage-contract.cjs'],
   ['concealed-capacity-unit-contract', 'tests/concealed-capacity-unit-contract.cjs'],
   ['search-system-contract', 'tests/search-system-contract.cjs'],
+  ['black-market-contract', 'tests/black-market-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -2709,6 +2710,198 @@ ok('V3 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /search-system-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+
+/* ── 6b1b. V4：黑市系统（设计文档 17 章）─────────────────────────
+ *
+ * 这一批的审计盯的是：
+ *   · 接触门槛是**硬门槛**（两条都要满足，且函数自己也拒）
+ *   · 三个处置选项各有可观测后果（钱 / 双向声望 / 风险）
+ *   · 私留是**持续风险**（进挂账队列，每天可能被查，会罚）
+ *   · 挂账会过期脱手（否则私留退化成「只能销毁」）
+ *   · 违禁判据跟 V3 搜查用的是同一套（Core.isContraband）
+ *   · 界面不许自己带一份判据表（SSOT）
+ */
+const shopSrcV4 = src('src/wasteland-shop.js');
+const uiSrcV4 = src('src/wasteland-ui.js');
+
+/* 黑市接触门槛 —— 必须两条**同时**满足。 */
+const blackAccessV4 = (() => {
+  var i = shopSrcV4.indexOf('var BLACK_MARKET_ACCESS = {');
+  if (i < 0) return null;
+  var j = shopSrcV4.indexOf('\n  };', i);
+  if (j < 0) return null;
+  var body = shopSrcV4.slice(i, j);
+  var rep = /minBlackRep:\s*(\d+)/.exec(body);
+  var tr = /minTrades:\s*(\d+)/.exec(body);
+  return rep && tr ? {minBlackRep: Number(rep[1]), minTrades: Number(tr[1])} : null;
+})();
+ok('V4 必须定义黑市接触门槛',
+  !!blackAccessV4,
+  '没有门槛 = 黑市这条线永远开着');
+ok('V4 门槛必须两条都存在（声誉 + 成交笔数）',
+  !!blackAccessV4 && blackAccessV4.minBlackRep > 0 && blackAccessV4.minTrades > 0,
+  '只查一条 = 门槛形同虚设');
+ok('V4 门槛必须是**两条同时**满足',
+  /unlocked: rep >= BLACK_MARKET_ACCESS\.minBlackRep &&\s*\n\s*trades >= BLACK_MARKET_ACCESS\.minTrades/.test(shopSrcV4),
+  '写成「或」= 声望或成交有一条就够 = 门槛不存在');
+ok('V4 门槛检查必须在处置函数最前面',
+  (function () {
+    var i = shopSrcV4.indexOf('function _blackDispose(itemId, optionKey) {');
+    if (i < 0) return false;
+    var body = shopSrcV4.slice(i, i + 900);
+    var gate = body.indexOf('if (!access.unlocked)');
+    var opt = body.indexOf('BLACK_MARKET_OPTIONS[optionKey]');
+    return gate > 0 && opt > 0 && gate < opt;
+  })(),
+  '门槛后置 = 先把货处理了才说没资格');
+
+/* 三个处置选项 —— 口径必须在数据表上。 */
+const blackOptionsV4 = (() => {
+  var i = shopSrcV4.indexOf('var BLACK_MARKET_OPTIONS = {');
+  if (i < 0) return null;
+  var j = shopSrcV4.indexOf('\n  };', i);
+  if (j < 0) return null;
+  var body = shopSrcV4.slice(i, j);
+  var keys = (body.match(/key:\s*'(\w+)'/g) || []).map(function (x) {
+    return /'(\w+)'/.exec(x)[1];
+  });
+  return {keys: keys, body: body};
+})();
+ok('V4 必须定义三个处置选项',
+  !!blackOptionsV4 && blackOptionsV4.keys.length === 3 &&
+  blackOptionsV4.keys.indexOf('report') >= 0 &&
+  blackOptionsV4.keys.indexOf('keep') >= 0 &&
+  blackOptionsV4.keys.indexOf('destroy') >= 0,
+  '三个选项 = 上报 / 私留 / 销毁');
+ok('V4 上报执法必须给执法派加声望、扣黑市派声望（双向）',
+  !!blackOptionsV4 &&
+  /repGain:\s*8/.test(blackOptionsV4.body) &&
+  /blackRepLoss:\s*10/.test(blackOptionsV4.body),
+  '单向 = 不是双向声誉');
+ok('V4 私留销售必须给黑市派加声望、扣执法派声望（双向）',
+  !!blackOptionsV4 &&
+  /blackRepGain:\s*6/.test(blackOptionsV4.body) &&
+  /repLoss:\s*6/.test(blackOptionsV4.body),
+  '单向 = 不是双向声誉');
+ok('V4 私留价必须高于货值（否则没有冒险的理由）',
+  !!blackOptionsV4 && /payoutRate:\s*1\.35/.test(blackOptionsV4.body),
+  '私留不比销毁赚 = 玩家永远选销毁 = 三个选项退化成一个');
+ok('V4 上报执法必须不给钱（官方不给你钱）',
+  !!blackOptionsV4 &&
+  /key: 'report'[\s\S]{0,200}?payoutRate:\s*0/.test(blackOptionsV4.body),
+  '官方给举报奖金 = 激励玩家一直举报 = 违禁品游戏');
+ok('V4 销毁必须折损（不能全额退款）',
+  !!blackOptionsV4 &&
+  /key: 'destroy'[\s\S]{0,200}?payoutRate:\s*0\.15/.test(blackOptionsV4.body),
+  '全额退款 = 销毁没有代价');
+
+/* 持续风险。 */
+ok('V4 私留必须进挂账队列（持续风险的载体）',
+  /b\.blackMarketHolds\.push\(\{/.test(shopSrcV4) &&
+  /if \(o\.key === 'keep'\)/.test(shopSrcV4),
+  '不挂账 = 私留只是一次性结账');
+ok('V4 挂账必须有到期日（风险不能永久挂着）',
+  /expireDay:\s*state\.day \+ BLACK_MARKET_HOLD_DAYS/.test(shopSrcV4),
+  '永不过期 = 私留退化成「只能销毁」');
+ok('V4 挂账判定口径必须挂在数据表上',
+  /var BLACK_MARKET_CHECK_CHANCE = \{/.test(shopSrcV4) &&
+  /var BLACK_MARKET_CAUGHT = \{/.test(shopSrcV4),
+  '写死在代码里 = 改一处要改两处');
+ok('V4 风险档必须按货值分档（不能一律同风险）',
+  /var BLACK_MARKET_RISK_BANDS = \[/.test(shopSrcV4),
+  '一律同风险 = 小货稳赚大货白送，或者反过来');
+ok('V4 被查必须扣罚款',
+  /if \(state\.gold >= fine\) state\.gold -= fine;/.test(shopSrcV4),
+  '持续风险没有代价 = 私留永远划算');
+ok('V4 被查必须扣声望',
+  /var effect = \{overall: -repLoss, factions: \{\}\};/.test(shopSrcV4) &&
+  /NPC\.applyEffect\(state\.reputation, effect\)/.test(shopSrcV4),
+  '只罚款不扣名声 = 代价少一半');
+ok('V4 被查之后必须清掉挂账',
+  /b\.blackMarketHolds = holds\.filter\(function \(h\) \{\s*\n\s*return caught\.indexOf\(h\) === -1;/.test(shopSrcV4),
+  '不清 = 同一笔被反复罚');
+ok('V4 每日结算必须真的跑黑市',
+  /_settleBlackMarket\(\);/.test(shopSrcV4),
+  '不接线 = 判据满足也不会被查');
+ok('V4 过期挂账必须脱手并留痕',
+  /var expired = holds\.filter\(function \(h\)/.test(shopSrcV4) &&
+  /'black_market_settled'/.test(shopSrcV4),
+  '过期不清 = 风险永久挂着');
+
+/* 违禁判据必须跟 V3 搜查同源。 */
+ok('V4 违禁判据必须走 Core.isContraband（跟 V3 搜查同源）',
+  /Core\.isContraband\(entry\.item\)/.test(shopSrcV4),
+  '另立一套判据 = 会出现「搜查说不是，黑市说是」');
+ok('V4 处置后货必须离手',
+  /Core\.remove\(state\.grid, itemId\);/.test(shopSrcV4),
+  '卖完货还在 = 印钞机');
+ok('V4 三个处置出口必须存在',
+  /reportToLaw: function/.test(shopSrcV4) &&
+  /keepInBlackMarket: function/.test(shopSrcV4) &&
+  /destroyContraband: function/.test(shopSrcV4),
+  '出口不在 = 界面点不动');
+ok('V4 姿态出口必须存在',
+  /blackMarketPosture: function/.test(shopSrcV4),
+  '界面与测试都拿不到数字');
+
+/* 迁移。 */
+ok('V4 迁移必须补齐黑市挂账状态',
+  /baseState\.blackMarketHolds/.test(shopSrcV4) &&
+  /_migrateBlackMarket\(\);/.test(shopSrcV4),
+  '不补 = 旧存档一读就崩');
+
+/* SSOT：界面不许自己带一份判据表。 */
+ok('V4 界面不许自己带一份黑市判据表',
+  !/BLACK_MARKET_OPTIONS/.test(uiSrcV4) &&
+  !/BLACK_MARKET_ACCESS/.test(uiSrcV4) &&
+  !/BLACK_MARKET_CHECK_CHANCE/.test(uiSrcV4) &&
+  !/BLACK_MARKET_RISK_BANDS/.test(uiSrcV4),
+  '界面自己算 = 第二份口径');
+ok('V4 界面必须有 renderBlackMarket',
+  /function renderBlackMarket/.test(uiSrcV4),
+  '没有渲染函数 = 面板不显示');
+ok('V4 界面门槛没过必须整个不渲染',
+  /if \(!d\.unlocked\) return;/.test(uiSrcV4),
+  '留个灰按钮 = 「接触不到」只是装饰');
+ok('V4 界面必须读下发的 options / contraband / holds',
+  /d\.options/.test(uiSrcV4) &&
+  /d\.contraband/.test(uiSrcV4) &&
+  /d\.holds/.test(uiSrcV4),
+  '界面自己找数据 = 第二份口径');
+ok('V4 页面必须有挂载点',
+  /id="wl-black"/.test(src('wasteland.html')),
+  '挂载点不在 = 面板永远不显示');
+ok('V4 契约测试文件存在',
+  existsSync(resolve(root, 'tests/black-market-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('V4 变异测试文件存在',
+  existsSync(resolve(root, 'tests/black-market-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('V4 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/black-market-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    return all > 0 && got === all;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('V4 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:blackmarket'] &&
+              pkg.scripts['test:blackmarket:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('V4 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /black-market-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

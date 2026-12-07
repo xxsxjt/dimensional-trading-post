@@ -8499,6 +8499,17 @@
     _ageComplaints();
     _searchWarnCheck();
     _settleSearch();
+    /* 5d-4. 黑市挂账队列的持续风险（v0.1 缺口 V4）。
+     *
+     * 顺序：
+     *   1. 过期脱手 —— 到期那笔先走，不再有风险
+     *   2. 剩下的逐笔判今天 —— 查到就扣声望 + 罚款
+     *
+     * 为什么放在搜查**之后**：
+     *   搜查会没收店里的违禁品；私留的货早就不在店里了，
+     *   两条线互不干扰，先后无所谓 —— 但放在后面更符合直觉：
+     *   「今天被查了」是官方的事，「黑市被端了」是另一拨人的事。 */
+    _settleBlackMarket();
     // 5e. 生产推进：要有电才会走完天数（断电停工，不扣料也不推进）
     _tickProduction();
     // 5f. 新的一天：解锁换世界，并给今天重新挑一个落脚点
@@ -9175,6 +9186,10 @@
     };
   }
 
+  function _blackMarketPanelData() {
+    return _blackMarketPosture();
+  }
+
   function _concealedPanelData() {
     var points = CONCEALED_ORDER.map(function (key) {
       var posture = _concealedPosture(key);
@@ -9341,6 +9356,24 @@
     var searchEl = document.getElementById('wl-search');
     if (searchEl && UI.renderSearchPressure) {
       UI.renderSearchPressure(searchEl, _searchPanelData(), {});
+    }
+
+    /* 黑市面板（v0.1 缺口 V4）。
+     *
+     * 挂在**基地视图**下面 —— 跟搜查压力面板、藏匿点面板是同一类
+     * 「经营风险」信息。
+     *
+     * 门槛没过时 UI 自己会整个不渲染（unlocked 为假直接 return）——
+     * 「接触不到」必须真的接触不到，界面上不留假入口。 */
+    var blackEl = document.getElementById('wl-black');
+    if (blackEl && UI.renderBlackMarket) {
+      UI.renderBlackMarket(blackEl, _blackMarketPanelData(), {
+        onDispose: function (itemId, optionKey) {
+          if (optionKey === 'report') reportToLaw(itemId);
+          else if (optionKey === 'keep') keepInBlackMarket(itemId);
+          else if (optionKey === 'destroy') destroyContraband(itemId);
+        }
+      });
     }
 
     /* 暗格 / 隐藏仓库（v0.1 缺口 V5）。
@@ -10510,6 +10543,11 @@
     if (!Number.isFinite(state.earnings.earned) || state.earnings.earned < 0) {
       state.earnings.earned = 0;
     }
+    /* v0.1 缺口 V4：黑市挂账队列的状态位补齐。
+     *
+     * 旧存档没有这个字段 —— 不补的话 _settleBlackMarket 会读到 undefined，
+     * 队列判不出长度，挂账要么全丢要么全留。 */
+    _migrateBlackMarket();
 
     // 重置当日状态——但如果存档里有同一天的NPC列表则不刷新（防止退出重进刷客户）
     var savedDay = state._savedDay || 0;
@@ -10549,6 +10587,485 @@
     root.NeonGameBooted = true;
     render();
     return {};
+  }
+
+  /* ══════════════════════════════════════════════════════════════
+   * v0.1 缺口 V4：黑市系统（设计文档 17 章）
+   * ══════════════════════════════════════════════════════════════
+   *
+   * 缺口本体：
+   *   17 章写着「违禁物资处置：上报执法 / 私留销售 / 销毁」，
+   *   还写着「需黑市阵营声誉达标才能接触」。
+   *   而代码里：
+   *   · 没有黑市这条线 —— 违禁品只有「被搜查没收」这一种结局；
+   *   · 玩家把违禁品藏进暗格（V5）之后，除了等被查，没有任何出路；
+   *   · 黑市派声誉（state.reputation.factions['黑市派']）只被读、
+   *     从来没有一条**能反过来给玩家好处**的线。
+   *
+   * ── 三条设计决定 ──────────────────────────────────────────
+   *
+   * ① **门槛是硬门槛，不是软提示。**
+   *   黑市声誉不足 → 这一条线**根本接触不到**（面板不出现、按钮不出现）。
+   *   「接触不到」必须真的接触不到：界面上没有假入口，
+   *   商店层的处置函数也要在门槛前直接拒。
+   *
+   * ② **三个处置选项各有可观测后果，而且后果不同向。**
+   *   · 上报执法：执法派声望 +、黑市派声望 −、钱没有；
+   *   · 私留销售：钱多、黑市派声望 +、执法派声望 −；
+   *   · 销毁：两个方向都不动（安全但白亏货值）。
+   *   上报与私留是**双向**的：一边涨的同时另一边跌 ——
+   *   这跟 V3 搜查的「总体与黑市派两个方向都要动」是同一个道理。
+   *
+   * ③ **私留销售是持续风险，不是一次性结账。**
+   *   私留的货进入「黑市挂账」队列，每天按概率被查一次：
+   *   查到 → 货被没收 + 声望扣 + 罚款。
+   *   队列里的每一笔都有天数倒计时，到期自动「脱手」（交易完成，风险消失）。
+   *   如果私留只是一次性拿钱，那它就是个更划算的普通交易，
+   *   「风险」两个字是假的。
+   *
+   * ── 口径只有一处 ──────────────────────────────────────────
+   *   门槛判定、选项价格、风险概率、后果数值全部挂在数据表上，
+   *   界面只负责显示商店层下发的数字。
+   */
+
+  /* 接触门槛 —— 声望不够就完全接触不到。 */
+  var BLACK_MARKET_ACCESS = {
+    minBlackRep: 20,
+    minTrades: 5,
+    label: '黑市渠道',
+    desc: '黑市派声誉达到 20、且成交满 5 笔，才有人肯跟你谈这批货。'
+  };
+
+  /* 三种处置方式。
+   *
+   * 数值口径说明：
+   *   · report —— 执法派 +8 / 黑市派 −10；不给钱（官方不给你钱）；
+   *   · keep   —— 执法派 −6 / 黑市派 +6；按货值 × keepRate 收钱（高价）；
+   *   · destroy—— 不动任何声望；按货值 × destroyRate 折损（安全但亏）。
+   *
+   * 为什么私留不是「稳赚」：keepRate 高，但队列每天被查一次，
+   * 被查一次就全没 —— 期望值不划算，但玩家有权赌。 */
+  var BLACK_MARKET_OPTIONS = {
+    report: {
+      key: 'report', label: '上报执法', icon: '⚖',
+      repGain: 8, blackRepLoss: 10,
+      payoutRate: 0,
+      desc: '把货交给执法队。执法派声望上升，黑市派声望下降。钱没有 —— 官方不给你钱。',
+      risk: '无风险。',
+      riskTag: 'safe'
+    },
+    keep: {
+      key: 'keep', label: '私留销售', icon: '🗡',
+      repLoss: 6, blackRepGain: 6,
+      payoutRate: 1.35,
+      desc: '走黑市卖高价。黑市派声望上升，执法派声望下降 —— 以后官方会盯上你。',
+      risk: '持续风险：货进挂账队列，每天都可能被查，查到全没。',
+      riskTag: 'risky'
+    },
+    destroy: {
+      key: 'destroy', label: '销毁', icon: '🔥',
+      repGain: 0, blackRepGain: 0, blackRepLoss: 0, repLoss: 0,
+      payoutRate: 0.15,
+      desc: '把货烧掉。谁都不欠谁，谁也不得罪 —— 但货值基本作废。',
+      risk: '无风险。',
+      riskTag: 'safe'
+    }
+  };
+
+  var BLACK_MARKET_ORDER = ['report', 'keep', 'destroy'];
+
+  /* 私留挂账队列 —— 持续风险的载体。
+   *
+   * 每笔挂账：
+   *   { id, itemId, item, value, day, expireDay, risk }
+   *
+   * risk 越大，每天被查中的概率越高。
+   * expireDay 到期自动脱手（钱早给了，风险到此为止）——
+   * 没有这一步的话，私留就变成永久风险，玩家只能销毁，
+   * 那三个选项就退化成一个。 */
+  var BLACK_MARKET_HOLD_DAYS = 5;
+
+  /* 每天被查中的概率（按风险档）。 */
+  var BLACK_MARKET_CHECK_CHANCE = {
+    low: 0.18,
+    mid: 0.30,
+    high: 0.45
+  };
+
+  /* 被查到时的后果。 */
+  var BLACK_MARKET_CAUGHT = {
+    repLoss: 5,
+    blackRepLoss: 8,
+    fine: 120,
+    seizeAll: true
+  };
+
+  /* 风险档怎么定 —— 按货值。
+   *
+   * 【为什么按货值】
+   *   私留的动机就是钱。货越大越值钱，越值得冒险，
+   *   也越显眼 —— 风险必须跟着货值走，
+   *   否则「一律同风险」就等于「小货稳赚大货白送」或者反过来。 */
+  var BLACK_MARKET_RISK_BANDS = [
+    { key: 'low',  minValue: 0,   maxValue: 300,  label: '低风险' },
+    { key: 'mid',  minValue: 300, maxValue: 900,  label: '中风险' },
+    { key: 'high', minValue: 900, maxValue: Infinity, label: '高风险' }
+  ];
+
+  /* ── 黑市声誉 ───────────────────────────────────────────── */
+  function _blackRep() {
+    if (!state || !state.reputation || !state.reputation.factions) return 0;
+    var n = state.reputation.factions['黑市派'];
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  /* ── 执法派声誉 ─────────────────────────────────────────── */
+  function _lawRep() {
+    if (!state || !state.reputation || !state.reputation.factions) return 0;
+    var n = state.reputation.factions['执法派'];
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  /* 门槛进度 —— 玩家要看「还差多少」。 */
+  function _blackAccessProgress() {
+    var rep = _blackRep();
+    var trades = state.tradeCount || 0;
+    return {
+      blackRep: rep,
+      blackRepNeed: BLACK_MARKET_ACCESS.minBlackRep,
+      blackRepLeft: Math.max(0, BLACK_MARKET_ACCESS.minBlackRep - rep),
+      blackRepMet: rep >= BLACK_MARKET_ACCESS.minBlackRep,
+      trades: trades,
+      tradesNeed: BLACK_MARKET_ACCESS.minTrades,
+      tradesLeft: Math.max(0, BLACK_MARKET_ACCESS.minTrades - trades),
+      tradesMet: trades >= BLACK_MARKET_ACCESS.minTrades,
+      unlocked: rep >= BLACK_MARKET_ACCESS.minBlackRep &&
+                 trades >= BLACK_MARKET_ACCESS.minTrades,
+      desc: BLACK_MARKET_ACCESS.desc
+    };
+  }
+
+  /* 货值 → 风险档（纯查表）。 */
+  function _blackRiskBand(value) {
+    var v = Number.isFinite(value) ? value : 0;
+    for (var i = 0; i < BLACK_MARKET_RISK_BANDS.length; i++) {
+      var b = BLACK_MARKET_RISK_BANDS[i];
+      if (v >= b.minValue && v < b.maxValue) return b;
+    }
+    return BLACK_MARKET_RISK_BANDS[0];
+  }
+
+  /* 挂账队列根（迁移兜底）。 */
+  function _blackRoot() {
+    if (!state.baseState) state.baseState = {};
+    if (!Array.isArray(state.baseState.blackMarketHolds)) {
+      state.baseState.blackMarketHolds = [];
+    }
+    return state.baseState;
+  }
+
+  /* 队列里还没到期的挂账。 */
+  function _blackActiveHolds() {
+    var b = _blackRoot();
+    return b.blackMarketHolds.filter(function (h) {
+      return h && Number.isFinite(h.expireDay) && h.expireDay > state.day;
+    });
+  }
+
+  /* 玩家的违禁品清单 —— 三种处置的**对象**。
+   *
+   * 【口径只有一处】
+   *   违禁判据走 Core.isContraband，跟游戏其他地方完全一致
+   *   （跟 V3 搜查查的是同一套判据 —— 否则会出现
+   *   「搜查说它不是违禁品，黑市说它是」这种没法解释的事）。 */
+  function _blackContrabandItems() {
+    var out = [];
+    var grid = state.grid && state.grid.items ? state.grid.items : {};
+    Object.keys(grid).forEach(function (id) {
+      var entry = grid[id];
+      if (!entry || !entry.item) return;
+      if (!Core.isContraband(entry.item)) return;
+      var val = _realizableValue(entry.item);
+      out.push({
+        itemId: id,
+        item: entry.item,
+        name: entry.item.name || id,
+        value: val,
+        risk: _blackRiskBand(val)
+      });
+    });
+    return out;
+  }
+
+  /* 每个处置选项在**这件货**上的具体后果（纯函数，不改状态）。 */
+  function _blackOptionPosture(optionKey, value) {
+    var o = BLACK_MARKET_OPTIONS[optionKey];
+    if (!o) return null;
+    var v = Number.isFinite(value) ? value : 0;
+    var band = _blackRiskBand(v);
+    var out = {
+      key: o.key, label: o.label, icon: o.icon,
+      desc: o.desc, risk: o.risk, riskTag: o.riskTag,
+      payout: Math.round(v * o.payoutRate),
+      repGain: o.repGain || 0,
+      repLoss: o.repLoss || 0,
+      blackRepGain: o.blackRepGain || 0,
+      blackRepLoss: o.blackRepLoss || 0,
+      riskKey: band.key,
+      riskLabel: band.label,
+      checkChance: BLACK_MARKET_CHECK_CHANCE[band.key]
+    };
+    if (o.key === 'keep') {
+      out.holdDays = BLACK_MARKET_HOLD_DAYS;
+      out.dailyCheckChance = BLACK_MARKET_CHECK_CHANCE[band.key];
+    }
+    return out;
+  }
+
+  /* 黑市面板的姿态 —— 界面唯一的数据来源。 */
+  function _blackMarketPosture() {
+    var access = _blackAccessProgress();
+    var contraband = _blackContrabandItems();
+    var holds = _blackActiveHolds().map(function (h) {
+      var bandLabel = '低风险';
+      for (var i = 0; i < BLACK_MARKET_RISK_BANDS.length; i++) {
+        if (BLACK_MARKET_RISK_BANDS[i].key === h.risk) {
+          bandLabel = BLACK_MARKET_RISK_BANDS[i].label;
+          break;
+        }
+      }
+      return {
+        id: h.id,
+        name: (h.item && h.item.name) || h.itemId,
+        value: h.value,
+        day: h.day,
+        expireDay: h.expireDay,
+        daysLeft: Math.max(0, h.expireDay - state.day),
+        riskKey: h.risk,
+        riskLabel: bandLabel,
+        dailyCheckChance: BLACK_MARKET_CHECK_CHANCE[h.risk] || 0
+      };
+    });
+    return {
+      unlocked: access.unlocked,
+      access: access,
+      contraband: contraband,
+      options: BLACK_MARKET_ORDER.map(function (k) {
+        return _blackOptionPosture(k, contraband.length ? contraband[0].value : 0);
+      }),
+      holds: holds,
+      holdCount: holds.length,
+      totalHoldValue: holds.reduce(function (s, h) { return s + (h.value || 0); }, 0),
+      lawRep: _lawRep(),
+      blackRep: _blackRep(),
+      defs: {
+        access: BLACK_MARKET_ACCESS,
+        holdDays: BLACK_MARKET_HOLD_DAYS,
+        caught: BLACK_MARKET_CAUGHT
+      }
+    };
+  }
+
+  /* 三个选项共用的一次执行。
+   *
+   * 【为什么门槛检查放在最前面】
+   *   「接触不到」必须真的接触不到 ——
+   *   界面藏按钮只是第一层，函数自己也必须拒。
+   *   契约测试会直接调这个函数来验这一条。 */
+  function _blackDispose(itemId, optionKey) {
+    if (state.gameOver) return {ok: false, reason: 'gameover'};
+
+    /* ① 门槛。 */
+    var access = _blackAccessProgress();
+    if (!access.unlocked) {
+      state.todayEvents.push(_makeEvent('black_market_fail', '黑市不接你的生意',
+        '黑市派声望 ' + access.blackRep + '（要 ' + access.blackRepNeed +
+        '），成交 ' + access.trades + ' 笔（要 ' + access.tradesNeed + ' 笔）。' +
+        '条件不够，这条线你还接触不到。'));
+      return {ok: false, reason: 'locked', access: access};
+    }
+
+    /* ② 选项必须存在。 */
+    var o = BLACK_MARKET_OPTIONS[optionKey];
+    if (!o) {
+      state.todayEvents.push(_makeEvent('black_market_fail', '没有这条路',
+        '不认识这个处置方式。'));
+      return {ok: false, reason: 'bad_option'};
+    }
+
+    /* ③ 货必须在仓库里，而且必须是违禁品。 */
+    var entry = state.grid && state.grid.items ? state.grid.items[itemId] : null;
+    if (!entry || !entry.item) {
+      state.todayEvents.push(_makeEvent('black_market_fail', '手里没这件货',
+        '找不到要处置的货。'));
+      return {ok: false, reason: 'no_item'};
+    }
+    if (!Core.isContraband(entry.item)) {
+      state.todayEvents.push(_makeEvent('black_market_fail', '这货不是违禁品',
+        '普通货不走黑市这条线。'));
+      return {ok: false, reason: 'not_contraband'};
+    }
+
+    var item = entry.item;
+    var value = _realizableValue(item);
+    var band = _blackRiskBand(value);
+
+    /* ④ 货先离手 —— 三条路都是「货没了换别的」。 */
+    Core.remove(state.grid, itemId);
+
+    /* ⑤ 钱。 */
+    var payout = Math.round(value * o.payoutRate);
+    if (payout > 0) state.gold += payout;
+
+    /* ⑥ 声誉 —— 上报与私留是**双向**的。 */
+    var repEffect = {overall: 0, factions: {}};
+    if (o.repGain) repEffect.overall += o.repGain;
+    if (o.repLoss) repEffect.overall += (-o.repLoss);
+    if (NPC && NPC.FACTIONS && NPC.FACTIONS.indexOf('执法派') !== -1) {
+      var lawDelta = (o.repGain || 0) - (o.repLoss || 0);
+      if (lawDelta) repEffect.factions['执法派'] = lawDelta;
+    }
+    if (NPC && NPC.FACTIONS && NPC.FACTIONS.indexOf('黑市派') !== -1) {
+      var blackDelta = (o.blackRepGain || 0) - (o.blackRepLoss || 0);
+      if (blackDelta) repEffect.factions['黑市派'] = blackDelta;
+    }
+    if (state.reputation) {
+      NPC.applyEffect(state.reputation, repEffect);
+    }
+
+    /* ⑦ 私留 → 进挂账队列（持续风险从这里开始）。 */
+    if (o.key === 'keep') {
+      var b = _blackRoot();
+      /* 挂账 id 必须是**确定的**（不抽随机数）——
+       * 处置动作本身不该摇一次骰子：同一个存档、同一件货，
+       * 重放一次必须得到同一个 id，否则存档往返会凭空多出挂账。 */
+      b.blackMarketHolds.push({
+        id: 'hold_' + itemId + '_d' + state.day + '_' + b.blackMarketHolds.length,
+        itemId: itemId,
+        item: item,
+        value: value,
+        day: state.day,
+        expireDay: state.day + BLACK_MARKET_HOLD_DAYS,
+        risk: band.key
+      });
+    }
+
+    /* ⑧ 事件。 */
+    var detail = o.label + '：' + (item.name || itemId) +
+      '（货值 ¤' + value + '）' +
+      (payout ? '，收下 ¤' + payout : '') +
+      (repEffect.overall ? '，总体声望 ' + (repEffect.overall > 0 ? '+' : '') + repEffect.overall : '') +
+      (repEffect.factions['执法派'] ? '，执法派 ' +
+        (repEffect.factions['执法派'] > 0 ? '+' : '') + repEffect.factions['执法派'] : '') +
+      (repEffect.factions['黑市派'] ? '，黑市派 ' +
+        (repEffect.factions['黑市派'] > 0 ? '+' : '') + repEffect.factions['黑市派'] : '') + '。';
+    if (o.key === 'keep') {
+      detail += ' 货进黑市挂账，' + BLACK_MARKET_HOLD_DAYS + ' 天内每天都可能被查' +
+        '（' + band.label + '，每天 ' + Math.round(BLACK_MARKET_CHECK_CHANCE[band.key] * 100) + '%）。';
+    }
+    state.todayEvents.push(_makeEvent('black_market', o.label, detail));
+
+    Core.saveGame(state);
+    render();
+    return {
+      ok: true,
+      option: o.key,
+      itemId: itemId,
+      value: value,
+      payout: payout,
+      repEffect: repEffect,
+      riskKey: band.key,
+      holdDays: o.key === 'keep' ? BLACK_MARKET_HOLD_DAYS : 0
+    };
+  }
+
+  /* 上报执法。 */
+  function reportToLaw(itemId) { return _blackDispose(itemId, 'report'); }
+  /* 私留销售。 */
+  function keepInBlackMarket(itemId) { return _blackDispose(itemId, 'keep'); }
+  /* 销毁。 */
+  function destroyContraband(itemId) { return _blackDispose(itemId, 'destroy'); }
+
+  /* ── 每日结算：挂账队列的风险 ──────────────────────────────
+   *
+   * 【PRNG 契约】
+   *   这里**允许**抽随机数 —— 风险本来就该有运气成分。
+   *   但**判定口径**（每天查几次、查到扣多少）不许随机，
+   *   那些数都挂在 BLACK_MARKET_CHECK_CHANCE / BLACK_MARKET_CAUGHT 上。
+   *
+   * 【顺序】
+   *   先过期脱手，再判今天 —— 过期了就该走，不能再被查到。 */
+  function _settleBlackMarket() {
+    var b = _blackRoot();
+    var holds = b.blackMarketHolds;
+    if (!holds.length) return null;
+
+    /* ① 过期脱手。 */
+    var expired = holds.filter(function (h) {
+      return h && Number.isFinite(h.expireDay) && h.expireDay <= state.day;
+    });
+    if (expired.length) {
+      holds = holds.filter(function (h) {
+        return !(h && Number.isFinite(h.expireDay) && h.expireDay <= state.day);
+      });
+      b.blackMarketHolds = holds;
+      state.todayEvents.push(_makeEvent('black_market_settled', '黑市那边结清了',
+        expired.length + ' 笔挂账脱手（共值 ¤' +
+        expired.reduce(function (s, h) { return s + (h.value || 0); }, 0) +
+        '）。钱早收好了，这一批的事跟店里没关系了。'));
+    }
+
+    /* ② 剩下的挂账逐笔判今天。 */
+    var caught = [];
+    holds.forEach(function (h) {
+      if (!h || !h.risk) return;
+      var chance = BLACK_MARKET_CHECK_CHANCE[h.risk];
+      if (!chance) return;
+      if (Math.random() >= chance) return;
+      caught.push(h);
+    });
+    if (!caught.length) return null;
+
+    /* ③ 查到：货早就不在店里了，所以是「黑市那边被端了」，
+     *    但玩家的声誉与罚款照算 —— 私留的风险由玩家承担。 */
+    var lost = caught.reduce(function (s, h) { return s + (h.value || 0); }, 0);
+    b.blackMarketHolds = holds.filter(function (h) {
+      return caught.indexOf(h) === -1;
+    });
+
+    var repLoss = BLACK_MARKET_CAUGHT.repLoss;
+    var blackLoss = BLACK_MARKET_CAUGHT.blackRepLoss;
+    var fine = BLACK_MARKET_CAUGHT.fine;
+    if (state.gold >= fine) state.gold -= fine;
+
+    if (state.reputation) {
+      var effect = {overall: -repLoss, factions: {}};
+      if (NPC && NPC.FACTIONS && NPC.FACTIONS.indexOf('黑市派') !== -1) {
+        effect.factions['黑市派'] = -blackLoss;
+      }
+      NPC.applyEffect(state.reputation, effect);
+    }
+
+    state.todayEvents.push(_makeEvent('black_market_caught', '黑市那边被端了',
+      caught.length + ' 笔挂账被查获（共值 ¤' + lost + '）。' +
+      '罚款 ¤' + fine + '，总体声望 -' + repLoss +
+      '，黑市派声望 -' + blackLoss + '。'));
+
+    return {caught: caught.length, lost: lost, fine: fine, repLoss: repLoss, blackRepLoss: blackLoss};
+  }
+
+  /* ── 迁移补状态 ─────────────────────────────────────────── */
+  function _migrateBlackMarket() {
+    var b = _blackRoot();
+    if (!Array.isArray(b.blackMarketHolds)) b.blackMarketHolds = [];
+    /* 逐笔兜底 —— 旧存档里的挂账可能缺字段。 */
+    b.blackMarketHolds = b.blackMarketHolds.filter(function (h) {
+      return h && h.item && Number.isFinite(h.value);
+    }).map(function (h) {
+      if (!Number.isFinite(h.expireDay)) h.expireDay = (h.day || state.day) + BLACK_MARKET_HOLD_DAYS;
+      if (!h.risk) h.risk = _blackRiskBand(h.value).key;
+      return h;
+    });
   }
 
   // ── 公开 API ─────────────────────────────────────────────
@@ -10616,6 +11133,13 @@
     /* 手动触发一次搜查 —— 只给测试与「查封后重开」用。
      * 日常流程由 _settleSearch 按条件自动判，不走这个口。 */
     runSearch: function (tier) { return _runSearch(tier); },
+    /* v0.1 缺口 V4：黑市系统的对外出口（同一个理由）。
+     * 界面与契约测试都问这几个函数拿数 / 下指令，
+     * 界面**不许**自己算门槛、自己算价、自己改 state。 */
+    blackMarketPosture: function () { return _blackMarketPosture(); },
+    reportToLaw: function (itemId) { return reportToLaw(itemId); },
+    keepInBlackMarket: function (itemId) { return keepInBlackMarket(itemId); },
+    destroyContraband: function (itemId) { return destroyContraband(itemId); },
     restart: function () {
       try { root.localStorage.removeItem(SAVE_KEY); } catch (e) {}
       state = null;
