@@ -1,0 +1,10 @@
+{
+  "name": "dimensional-trading-post-minigame",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "界门交易 · 微信小游戏版。type=commonjs 是因为小游戏运行时用 CommonJS（require / module.exports），而仓库根是 type=module。",
+  "scripts": {
+    "build": "node build.mjs"
+  }
+}

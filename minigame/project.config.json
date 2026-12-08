@@ -1,0 +1,31 @@
+{
+  "description": "界门交易 · 微信小游戏版（core-loop 批次）",
+  "compileType": "game",
+  "libVersion": "3.5.5",
+  "appid": "touristappid",
+  "projectname": "dimensional-trading-post-minigame",
+  "setting": {
+    "es6": true,
+    "enhance": false,
+    "minified": false,
+    "postcss": false,
+    "urlCheck": false,
+    "babelSetting": {
+      "ignore": [],
+      "disablePlugins": [],
+      "outputPath": ""
+    }
+  },
+  "condition": {
+    "game": {
+      "list": [
+        {
+          "name": "core-loop",
+          "pathName": "",
+          "query": "",
+          "scene": null
+        }
+      ]
+    }
+  }
+}

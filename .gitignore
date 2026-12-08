@@ -11,3 +11,11 @@ tools/art/.raw/
 
 # 工作树目录，不属于仓库内容
 game/
+
+# 微信小游戏：构建产物与资源管线中间产物（可由 npm run minigame:build 重建）
+minigame/dist/
+minigame/assets-dist/
+
+# 变更守卫的运行时文件
+.mutation-guard-journal.json
+.mutation-guard.lock
