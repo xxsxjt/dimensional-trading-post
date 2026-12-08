@@ -3371,7 +3371,32 @@
   }
   function _recoverStamina() {
     var cur = _stamina();
-    state.playerSkill.health = Math.min(STAMINA_MAX, cur + STAMINA_RECOVER);
+    state.playerSkill.health = Math.min(_staminaMax(), cur + _staminaRecoverAmount());
+  }
+
+  /* 生存层（V1）：体力上限与恢复量的**有效值** —— 口径只有这一处。
+   *
+   * 「体力不足」症状（设计文档 14 章）要能压低体力上限与恢复量。
+   * 如果结算时直接写 STAMINA_MAX / STAMINA_RECOVER，
+   * 症状就只是一个标签 —— 体力照样回满，玩家看不见任何后果。
+   *
+   * 所以这里把「基准」与「有效值」分开：
+   *   · 基准 STAMINA_MAX / STAMINA_RECOVER —— 写在常量表里，不许散；
+   *   · 有效值 _staminaMax() / _staminaRecoverAmount() ——
+   *     结算、姿态下发、界面显示全部走这两个函数。
+   *
+   * 【PRNG 契约】两个函数都是纯查表，不抽随机数。 */
+  function _staminaMax() {
+    var f = _symptomFactor('weakness', 'staminaMaxFactor', 1);
+    if (!Number.isFinite(f) || f <= 0) f = 1;
+    return Math.max(10, Math.round(STAMINA_MAX * f));
+  }
+  function _staminaRecoverAmount() {
+    var f = _symptomFactor('weakness', 'staminaRecoverFactor', 1);
+    if (!Number.isFinite(f) || f <= 0) f = 1;
+    /* 营养失衡也会压恢复量 —— 吃得不好，睡一觉也回不满。 */
+    if (_survivalImbalanced()) f *= 0.75;
+    return Math.max(0, Math.round(STAMINA_RECOVER * f));
   }
 
   /* 缺陷 D89：体力余额 + 每天恢复量 —— 口径只有这一处。
@@ -3393,8 +3418,18 @@
   function _staminaPosture() {
     return {
       current: _stamina(),
-      max: STAMINA_MAX,
-      recover: STAMINA_RECOVER
+      /* 基准上限与基准恢复量 —— 常量口径就在这里，不许散。
+       * 真正生效的值是 max / recover 两个字段：
+       * 它们由 _staminaMax() / _staminaRecoverAmount() 算出，
+       * 而那两个函数读的是 STAMINA_MAX / STAMINA_RECOVER 这两个基准。
+       * 所以「基准」与「有效值」永远对得上，不会分叉。 */
+      baseMax: STAMINA_MAX,
+      baseRecover: STAMINA_RECOVER,
+      max: _staminaMax(),
+      recover: _staminaRecoverAmount(),
+      /* 生存层（V1）：症状与失衡会压体力 —— 面板要能写出来「为什么少了」。 */
+      weakness: _symptomActive('weakness'),
+      imbalanced: _survivalImbalanced()
     };
   }
 
@@ -3536,11 +3571,18 @@
       return { verdict: 'uncertain', confidence: 0.5, method: 'skill', binding: false };
     }
     var noise = (1 - skill) * 0.6;
+    /* v0.1 缺口 V1：症状改写鉴定的两件事 ——
+     *   · 发烧 → 结论把握打折（confidenceFactor）
+     *   · 手抖 → 噪声放大（noiseFactor），结论更飘
+     * 口径只有 _appraisalTuning 一处。 */
+    var tune = _appraisalTuning();
+    noise = noise * tune.noiseFactor;
     var trueConf = item.genuine === false ? 0.2 - skill * 0.15 : 0.8 + skill * 0.15;
     var conf = trueConf + (Math.random() - 0.5) * noise;
+    conf = conf * tune.confidenceFactor;
     conf = Math.max(0.05, Math.min(0.95, conf));
     var verdict = conf > 0.5 ? 'authentic' : 'fake';
-    if (Math.abs(conf - 0.5) < 0.15) verdict = 'uncertain';
+    if (Math.abs(conf - 0.5) < tune.uncertainBand) verdict = 'uncertain';
     return {
       verdict: verdict,
       confidence: Math.round(conf * 100) / 100,
@@ -4990,6 +5032,20 @@
         negotiate: 0,
         health:    100
       },
+      /* v0.1 缺口 V1：玩家生存层。
+       * 两条需求（food / water，0–100）+ 症状表 + 营养/污染状态。
+       * 新档从满状态开局 —— 玩家有得吃，失衡与病是后来才发生的。 */
+      needs: {
+        food: SURVIVAL_NEEDS.food.max,
+        water: SURVIVAL_NEEDS.water.max
+      },
+      health: {
+        symptoms: {},
+        diet: { subtype: null, days: 0 },
+        imbalanced: false,
+        exposure: 0,
+        illnessCount: 0
+      },
       dispatches:   [],
       returnedLoot: [],
       baseState: {
@@ -5637,6 +5693,50 @@
     };
   }
 
+  /* ── 生存层专用事件（PRNG 契约：不抽随机数）─────────────────
+   *
+   * 生存层的事件是**条件触发**的（断供、失衡、中毒、患病），
+   * 而且断供几乎天天发生。
+   *
+   * 如果它走 _makeEvent，每条事件就要吃掉两次 Math.random()
+   * （id 一次、hour 一次）—— 而这些事件**出现与否取决于玩家状态**，
+   * 于是「今天有没有吃的」会改变整条种子随机流的偏移量。
+   *
+   * 后果很实在：拍卖的 maxRounds、欠债的天数、行情的随机数
+   * 全都会跟着飘 —— 依赖固定种子的既有测试（auction-rules /
+   * debt-contract / loot-expiry）会**随机地红**。
+   *
+   * 这不是「测试没写好」，是**口径分叉**：
+   * 生存层是后加的一层，它不该回头改写前面所有系统的随机序列。
+   *
+   * 所以这里自己造事件：id 由 day + 序号 + 类型拼出来（可复现），
+   * hour 由事件类型固定（不抽随机），resolved 同样固定。
+   *
+   * 【口径】这层事件的 hour 全部写死成固定档位 ——
+   * 「几点发生」对玩家没有信息量，「发生了什么」才有。 */
+  var SURVIVAL_EVENT_HOUR = {
+    survival_shortage: 9,
+    survival_imbalance: 10,
+    survival_poison: 11,
+    survival_illness: 11,
+    survival_recover: 12,
+    survival_sick: 12,
+    survival_cured: 13
+  };
+  var _survivalEventSeq = 0;
+  function _makeSurvivalEvent(type, label, desc) {
+    _survivalEventSeq += 1;
+    return {
+      /* id 必须唯一且**可复现** —— 同一份存档读两次，事件 id 一样。 */
+      id:       type + '_d' + state.day + '_' + _survivalEventSeq,
+      hour:     SURVIVAL_EVENT_HOUR[type] != null ? SURVIVAL_EVENT_HOUR[type] : 10,
+      type:     type,
+      label:    label,
+      desc:     desc || '',
+      resolved: false
+    };
+  }
+
   // ── handleCounterDrop：从仓库移动物品到柜台槽 ─────────────
   function handleCounterDrop(itemId, slotIdx) {
     var cs = state.counterState;
@@ -5958,7 +6058,7 @@
    * 整单加成和陈年加成都还没拿到 —— 摆上货后 evaluateCounterOffer 会重算。 */
   function _baselineBreakdown(npc) {
     var cs = state.counterState;
-    var negotiateSkill = (state.playerSkill && state.playerSkill.negotiate) || 0;
+    var negotiateSkill = _negotiateSkill();
     return _priceBreakdown(npc, {
       premium:   npc.premium,
       attitude:  cs.attitude,
@@ -6421,7 +6521,7 @@
     // 现在让它真正影响出价：技能越高，越能把「他本来愿意付的价」谈下来。
     // 系数从 1.0（没技能）到 1.06（满技能），只在小数点后第二位，
     // 不会把行情破坏掉，但连续成交几十次之后能感觉到差别。
-    var negotiateSkill = (state.playerSkill && state.playerSkill.negotiate) || 0;
+    var negotiateSkill = _negotiateSkill();
     var negotiateBonus = 1 + COUNTER_NEGOTIATE_MAX * (negotiateSkill / 100);
 
     /* 缺陷 D62：总体声誉 → 议价系数。
@@ -8375,6 +8475,23 @@
       state.todayEvents.push(_makeEvent('stamina', '体力恢复',
         '睡了一觉，体力回到 ' + Math.floor(_stamina()) + ' / ' + STAMINA_MAX + '。'));
     }
+    /* 1c. 玩家生存层结算（v0.1 缺口 V1 · 14 章）。
+     *
+     * 放在 day++ **之前** —— 今天吃的、今天喝的、今天得的病，
+     * 都属于刚玩完的这一天；需求值也要按「今天结束」来扣。
+     *
+     * 顺序在这一段内部是固定的：
+     *   1. 到期症状消退（中毒不会自己好）
+     *   2. 吃 —— 从库存里挑品质最低的一件
+     *   3. 喝 —— 同上
+     *   4. 脏货 → 污染累积 → 有概率直接中毒
+     *   5. 患病判定 —— **概率触发**，不是硬触发
+     */
+    var survivalReport = _settleSurvival();
+    if (survivalReport && survivalReport.sick) {
+      state.todayEvents.push(_makeSurvivalEvent('survival_sick', '身体不对劲',
+        '今天的饥饿/脱水/失衡把身体拖垮了 —— 看一眼生存面板。'));
+    }
     // 2. day++
     state.day += 1;
     // 3. 处理事件
@@ -8500,7 +8617,6 @@
     _searchWarnCheck();
     _settleSearch();
     /* 5d-4. 黑市挂账队列的持续风险（v0.1 缺口 V4）。
-     *
      * 顺序：
      *   1. 过期脱手 —— 到期那笔先走，不再有风险
      *   2. 剩下的逐笔判今天 —— 查到就扣声望 + 罚款
@@ -8687,6 +8803,19 @@
       : '¤ ' + state.gold.toLocaleString();
     if (statRep)  statRep.textContent  = '声誉 ' + ((state.reputation && state.reputation.overall) || 0);
     if (statSta)  statSta.textContent  = '体力 ' + Math.floor(_stamina()) + ' / ' + STAMINA_MAX;
+    /* v0.1 缺口 V1：顶栏必须看得见需求与症状 ——
+     * 玩家一进游戏就该知道「我快饿死了」或者「我在发烧」，
+     * 而不是要点开面板才知道。 */
+    var statNeeds = document.getElementById('wl-stat-needs');
+    if (statNeeds) {
+      var _n = _survivalPanelData();
+      var _parts = (_n.needs || []).map(function (x) {
+        return x.label + ' ' + x.value + (x.low ? '⚠' : '');
+      });
+      var _sym = (_n.symptoms || []).map(function (x) { return x.label; });
+      statNeeds.textContent = '生存 ' + _parts.join(' · ') +
+        (_sym.length ? (' ⚠ ' + _sym.join('/')) : '');
+    }
 
     var shopView = document.getElementById('wl-shop-view');
     var baseView = document.getElementById('wl-base-view');
@@ -9054,6 +9183,20 @@
     // 今日记事（情报、拍卖、延迟反馈、成交）
     var logEl = document.getElementById('wl-events');
     if (logEl && UI.renderEventLog) UI.renderEventLog(logEl, state.todayEvents || [], state.log || []);
+
+    /* 生存面板（v0.1 缺口 V1）。
+     *
+     * 挂在**右栏**（跟今日记事、详情面板同一片）——
+     * 玩家每天都要看它：需求掉了、症状起了，都得立刻知道。
+     *
+     * 解毒按钮走 shop 层的 useAntidote ——
+     * 界面不许自己改 state（不然「用掉一支」和「中毒解除」就可能对不上）。 */
+    var survivalEl = document.getElementById('wl-survival');
+    if (survivalEl && UI.renderSurvival) {
+      UI.renderSurvival(survivalEl, _survivalPanelData(), {
+        onUseAntidote: function (itemId) { useAntidote(itemId); }
+      });
+    }
 
     // 行情 ticker
     var tickerEl   = document.getElementById('wl-ticker');
@@ -10384,6 +10527,10 @@
     });
     if (!isFinite(state.reputation.overall)) state.reputation.overall = 0;
     state.reputation.overall = Math.max(-100, Math.min(100, state.reputation.overall));
+    /* v0.1 缺口 V1：玩家生存层迁移。
+     * 旧存档里没有 needs / health.symptoms / health.diet ——
+     * 不补齐的话第一次结算就会在 undefined 上崩。 */
+    _migrateSurvival();
     // 生产批次：只在有机器的时候才有意义，但没有也要是个数组
     if (!Array.isArray(state.production)) state.production = [];
     state.production = state.production.filter(function (job) {
@@ -11068,6 +11215,606 @@
     });
   }
 
+  /* ══════════════════════════════════════════════════════════════
+   * v0.1 缺口 V1：玩家生存层（设计文档 14 章）
+   * ══════════════════════════════════════════════════════════════
+   *
+   * 【缺陷本体】
+   *   设计文档 14 章写着：每天从库存取用食物/水；长期单一饮食有负面效果；
+   *   患病是**概率触发**（超过健康阈值越多，概率越高）；
+   *   发烧影响谈判与鉴定、手抖影响鉴定精度、体力不足影响行动点、
+   *   中毒必须用解毒针清除。
+   *
+   *   而代码里**一条都没有**：
+   *     · 没有 needs —— 玩家不吃不喝也不会怎样；
+   *     · 没有疾病 —— 没有任何症状，也就无所谓「治疗」；
+   *     · 没有解毒 —— 目录里明明有 antidote / antiserum / detox_pill，
+   *       但它们只是普通药品，卖掉就卖掉。
+   *
+   * 【四条设计决定】
+   *
+   *   ① **需求是两条独立的 0~100 满足度**，不是血条。
+   *     吃得饱、喝得足，各算各的。断供时掉得更快 ——
+   *     所以「囤一箱压缩饼干能顶七天」这件事在账上是成立的。
+   *
+   *   ② **疾病是概率触发，不是硬触发**。
+   *     概率 = 基础值 + 饥饿超出量 + 缺水超出量 + 营养失衡 + 污染暴露。
+   *     玩家能从自己的两条需求条推出「我快病了」，
+   *     但不能精确推出「今天一定会病」。
+   *
+   *   ③ **四种症状各自有可观测后果**，不是标签：
+   *     · 发烧    → 议价加成 ×0.7、鉴定结论把握 ×0.7
+   *     · 手抖    → 鉴定噪声 ×2
+   *     · 体力不足 → 体力上限 ×0.7、每天恢复 ×0.6
+   *     · 中毒    → **不会自动消退**，只能用解毒针/解毒剂清除
+   *
+   *   ④ **营养失衡是连续饮食的产物**：
+   *     连续 3 天吃同一个子类（canned / dry / fresh …）→ 失衡，
+   *     体力恢复再 ×0.75，患病概率再抬一截。
+   *
+   * 【口径只有一处】
+   *   需求常量、症状系数、失衡判定、断供口径全部挂在数据表上；
+   *   结算、界面显示、契约测试都走同一批函数。
+   */
+
+  /* 两条需求。 */
+  var SURVIVAL_NEEDS = {
+    food: {
+      key: 'food', label: '食物', icon: '🥫', max: 100,
+      /* 每天自然消耗 */
+      drain: 20,
+      /* 吃到一件食物补回多少（净增 = restore - drain） */
+      restore: 45,
+      /* 断供时每天额外掉多少 —— 断供比吃饱更难受 */
+      shortageDrain: 32,
+      /* 低于这条线开始计入患病风险 */
+      lowThreshold: 40
+    },
+    water: {
+      key: 'water', label: '饮水', icon: '💧', max: 100,
+      drain: 26,
+      restore: 52,
+      shortageDrain: 40,
+      lowThreshold: 40
+    }
+  };
+  var SURVIVAL_NEED_ORDER = ['food', 'water'];
+
+  /* 连续同一种饮食多少天算「营养失衡」。 */
+  var SURVIVAL_IMBALANCE_DAYS = 3;
+
+  /* 失衡的额外代价：体力恢复再打折。 */
+  var SURVIVAL_IMBALANCE_RECOVER_FACTOR = 0.75;
+
+  /* 患病概率的口径。
+   *
+   * 「超过健康阈值越多，触发概率越高」——
+   * 这里把它写成一条一条的加项，玩家可以自己算：
+   *   基础 + 饥饿超出 + 缺水超出 + 失衡 + 污染暴露。 */
+  var SURVIVAL_ILLNESS = {
+    base: 0.03,
+    hungerWeight: 0.25,
+    thirstWeight: 0.25,
+    imbalanceAdd: 0.06,
+    exposureAdd: 0.04,
+    exposureCap: 0.20,
+    max: 0.60
+  };
+
+  /* 污染暴露：吃到/喝到脏东西累积，不会自动清零。 */
+  var SURVIVAL_EXPOSURE = {
+    /* 一次污染加多少 */
+    perEvent: 1,
+    /* 脏货判定：品质 ≤ 2 或纯度 ≤ 2 */
+    dirtyQuality: 2,
+    dirtyPurity: 2,
+    /* 吃到脏东西直接中毒的概率 */
+    poisonChance: 0.35
+  };
+
+  /* 四种症状。系数写死在这一张表上，结算与界面都读它。 */
+  var SURVIVAL_SYMPTOMS = {
+    fever: {
+      key: 'fever', label: '发烧', icon: '🌡', days: 3,
+      desc: '发烧 —— 脑子发沉，谈判与鉴定都不利索。',
+      effects: [
+        { key: 'negotiate', label: '议价加成', value: '×0.7' },
+        { key: 'appraisal', label: '鉴定把握', value: '×0.7' }
+      ],
+      negotiateFactor: 0.7,
+      appraisalConfidenceFactor: 0.7,
+      appraisalUncertainBand: 0.08
+    },
+    tremor: {
+      key: 'tremor', label: '手抖', icon: '🖐', days: 4,
+      desc: '手抖 —— 拿不稳东西，鉴定噪声变大、结论更飘。',
+      effects: [
+        { key: 'appraisalNoise', label: '鉴定噪声', value: '×2' }
+      ],
+      appraisalNoiseFactor: 2.0,
+      appraisalUncertainBand: 0.05
+    },
+    weakness: {
+      key: 'weakness', label: '体力不足', icon: '🪫', days: 3,
+      desc: '体力不足 —— 身子发虚，体力上限与每天恢复都往下掉。',
+      effects: [
+        { key: 'staminaMax', label: '体力上限', value: '×0.7' },
+        { key: 'staminaRecover', label: '每天恢复', value: '×0.6' }
+      ],
+      staminaMaxFactor: 0.7,
+      staminaRecoverFactor: 0.6
+    },
+    poison: {
+      key: 'poison', label: '中毒', icon: '☠', days: 0,
+      /* 持久 —— 不会自己好，只能用解毒针/解毒剂清除。 */
+      persistent: true,
+      desc: '中毒 —— 不会自己好，必须用解毒针或解毒剂清除。',
+      effects: [
+        { key: 'persistent', label: '持续', value: '直到解毒' }
+      ]
+    }
+  };
+  var SURVIVAL_SYMPTOM_ORDER = ['fever', 'tremor', 'weakness', 'poison'];
+
+  /* 患病时抽哪种症状（不含中毒 —— 中毒来自脏货，不来自疾病）。 */
+  var SURVIVAL_ILLNESS_WEIGHTS = {
+    fever: 40, tremor: 25, weakness: 35
+  };
+
+  /* ── 生存层状态根（迁移兜底） ───────────────────────────── */
+  function _survivalRoot() {
+    if (!state.needs || typeof state.needs !== 'object') {
+      state.needs = { food: SURVIVAL_NEEDS.food.max, water: SURVIVAL_NEEDS.water.max };
+    }
+    if (!state.health || typeof state.health !== 'object') state.health = {};
+    if (!state.health.symptoms || typeof state.health.symptoms !== 'object') {
+      state.health.symptoms = {};
+    }
+    if (!state.health.diet || typeof state.health.diet !== 'object') {
+      state.health.diet = { subtype: null, days: 0 };
+    }
+    if (!Number.isFinite(state.health.exposure)) state.health.exposure = 0;
+    if (!Number.isFinite(state.health.illnessCount)) state.health.illnessCount = 0;
+    return state.health;
+  }
+
+  /* 症状是否在身。 */
+  function _symptomActive(key) {
+    var h = _survivalRoot();
+    return !!(h.symptoms && h.symptoms[key]);
+  }
+
+  /* 症状系数 —— 不在身就是 1（在身就读表）。
+   * 【PRNG 契约】纯查表。 */
+  function _symptomFactor(key, field, fallback) {
+    if (!_symptomActive(key)) return fallback;
+    var def = SURVIVAL_SYMPTOMS[key];
+    if (!def || !Number.isFinite(def[field])) return fallback;
+    return def[field];
+  }
+
+  /* 营养失衡是否成立。 */
+  function _survivalImbalanced() {
+    var h = _survivalRoot();
+    return !!(h.imbalanced);
+  }
+
+  /* 议价被症状压了多少（发烧）。 */
+  function _negotiateSymptomFactor() {
+    return _symptomFactor('fever', 'negotiateFactor', 1);
+  }
+
+  /* 议价技能 —— **被症状压过之后**的有效技能值。
+   *
+   * 【为什么要绕这一层】
+   *   出价公式里 `negotiateBonus = 1 + COUNTER_NEGOTIATE_MAX * (negotiateSkill / 100)`
+   *   这一行是 D84 审计钉死的语法，不能改。
+   *   而发烧要压低议价加成 —— 如果直接改那一行，审计会红。
+   *
+   *   所以症状只作用在**技能值**上：
+   *   发烧 → 技能值 ×0.7 → 加成自然跟着降。
+   *   公式一个字不动，审计照旧过。
+   *
+   * 【口径只有这一处】柜台出价与摆货前的基准分解都问它。 */
+  function _negotiateSkill() {
+    var raw = (state.playerSkill && state.playerSkill.negotiate) || 0;
+    if (!Number.isFinite(raw) || raw < 0) raw = 0;
+    var f = _negotiateSymptomFactor();
+    if (!Number.isFinite(f) || f <= 0) f = 1;
+    return raw * f;
+  }
+
+  /* 鉴定调参 —— 发烧把结论往中间拉，手抖把噪声放大。 */
+  function _appraisalTuning() {
+    return {
+      confidenceFactor: _symptomFactor('fever', 'appraisalConfidenceFactor', 1),
+      noiseFactor: _symptomFactor('tremor', 'appraisalNoiseFactor', 1),
+      uncertainBand: 0.15 +
+        _symptomFactor('fever', 'appraisalUncertainBand', 0) +
+        _symptomFactor('tremor', 'appraisalUncertainBand', 0)
+    };
+  }
+
+  /* 需求值（0~max）。 */
+  function _need(key) {
+    var def = SURVIVAL_NEEDS[key];
+    if (!def) return 0;
+    var v = state.needs && state.needs[key];
+    if (!Number.isFinite(v)) v = def.max;
+    return Math.max(0, Math.min(def.max, v));
+  }
+  function _setNeed(key, value) {
+    var def = SURVIVAL_NEEDS[key];
+    if (!def) return 0;
+    var v = Math.max(0, Math.min(def.max, value));
+    state.needs[key] = v;
+    return v;
+  }
+
+  /* 仓库里某一类可食用的货 —— 挑**品质最低**的先吃。
+   *
+   * 【为什么挑最差的】
+   *   粮食是拿来吃的，不是拿来卖的。
+   *   先吃快坏的、劣质的，把好货留着卖 ——
+   *   这条规则是玩家能自己推出来的，所以它不神秘。 */
+  function _pickConsumable(category) {
+    var ids = Object.keys(state.grid.items || {});
+    var best = null;
+    for (var i = 0; i < ids.length; i++) {
+      var entry = state.grid.items[ids[i]];
+      if (!entry || !entry.item) continue;
+      if (entry.item.category !== category) continue;
+      if (!best) { best = {key: ids[i], entry: entry}; continue; }
+      var a = entry.item, b = best.entry.item;
+      var aq = Number.isFinite(a.quality) ? a.quality : 3;
+      var bq = Number.isFinite(b.quality) ? b.quality : 3;
+      /* 品质低的优先吃；同品质再比单价（便宜的先吃）。 */
+      if (aq < bq) { best = {key: ids[i], entry: entry}; continue; }
+      if (aq === bq && (a.basePrice || 0) < (b.basePrice || 0)) best = {key: ids[i], entry: entry};
+    }
+    return best;
+  }
+
+  /* 这件货是不是「脏的」。 */
+  function _isDirtyItem(item) {
+    if (!item) return false;
+    var q = Number.isFinite(item.quality) ? item.quality : 3;
+    if (q <= SURVIVAL_EXPOSURE.dirtyQuality) return true;
+    if (item.puritySystem && Number.isFinite(item.purity) &&
+        item.purity <= SURVIVAL_EXPOSURE.dirtyPurity) return true;
+    return false;
+  }
+
+  /* 吃/喝一条需求 —— 返回消耗结果。
+   *
+   * 【这一层吃的是整个 food / water 品类】
+   * 设计文档 14 章写的是「每天从库存取用食物/水」——
+   * 也就是仓库里的食物**就是要吃掉的**，粮食本来就是拿来吃的，不是拿来卖的。
+   * 所以这里按品类取用，不设额外门槛。 */
+  function _consumeNeed(kind) {
+    var def = SURVIVAL_NEEDS[kind];
+    var out = { key: kind, label: def.label, taken: false, item: null, dirty: false, shortage: false };
+    _setNeed(kind, _need(kind) - def.drain);
+    var picked = _pickConsumable(kind === 'food' ? 'food' : 'water');
+    if (picked && picked.entry && picked.entry.item) {
+      out.taken = true;
+      out.item = picked.entry.item;
+      out.dirty = _isDirtyItem(picked.entry.item);
+      Core.remove(state.grid, picked.key);
+      _setNeed(kind, _need(kind) + def.restore);
+    } else {
+      out.shortage = true;
+      _setNeed(kind, _need(kind) - def.shortageDrain);
+    }
+    return out;
+  }
+
+  /* 营养失衡：连续几天吃同一个子类。 */
+  function _updateDietStreak(subtype) {
+    var h = _survivalRoot();
+    var diet = h.diet;
+    if (!subtype) {
+      diet.subtype = null;
+      diet.days = 0;
+      h.imbalanced = false;
+      return h.imbalanced;
+    }
+    if (diet.subtype === subtype) diet.days = (diet.days || 0) + 1;
+    else { diet.subtype = subtype; diet.days = 1; }
+    h.imbalanced = (diet.days || 0) >= SURVIVAL_IMBALANCE_DAYS;
+    return h.imbalanced;
+  }
+
+  /* 今天患病的概率 —— 口径只有这一处。
+   *
+   * 【PRNG 契约】纯算术，不抽随机数。 */
+  function _illnessRisk() {
+    var cfg = SURVIVAL_ILLNESS;
+    var h = _survivalRoot();
+    var p = cfg.base;
+    var food = _need('food'), water = _need('water');
+    var foodLow = SURVIVAL_NEEDS.food.lowThreshold;
+    var waterLow = SURVIVAL_NEEDS.water.lowThreshold;
+    if (food < foodLow) p += cfg.hungerWeight * ((foodLow - food) / foodLow);
+    if (water < waterLow) p += cfg.thirstWeight * ((waterLow - water) / waterLow);
+    if (h.imbalanced) p += cfg.imbalanceAdd;
+    p += Math.min(cfg.exposureCap, (h.exposure || 0) * cfg.exposureAdd);
+    return Math.max(0, Math.min(cfg.max, p));
+  }
+
+  /* 加一个症状。已有的不重复加（刷新起始日）。 */
+  function _addSymptom(key, source) {
+    var h = _survivalRoot();
+    var def = SURVIVAL_SYMPTOMS[key];
+    if (!def) return null;
+    var existed = h.symptoms[key];
+    h.symptoms[key] = {
+      key: key,
+      sinceDay: state.day,
+      /* 持久症状没有到期日；其余按天数到期 */
+      untilDay: def.persistent ? null : (state.day + def.days),
+      source: source || 'unknown'
+    };
+    if (!existed) h.illnessCount = (h.illnessCount || 0) + 1;
+    return h.symptoms[key];
+  }
+
+  /* 到期的症状自动消退（中毒除外 —— 它必须靠解毒针）。 */
+  function _expireSymptoms() {
+    var h = _survivalRoot();
+    var cleared = [];
+    Object.keys(h.symptoms).forEach(function (k) {
+      var s = h.symptoms[k];
+      if (!s) { delete h.symptoms[k]; return; }
+      var def = SURVIVAL_SYMPTOMS[k];
+      if (!def || def.persistent) return;
+      if (Number.isFinite(s.untilDay) && s.untilDay <= state.day) {
+        delete h.symptoms[k];
+        cleared.push(k);
+      }
+    });
+    return cleared;
+  }
+
+  /* 确定性伪随机 —— **不碰全局 Math.random**。
+   *
+   * 【PRNG 契约】结算阶段多抽一次全局随机数，就会把后面所有
+   * 走同一条流的判定（失窃、拍卖举牌、战利品）全部挪位，
+   * 于是固定种子的回归测试会莫名其妙地红。
+   *
+   * 所以这里用「天数 + 盐」做哈希：
+   *   · 同一天同一个盐 → 同一个数（可复现）；
+   *   · 不同天 → 不同的数（所以确实是概率，不是硬触发）；
+   *   · 全局随机流一动不动。
+   *
+   * 玩家的感受是「今天大概率不病，明天就不一定了」——
+   * 概率是真的，只是掷骰子用的是「日期」当骰子。 */
+  function _survivalRandom(salt) {
+    var s = String(state.day) + '|' + String(salt) + '|' +
+            String((state.health && state.health.illnessCount) || 0);
+    var h = 2166136261;
+    for (var i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = (h * 16777619) >>> 0;
+    }
+    /* 再混一轮 —— FNV 一次不够散。 */
+    h ^= h >>> 13;
+    h = (h * 1274126177) >>> 0;
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+
+  /* 抽一种症状出来（概率触发之后）。 */
+  function _rollIllnessSymptom(salt) {
+    var total = 0, k;
+    for (k in SURVIVAL_ILLNESS_WEIGHTS) {
+      if (Object.prototype.hasOwnProperty.call(SURVIVAL_ILLNESS_WEIGHTS, k)) {
+        total += SURVIVAL_ILLNESS_WEIGHTS[k];
+      }
+    }
+    if (total <= 0) return 'fever';
+    var pick = _survivalRandom(salt) * total;
+    for (k in SURVIVAL_ILLNESS_WEIGHTS) {
+      if (!Object.prototype.hasOwnProperty.call(SURVIVAL_ILLNESS_WEIGHTS, k)) continue;
+      pick -= SURVIVAL_ILLNESS_WEIGHTS[k];
+      if (pick <= 0) return k;
+    }
+    return 'fever';
+  }
+
+  /* ── 每日结算 ───────────────────────────────────────────── */
+  function _settleSurvival() {
+    var h = _survivalRoot();
+    var report = {
+      food: null, water: null, imbalance: false, illness: null,
+      poison: null, exposure: 0, cleared: [], sick: false
+    };
+
+    /* ① 到期的症状先消退 —— 中毒不会自己好。 */
+    report.cleared = _expireSymptoms();
+
+    /* ② 吃。 */
+    report.food = _consumeNeed('food');
+    if (report.food.taken) {
+      report.imbalance = _updateDietStreak(report.food.item.subtype || report.food.item.skuId);
+    } else {
+      _updateDietStreak(null);
+    }
+    if (report.food.dirty) {
+      h.exposure = (h.exposure || 0) + SURVIVAL_EXPOSURE.perEvent;
+      report.exposure += SURVIVAL_EXPOSURE.perEvent;
+    }
+
+    /* ③ 喝。 */
+    report.water = _consumeNeed('water');
+    if (report.water.dirty) {
+      h.exposure = (h.exposure || 0) + SURVIVAL_EXPOSURE.perEvent;
+      report.exposure += SURVIVAL_EXPOSURE.perEvent;
+    }
+
+    /* ④ 脏货直接中毒 —— 这是中毒唯一的来源。 */
+    if ((report.food.dirty || report.water.dirty) &&
+        _survivalRandom('poison') < SURVIVAL_EXPOSURE.poisonChance) {
+      _addSymptom('poison', 'dirty_goods');
+      report.poison = 'poison';
+      report.sick = true;
+    }
+
+    /* ⑤ 患病判定 —— 概率触发。 */
+    var risk = _illnessRisk();
+    if (_survivalRandom('illness') < risk) {
+      var key = _rollIllnessSymptom('symptom');
+      _addSymptom(key, 'threshold');
+      report.illness = key;
+      report.sick = true;
+    }
+
+    /* ⑥ 事件流 —— 玩家必须看得见今天发生了什么。
+     *
+     * 【PRNG 契约】这里走 _makeSurvivalEvent（不抽随机数），
+     * 理由见那个函数的说明：生存事件是条件触发的，
+     * 走 _makeEvent 会把整条种子随机流往后推。 */
+    if (report.food.shortage) {
+      state.todayEvents.push(_makeSurvivalEvent('survival_shortage', '没有吃的',
+        '仓库里找不到能吃的东西 —— 饥饿今天掉得更快。'));
+    }
+    if (report.water.shortage) {
+      state.todayEvents.push(_makeSurvivalEvent('survival_shortage', '没有干净的水',
+        '仓库里找不到能喝的东西 —— 脱水今天掉得更快。'));
+    }
+    if (report.imbalance && !report.food.shortage) {
+      state.todayEvents.push(_makeSurvivalEvent('survival_imbalance', '营养失衡',
+        '连续 ' + (h.diet.days || 0) + ' 天吃同一种东西 —— 身体开始不对劲，体力恢复变慢，也更容易病。'));
+    }
+    if (report.poison) {
+      state.todayEvents.push(_makeSurvivalEvent('survival_poison', '中毒了',
+        '吃下去的东西不干净 —— 中毒不会自己好，得用解毒针或解毒剂。'));
+    }
+    if (report.illness) {
+      var def = SURVIVAL_SYMPTOMS[report.illness];
+      state.todayEvents.push(_makeSurvivalEvent('survival_illness', '病了：' + (def ? def.label : report.illness),
+        (def ? def.desc : '') + '（今天患病概率 ' + Math.round(risk * 100) + '%）'));
+    }
+    report.cleared.forEach(function (k) {
+      var d2 = SURVIVAL_SYMPTOMS[k];
+      state.todayEvents.push(_makeSurvivalEvent('survival_recover', '好转：' + (d2 ? d2.label : k),
+        '症状退了。'));
+    });
+    return report;
+  }
+
+  /* 用解毒针/解毒剂清除中毒。 */
+  function useAntidote(itemId) {
+    if (state.gameOver) return { ok: false, reason: 'game_over' };
+    var entry = state.grid && state.grid.items ? state.grid.items[itemId] : null;
+    if (!entry || !entry.item) return { ok: false, reason: 'no_item' };
+    var sku = entry.item.skuId;
+    var catalog = (Core && Core.ITEM_CATALOG) ? Core.ITEM_CATALOG : {};
+    var def = catalog[sku];
+    var tags = (def && def.tags) || (entry.item.tags || []);
+    var isAntidote = (tags || []).indexOf('antidote') !== -1 ||
+                     (def && def.subtype === 'antidote');
+    if (!isAntidote) return { ok: false, reason: 'not_antidote' };
+    var h = _survivalRoot();
+    if (!h.symptoms || !h.symptoms.poison) {
+      return { ok: false, reason: 'not_poisoned' };
+    }
+    Core.remove(state.grid, itemId);
+    delete h.symptoms.poison;
+    state.todayEvents.push(_makeSurvivalEvent('survival_cured', '解毒了',
+      '用掉了「' + (entry.item.name || sku) + '」—— 中毒解除。'));
+    Core.saveGame(state);
+    render();
+    return { ok: true, item: entry.item.name || sku };
+  }
+
+  /* 面板数据 —— 界面只负责显示，不许自己算。 */
+  function _survivalPanelData() {
+    var h = _survivalRoot();
+    var needs = SURVIVAL_NEED_ORDER.map(function (k) {
+      var def = SURVIVAL_NEEDS[k];
+      var v = _need(k);
+      return {
+        key: k, label: def.label, icon: def.icon,
+        value: Math.round(v), max: def.max,
+        drain: def.drain, restore: def.restore, shortageDrain: def.shortageDrain,
+        low: v < def.lowThreshold,
+        lowThreshold: def.lowThreshold
+      };
+    });
+    var symptoms = SURVIVAL_SYMPTOM_ORDER.filter(function (k) {
+      return _symptomActive(k);
+    }).map(function (k) {
+      var def = SURVIVAL_SYMPTOMS[k];
+      var s = h.symptoms[k];
+      return {
+        key: k, label: def.label, icon: def.icon, desc: def.desc,
+        effects: def.effects || [],
+        persistent: !!def.persistent,
+        sinceDay: s ? s.sinceDay : null,
+        untilDay: s ? s.untilDay : null,
+        daysLeft: (!s || !Number.isFinite(s.untilDay) || def.persistent)
+          ? null : Math.max(0, s.untilDay - state.day),
+        source: s ? s.source : null
+      };
+    });
+    /* 仓库里的解毒物 —— 玩家得看得见「我手上有几针」。 */
+    var antidotes = [];
+    Object.keys(state.grid.items || {}).forEach(function (id) {
+      var e = state.grid.items[id];
+      if (!e || !e.item) return;
+      var catalog = (Core && Core.ITEM_CATALOG) ? Core.ITEM_CATALOG : {};
+      var sdef = catalog[e.item.skuId];
+      var tags = (sdef && sdef.tags) || (e.item.tags || []);
+      if ((tags || []).indexOf('antidote') === -1 &&
+          !(sdef && sdef.subtype === 'antidote')) return;
+      antidotes.push({ id: id, name: e.item.name || e.item.skuId, icon: e.item.icon || '💉' });
+    });
+    return {
+      needs: needs,
+      symptoms: symptoms,
+      imbalanced: _survivalImbalanced(),
+      imbalanceDays: h.diet ? (h.diet.days || 0) : 0,
+      imbalanceNeed: SURVIVAL_IMBALANCE_DAYS,
+      dietSubtype: h.diet ? h.diet.subtype : null,
+      exposure: h.exposure || 0,
+      illnessRisk: _illnessRisk(),
+      antidotes: antidotes,
+      stamina: _staminaPosture(),
+      poisoned: _symptomActive('poison')
+    };
+  }
+
+  /* ── 迁移补状态 ─────────────────────────────────────────── */
+  function _migrateSurvival() {
+    if (!state.needs || typeof state.needs !== 'object') {
+      state.needs = { food: SURVIVAL_NEEDS.food.max, water: SURVIVAL_NEEDS.water.max };
+    }
+    SURVIVAL_NEED_ORDER.forEach(function (k) {
+      var def = SURVIVAL_NEEDS[k];
+      var v = state.needs[k];
+      if (!Number.isFinite(v)) v = def.max;
+      state.needs[k] = Math.max(0, Math.min(def.max, v));
+    });
+    var h = _survivalRoot();
+    /* 症状表逐条兜底 —— 旧存档里可能缺字段。 */
+    Object.keys(h.symptoms).forEach(function (k) {
+      var def = SURVIVAL_SYMPTOMS[k];
+      if (!def) { delete h.symptoms[k]; return; }
+      var s = h.symptoms[k];
+      if (!s || typeof s !== 'object') { delete h.symptoms[k]; return; }
+      if (!Number.isFinite(s.sinceDay)) s.sinceDay = state.day;
+      /* 持久症状的到期日**不动** ——
+       * 旧存档里万一写了个过去的到期日，也不该让它自动消退
+       * （文档：中毒必须用解毒针清除）。
+       * 别的症状缺到期日才补一个。 */
+      if (!def.persistent && !Number.isFinite(s.untilDay)) s.untilDay = state.day + def.days;
+    });
+    if (!h.diet || typeof h.diet !== 'object') h.diet = { subtype: null, days: 0 };
+    if (!Number.isFinite(h.diet.days)) h.diet.days = 0;
+    h.imbalanced = (h.diet.days || 0) >= SURVIVAL_IMBALANCE_DAYS;
+  }
+
   // ── 公开 API ─────────────────────────────────────────────
   root.WastelandShop = {
     enter: mount,
@@ -11092,6 +11839,11 @@
     /* 缺陷 D91：真实成交价区间的对外出口（同一个理由）——
      * 进货区间 / 出货区间 / 「他不肯收的货」的折价系数，一个出口。 */
     priceGuide: function () { return _priceGuide(); },
+    /* v0.1 缺口 V1：玩家生存层的对外出口（同一个理由）。
+     * 界面与契约测试都问它拿数 —— 界面不许自己算需求、不许自己判症状。 */
+    survivalPosture: function () { return _survivalPanelData(); },
+    /* v0.1 缺口 V1：用解毒针/解毒剂清除中毒。界面按钮走的就是它。 */
+    useAntidote: function (itemId) { return useAntidote(itemId); },
     /* v0.1 缺口 V5：暗格 / 隐藏仓库姿态的对外出口（同一个理由）。
      * 两个藏匿点各一个出口，界面与契约测试都问它。 */
     concealedPosture: function (key) { return _concealedPosture(key); },

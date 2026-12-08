@@ -169,7 +169,14 @@ function stripEverything(st, core) {
   st.gameOver = null;
 }
 
-/* 放一件指定 SKU 的货进仓库。 */
+/* 放一件指定 SKU 的货进仓库。
+ *
+ * 【关于 skuId】
+ *   别用 water_cup / 食物类 —— 生存层（v0.1 缺口 V1）每天结算会
+ *   从仓库里**取用**一件 food 与一件 water。
+ *   那样一来，「仓库里还剩几件」这个数就分不清是「卖了」还是「吃掉了」，
+ *   而这一整套守的正是「欠债到第几天」这条时间线。
+ *   杂项类（废铁）不会被取用，仓库件数的变化只可能来自交易。 */
 function stockOne(st, core, skuId, opts) {
   const o = opts || {};
   const item = core.createItem(skuId, {
@@ -219,11 +226,11 @@ test('D36: stock on hand keeps the shop open while the assets cover the debt', f
 test('D36: debt that the assets cannot cover ends the shop after one rent cycle', function () {
   const s = createSession();
   const core = s.core();
-  /* 一只水杯（市价 ¤3），债是 ¤500 —— 卖光也补不上 */
+  /* 一块废铁（市价 ¤1），债是 ¤500 —— 卖光也补不上 */
   const s2 = rewrite(s, function (st) {
     stripEverything(st, core);
     st.gold = -500;
-    stockOne(st, core, 'water_cup', {quality:1});
+    stockOne(st, core, 'junk_metal', {quality:1});
   });
 
   let days = 0, closed = false;
@@ -252,7 +259,7 @@ test('D36: paying the debt back resets the counter', function () {
   const s2 = rewrite(s, function (st) {
     stripEverything(st, core);
     st.gold = -50;
-    stockOne(st, core, 'water_cup', {quality:1});
+    stockOne(st, core, 'junk_metal', {quality:1});
   });
   endDay(s2);
   assert.equal(s2.state().debtDays, 1, 'the first day of debt must be counted');
@@ -271,7 +278,7 @@ test('D36: the closing is reported in the daily log', function () {
   const s2 = rewrite(s, function (st) {
     stripEverything(st, core);
     st.gold = -500;
-    stockOne(st, core, 'water_cup', {quality:1});
+    stockOne(st, core, 'junk_metal', {quality:1});
   });
   for (let i = 0; i < 30 && !s2.state().gameOver; i++) endDay(s2);
   const after = s2.state();
@@ -298,7 +305,7 @@ test('D36: a closed shop must not keep advancing the day', function () {
   const s2 = rewrite(s, function (st) {
     stripEverything(st, core);
     st.gold = -500;
-    stockOne(st, core, 'water_cup', {quality:1});
+    stockOne(st, core, 'junk_metal', {quality:1});
   });
   for (let i = 0; i < 30 && !s2.state().gameOver; i++) endDay(s2);
   const frozen = s2.state().day;

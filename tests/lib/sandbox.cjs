@@ -81,6 +81,8 @@ function createSession(seed, random) {
     renderMachineZone(n, d) { callbacks.machines = d; },
     renderWorldPicker(n, d, cb) { callbacks.worlds = { data: d, cb }; },
     renderLootClaim(n, i, cb) { callbacks.loot = { items: i, cb }; },
+    /* v0.1 缺口 V1：玩家生存面板。 */
+    renderSurvival(n, d, cb) { callbacks.survival = { data: d, cb }; },
     /* v0.1 缺口 V5：暗格 / 隐藏仓库面板。 */
     renderConcealedStorage(n, d, cb) { callbacks.concealed = { data: d, cb }; },
     /* v0.1 缺口 V3：搜查压力面板。 */
@@ -145,3 +147,51 @@ function mutate(session, fn) {
 }
 
 module.exports = { createSession, makeRnd, rewrite, mutate, makeNode, root, SAVE_KEY };
+
+/* 真实 UI 渲染 —— 拿真的 wasteland-ui.js 跑一遍。
+ *
+ * 【为什么单独装载】
+ *   sandbox 的 ui 是一堆**桩**（只记录参数，不真的建 DOM），
+ *   所以它验不了「界面是不是真的把字画出来了」。
+ *   契约测试里凡是「玩家看得见吗」那一类断言，都得走这一份。 */
+function loadRealUI() {
+  const fs = require('node:fs');
+  const vm = require('node:vm');
+  const uiWindow = {document: {
+    head: makeNode('head'), createElement: makeNode,
+    createTextNode: t => ({textContent: t, tag: '#text'}),
+    getElementById(id) { return makeNode('div'); }
+  }};
+  const uiContext = vm.createContext({
+    window: uiWindow, document: uiWindow.document,
+    console, Math, Date, JSON, Object, Array, String, Number, Boolean,
+    parseInt, parseFloat, isNaN
+  });
+  vm.runInContext(
+    fs.readFileSync(path.join(root, 'src', 'wasteland-ui.js'), 'utf8'),
+    uiContext, {filename: 'wasteland-ui.js'});
+  return uiWindow.WastelandUI;
+}
+
+/* 节点里的全部文字（递归）。 */
+function deepText(node) {
+  if (!node) return '';
+  const own = node.textContent || '';
+  const kids = (node.children || []).map(deepText).join(' ');
+  return (own + ' ' + kids).trim();
+}
+
+/* 按 class 精确找节点。 */
+function findByClass(node, cls) {
+  if (!node) return null;
+  if (node.className === cls) return node;
+  for (const child of (node.children || [])) {
+    const hit = findByClass(child, cls);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+module.exports.loadRealUI = loadRealUI;
+module.exports.deepText = deepText;
+module.exports.findByClass = findByClass;

@@ -169,7 +169,14 @@ function rewrite(s, mutate) {
   return createSession({[SAVE_KEY]: s.values.get(SAVE_KEY)}, s.rnd);
 }
 
-/* 放一件指定 SKU 的货进仓库。返回那件货的 id。 */
+/* 放一件指定 SKU 的货进仓库。返回那件货的 id。
+ *
+ * 【别用 water_cup / 食物类】
+ *   生存层（v0.1 缺口 V1）每天结算会从仓库里**取用**一件 food 与一件 water。
+ *   水杯属于 water 品类 —— 它会被吃掉，仓库就空了，
+ *   「资产盖不住债 → 熬满一个收租周期」这条时间线就断了
+ *   （货先没了，店可能因为别的理由更早关门）。
+ *   杂项类不会被取用，仓库件数的变化只可能来自交易。 */
 function stockOne(st, core, skuId, opts) {
   const o = opts || {};
   const item = core.createItem(skuId, {
@@ -809,7 +816,7 @@ test('D54: goods that cannot cover the debt end the shop', function () {
   const sess = rewrite(s, function (st) {
     st.gold = -5000;
     Object.keys(st.grid.items || {}).forEach(function (id) { core.remove(st.grid, id); });
-    stockOne(st, core, 'water_cup', {quality: 1});
+    stockOne(st, core, 'junk_metal', {quality: 1});
     st.todayNPCs = [];
     st.orders = [];
     st.dispatches = [];

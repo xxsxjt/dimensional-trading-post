@@ -404,6 +404,29 @@ test('D89: 体力姿态必须真的送到详情面板（真机）', function () 
   assert.strictEqual(opts.stamina.recover, 30, '送过去的恢复量必须是 30');
 });
 
+test('D89: 点仓库格子那一路也必须下发体力姿态', function () {
+  /* shop 里下发体力姿态的调用点有**两处**：
+   *   · 点仓库格子（gridCb.onSelect）—— 变异 M9
+   *   · 鉴定完成后重画详情（render 那一路）—— 变异 M9b
+   *
+   * 上一条断言盯的是**后一处** —— 因为它在 appraiseItem 之后才读，
+   * 而 appraiseItem 会把整个详情面板重画一遍，
+   * 把前一次 onSelect 记下的参数**整个盖掉**。
+   *
+   * 于是 M9（点格子那一路不下发）改掉了源码，测试却一直是绿的 ——
+   * 变异测试的「漏网」不是运气差，是这条断言压根没碰到那一处代码。
+   *
+   * 现在单独一条：只点格子、不鉴定，直接读那一刻的参数。 */
+  const r = scenario(3, false);
+  /* scenario() 内部已经调过 grid.onSelect(id) —— 这里读的就是那一路的产物。 */
+  const opts = r.s.callbacks.detailArgs && r.s.callbacks.detailArgs.opts;
+  assert.ok(opts && opts.stamina,
+    '点仓库格子也必须下发体力姿态 —— 实测 opts = ' + JSON.stringify(opts));
+  assert.strictEqual(opts.stamina.current, 3, '送过去的余额必须是 3');
+  assert.strictEqual(opts.stamina.max, 100, '送过去的上限必须是 100');
+  assert.strictEqual(opts.stamina.recover, 30, '送过去的恢复量必须是 30');
+});
+
 test('D89: 体力不够时详情面板的复核按钮必须禁掉', function () {
   const r = scenario(3, false);
   r.s.window.WastelandShop.appraiseItem(r.id);

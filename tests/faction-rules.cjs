@@ -292,20 +292,48 @@ console.log('PASS a legacy visitor without a faction field still credits the rig
       while (bought < 3) {
         const offers = (s.callbacks.counterData && s.callbacks.counterData.offers) || [];
         if (!offers.length) break;
-        const cheapest = offers.reduce(function (m, o) {
-          return Math.min(m, o.unitCost);
-        }, Infinity);
-        if (s.state().gold <= cheapest) break;
+        /* 【优先买「不会被生存层吃掉」的货】
+         *
+         * 生存层（v0.1 缺口 V1）每天结算会从仓库里**取用**一件 food 与一件 water。
+         * 这一条测试是「玩家从商旅手里进货 → 卖出去」的循环，
+         * 它要守的是**分阵营声望在连续成交里是否分散**。
+         *
+         * 以前它买什么就卖什么，而商旅的货架上常备食品和水 ——
+         * 这些货一进仓库就被生存层吃掉，
+         * 于是「进货」补不满仓库，第 20 天左右仓库就空了，
+         * 后面 20 天一次都成交不了，最后连店都因为欠债关了。
+         * 那时这条断言测的是「运气」，不是「分阵营声望通不通电」。
+         *
+         * 现在优先买非消耗品（材料/设备/杂项）——
+         * 仓库补得满、循环跑得完，测的又回到本来的目标。
+         * 只有在没有非消耗品可买时才退而求其次买消耗品。 */
+        const ordered = offers.slice().sort(function (a, b) {
+          const aEdible = (a.category === 'food' || a.category === 'water') ? 1 : 0;
+          const bEdible = (b.category === 'food' || b.category === 'water') ? 1 : 0;
+          if (aEdible !== bEdible) return aEdible - bEdible;
+          return a.unitCost - b.unitCost;
+        });
+        const offer = ordered.find(function (o) {
+          return s.state().gold > o.unitCost;
+        });
+        if (!offer) break;
         const sizeBefore = Object.keys(s.state().grid.items).length;
-        s.callbacks.counter.onTakeOffer(offers[0].id, 1);
+        s.callbacks.counter.onTakeOffer(offer.id, 1);
         if (Object.keys(s.state().grid.items).length <= sizeBefore) break;   // 买不动了
         bought++;
       }
 
-      /* 然后把手上的货卖掉 */
-      const ids = Object.keys(s.state().grid.items);
+      /* 然后把手上的货卖掉。
+       * 同理：优先卖**不会被吃掉**的那件 —— 卖掉消耗品等于白卖，
+       * 仓库里留下的全是卖不掉的存货，循环照样会空。 */
+      const st2 = s.state();
+      const ids = Object.keys(st2.grid.items);
+      const sellId = ids.find(function (id) {
+        const it = st2.grid.items[id].item;
+        return it && it.category !== 'food' && it.category !== 'water';
+      }) || ids[0];
       if (ids.length) {
-        s.callbacks.grid.onSelect(ids[0]);
+        s.callbacks.grid.onSelect(sellId);
         s.callbacks.counter.onConfirm();
         sales++;
       }

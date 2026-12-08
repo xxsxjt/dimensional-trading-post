@@ -2589,6 +2589,154 @@
   }
 
   /* ══════════════════════════════════════════════════════════════
+   * 生存面板 —— v0.1 缺口 V1（设计文档 14 章）
+   * ══════════════════════════════════════════════════════════════
+   *
+   * 【这个面板为什么必须有】
+   *   设计文档 14 章写着：玩家每天要吃要喝、断供会出事、
+   *   长期单一饮食会营养失衡、患病是概率触发、
+   *   发烧影响谈判鉴定、手抖影响鉴定精度、
+   *   体力不足压低体力上限、中毒必须用解毒针清除。
+   *
+   *   而代码里一条都没有 —— 玩家不吃不喝也不会怎样。
+   *
+   * 【界面不许自己算】
+   *   两条需求的值、症状列表、每个症状的具体系数、
+   *   今天的患病概率、营养失衡天数、解毒针有几支 ——
+   *   全部由 shop 层的 survivalPosture() 下发。
+   *   跟 D52 的教训同一条：数字在界面里再抄一份，
+   *   迟早会跟结算对不上，而玩家是按界面那个数做决定的。
+   *
+   * 【症状必须写出「具体影响什么」】
+   *   光写「你发烧了」没用 —— 玩家得知道发烧压低了议价加成、
+   *   压低了鉴定把握，那才知道发烧值不值得花解毒针。
+   */
+  function renderSurvival(container, data, callbacks) {
+    ensureStyles();
+    var d = data || {};
+    var cb = callbacks || {};
+    container.innerHTML = '';
+    container.className = (container.className || '').replace(/\bwl-survival\b/g, '').trim() + ' wl-survival';
+
+    var needs = d.needs || [];
+    var symptoms = d.symptoms || [];
+
+    container.appendChild(el('span', {
+      style: 'font-size:10px;color:' + MUTED + ';letter-spacing:.1em;',
+    }, '🧟 生存状态'));
+
+    /* ── 两条需求条 ───────────────────────────────────────── */
+    var bars = el('div', {class:'wl-survival__bars'});
+    needs.forEach(function (n) {
+      var row = el('div', {class:'wl-survival__need' + (n.low ? ' wl-survival__need--low' : '')});
+      var head = el('div', {class:'wl-survival__need-head'});
+      head.appendChild(el('span', {class:'wl-survival__need-label'},
+        (n.icon || '') + ' ' + (n.label || '')));
+      head.appendChild(el('span', {class:'wl-survival__need-value'},
+        n.value + ' / ' + n.max));
+      row.appendChild(head);
+
+      var track = el('div', {class:'wl-survival__track'});
+      var fill = el('div', {class:'wl-survival__fill'});
+      fill.style.width = Math.max(0, Math.min(100, Math.round(n.value / (n.max || 100) * 100))) + '%';
+      if (n.low) fill.className += ' wl-survival__fill--low';
+      track.appendChild(fill);
+      row.appendChild(track);
+
+      /* 每天消耗多少、断供会掉多快 —— 玩家据此判断要囤多少。 */
+      row.appendChild(el('div', {class:'wl-survival__need-meta'},
+        '每天消耗 ' + n.drain +
+        ' · 一件补回 ' + n.restore +
+        ' · 断供每天多掉 ' + n.shortageDrain +
+        (n.low ? '　⚠ 低于 ' + n.lowThreshold + '：患病风险上升' : '')));
+      bars.appendChild(row);
+    });
+    container.appendChild(bars);
+
+    /* ── 营养失衡 ─────────────────────────────────────────── */
+    if (d.imbalanced) {
+      container.appendChild(el('p', {class:'wl-survival__imbalance'},
+        '⚠ 营养失衡：连续 ' + d.imbalanceDays + ' 天吃同一种东西' +
+        (d.dietSubtype ? '（' + d.dietSubtype + '）' : '') +
+        ' —— 体力恢复变慢，也更容易生病。'));
+    } else if (d.imbalanceNeed) {
+      container.appendChild(el('p', {class:'wl-survival__imbalance wl-survival__imbalance--ok'},
+        '饮食均衡（同一类连续 ' + d.imbalanceDays + ' / ' + d.imbalanceNeed + ' 天就失衡）'));
+    }
+
+    /* ── 今天的患病概率 ───────────────────────────────────── */
+    var risk = d.illnessRisk;
+    if (Number.isFinite(risk)) {
+      container.appendChild(el('p', {class:'wl-survival__risk'},
+        '今日患病概率 ' + Math.round(risk * 100) + '%' +
+        (d.exposure ? '（污染暴露 ' + d.exposure + '）' : '')));
+    }
+
+    /* ── 症状清单：每一条都写清楚「具体影响什么」 ─────────── */
+    if (!symptoms.length) {
+      container.appendChild(el('p', {class:'wl-survival__status'}, '身体没问题。'));
+    } else {
+      var list = el('div', {class:'wl-survival__symptoms'});
+      symptoms.forEach(function (s) {
+        var card = el('div', {class:'wl-survival__symptom' +
+          (s.persistent ? ' wl-survival__symptom--persistent' : '')});
+        var head = el('div', {class:'wl-survival__symptom-head'});
+        head.appendChild(el('b', {}, (s.icon || '') + ' ' + (s.label || '')));
+        head.appendChild(el('span', {class:'wl-survival__symptom-meta'},
+          s.persistent
+            ? '不会自己好'
+            : ('还剩 ' + s.daysLeft + ' 天')));
+        card.appendChild(head);
+        card.appendChild(el('p', {class:'wl-survival__symptom-desc'}, s.desc || ''));
+        if (s.effects && s.effects.length) {
+          var fx = el('div', {class:'wl-survival__symptom-effects'});
+          s.effects.forEach(function (e) {
+            fx.appendChild(el('span', {class:'wl-survival__effect'},
+              (e.label || '') + ' ' + (e.value || '')));
+          });
+          card.appendChild(fx);
+        }
+        list.appendChild(card);
+      });
+      container.appendChild(list);
+    }
+
+    /* ── 解毒针：中毒时必须给得出「用哪一支」 ─────────────── */
+    if (d.poisoned) {
+      var box = el('div', {class:'wl-survival__antidote'});
+      box.appendChild(el('span', {class:'wl-survival__antidote-title'},
+        '解毒针 / 解毒剂'));
+      var antidotes = d.antidotes || [];
+      if (!antidotes.length) {
+        box.appendChild(el('p', {class:'wl-survival__antidote-empty'},
+          '仓库里没有解毒物 —— 中毒不会自己好，只能等进货。'));
+      } else {
+        var row = el('div', {class:'wl-survival__antidote-row'});
+        antidotes.forEach(function (a) {
+          var btn = el('button', {class:'wl-btn wl-survival__antidote-btn', type:'button'},
+            '用掉 ' + (a.icon || '') + ' ' + (a.name || ''));
+          if (cb.onUseAntidote) {
+            on(btn, 'click', function () { cb.onUseAntidote(a.id); });
+          }
+          row.appendChild(btn);
+        });
+        box.appendChild(row);
+      }
+      container.appendChild(box);
+    }
+
+    /* ── 体力：把「为什么少了体力」写出来 ─────────────────── */
+    var st = d.stamina || {};
+    if (Number.isFinite(st.current)) {
+      var note = '体力 ' + Math.floor(st.current) + ' / ' + st.max +
+        '　每天恢复 ' + st.recover;
+      if (st.weakness) note += '　（体力不足：上限与恢复都被压低）';
+      else if (st.imbalanced) note += '　（营养失衡：恢复变慢）';
+      container.appendChild(el('p', {class:'wl-survival__stamina'}, note));
+    }
+  }
+
+  /* ══════════════════════════════════════════════════════════════
    * 黑市面板 —— v0.1 缺口 V4
    * ══════════════════════════════════════════════════════════════
    *
@@ -3910,6 +4058,8 @@
     renderLootClaim: renderLootClaim,
     renderBaseView: renderBaseView,
     renderConcealedStorage: renderConcealedStorage,
+    /* v0.1 缺口 V1：玩家生存面板。 */
+    renderSurvival: renderSurvival,
     /* v0.1 缺口 V3：搜查压力面板。 */
     renderSearchPressure: renderSearchPressure,
     /* v0.1 缺口 V4：黑市面板。 */

@@ -307,6 +307,7 @@ const TEST_SUITES = [
   ['concealed-capacity-unit-contract', 'tests/concealed-capacity-unit-contract.cjs'],
   ['search-system-contract', 'tests/search-system-contract.cjs'],
   ['black-market-contract', 'tests/black-market-contract.cjs'],
+  ['survival-layer-contract', 'tests/survival-layer-contract.cjs'],
 ];
 const suiteRuns = TEST_SUITES.map(([name, rel]) => {
   const r = spawnSync(process.execPath, [resolve(root, rel)], {cwd: root, encoding: 'utf8'});
@@ -2902,6 +2903,200 @@ ok('V4 契约必须进默认 test 链',
   (() => {
     const pkg = JSON.parse(src('package.json'));
     return /black-market-contract\.cjs/.test(pkg.scripts.test);
+  })(),
+  '不进默认链 = CI 跑不到');
+
+/* ── 6b3. V1：玩家生存层（设计文档 14 章）────────────────────
+ *
+ * 缺陷本体：14 章写着
+ *   · 每天从库存取用食物/水；断供时掉得更快
+ *   · 长期单一饮食 → 营养失衡
+ *   · 患病是**概率触发**（超过健康阈值越多，概率越高）
+ *   · 发烧 → 谈判/鉴定成功率降低；手抖 → 鉴定精度下降；
+ *     体力不足 → 体力上限/恢复下降；中毒 → 必须用解毒针清除
+ *   · 中毒不自动消退
+ *   · 界面上看得见：两条需求、症状及其具体影响
+ *
+ * 而代码里一条都没有 —— 玩家不吃不喝也不会怎样；
+ * 目录里明明有 antidote / antiserum / detox_pill，却只是普通药品。
+ *
+ * 这一节盯的是**七条验收判据**，逐条钉。 */
+const shopSrcV1 = src('src/wasteland-shop.js');
+const uiSrcV1 = src('src/wasteland-ui.js');
+const shopCodeV1 = stripComments(shopSrcV1);
+const uiCodeV1 = stripComments(uiSrcV1);
+
+/* 判据 1：state.needs 存在，含食物/饮水两条（0–100）。 */
+ok('V1 必须有 state.needs',
+  /needs:\s*\{\s*\n\s*food:\s*SURVIVAL_NEEDS\.food\.max/.test(shopCodeV1) &&
+  /needs\[key\]/.test(shopCodeV1),
+  '没有 needs = 玩家不吃不喝也不会怎样');
+ok('V1 需求口径必须挂在数据表上',
+  /var SURVIVAL_NEEDS = \{/.test(shopCodeV1) &&
+  /var SURVIVAL_NEED_ORDER = \[/.test(shopCodeV1),
+  '写死在代码里 = 改一处要改两处');
+ok('V1 两条需求必须有上限与上下限',
+  /max:\s*100/.test(shopCodeV1) &&
+  /Math\.max\(0, Math\.min\(def\.max/.test(shopCodeV1),
+  '需求不在 0–100 之间 = 界面画不出条');
+
+/* 判据 2：每天结算消耗食物与饮水；库存没有对应品类 → 需求掉得更快。 */
+ok('V1 每日结算必须接进 endDay',
+  /_settleSurvival\(\);/.test(shopCodeV1),
+  '不接线 = 结算里根本没这一层');
+ok('V1 结算必须从库存取用食物与饮水',
+  /_consumeNeed\('food'\)/.test(shopCodeV1) &&
+  /_consumeNeed\('water'\)/.test(shopCodeV1),
+  '不取用 = 需求条永远是满的');
+ok('V1 断供必须掉得更快',
+  /shortageDrain/.test(shopCodeV1) &&
+  /_setNeed\(kind, _need\(kind\) - def\.shortageDrain\)/.test(shopCodeV1),
+  '断供跟吃饱一样掉 = 「囤一箱压缩饼干能顶七天」在账上不成立');
+ok('V1 取用必须优先吃品质最低的',
+  /if \(aq < bq\)/.test(shopCodeV1),
+  '先吃好货 = 玩家该把差货留着卖这条规则被推翻');
+ok('V1 断供必须有可读事件',
+  /'survival_shortage'/.test(shopCodeV1),
+  '只掉数值不出声 = 玩家不知道自己饿着');
+
+/* 判据 3：单一饮食连续 ≥ N 天 → 营养失衡。 */
+ok('V1 必须有营养失衡判定',
+  /var SURVIVAL_IMBALANCE_DAYS = 3/.test(shopCodeV1) &&
+  /_updateDietStreak/.test(shopCodeV1),
+  '没有失衡 = 单一饮食永远没有代价');
+ok('V1 营养失衡必须有可观测后果',
+  /_survivalImbalanced\(\)/.test(shopCodeV1),
+  '失衡只是一个标签 = 玩家感受不到');
+ok('V1 失衡必须压低体力恢复',
+  /if \(_survivalImbalanced\(\)\) f \*= 0\.75;/.test(shopCodeV1),
+  '失衡不减恢复 = 它对玩法没有影响');
+
+/* 判据 4：患病是概率触发（不是硬触发）。 */
+ok('V1 患病概率口径必须挂在数据表上',
+  /var SURVIVAL_ILLNESS = \{/.test(shopCodeV1),
+  '概率写死在代码里 = 玩家推不出阈值');
+ok('V1 患病判定必须走概率比较（不是硬触发）',
+  /_survivalRandom\('illness'\) < risk/.test(shopCodeV1),
+  '硬触发 = 玩家只能等它发生，推不出「我快病了」');
+ok('V1 患病概率必须看需求阈值',
+  /food < foodLow/.test(shopCodeV1) &&
+  /water < waterLow/.test(shopCodeV1),
+  '不看阈值 = 「超过健康阈值越多概率越高」没实现');
+ok('V1 患病判定不许抽全局随机数（PRNG 契约）',
+  !/Math\.random/.test((shopCodeV1.match(/function _settleSurvival[\s\S]*?\n  \}/) || [''])[0]),
+  '多抽一次全局随机 = 后面所有固定种子的判定全部挪位');
+
+/* 判据 5：四种症状各自有可观测后果。 */
+ok('V1 四种症状必须都在数据表上',
+  /var SURVIVAL_SYMPTOMS = \{/.test(shopCodeV1) &&
+  ['fever', 'tremor', 'weakness', 'poison'].every(k =>
+    new RegExp('key:\\s*[\'"]' + k + '[\'"]').test(shopCodeV1)),
+  '少一种症状 = 设计文档 14 章少一条');
+ok('V1 发烧必须压低议价加成',
+  /negotiateFactor:\s*0\.7/.test(shopCodeV1) &&
+  /function _negotiateSkill/.test(shopCodeV1),
+  '发烧不影响议价 = 症状只是个标签');
+ok('V1 发烧必须压低鉴定把握',
+  /appraisalConfidenceFactor:\s*0\.7/.test(shopCodeV1),
+  '发烧不影响鉴定 = 14 章那条没实现');
+ok('V1 手抖必须放大鉴定噪声',
+  /appraisalNoiseFactor:\s*2\.0/.test(shopCodeV1) &&
+  /noise = noise \* tune\.noiseFactor/.test(shopCodeV1),
+  '手抖不影响精度 = 14 章那条没实现');
+ok('V1 体力不足必须压低体力上限与恢复',
+  /staminaMaxFactor:\s*0\.7/.test(shopCodeV1) &&
+  /staminaRecoverFactor:\s*0\.6/.test(shopCodeV1) &&
+  /function _staminaMax/.test(shopCodeV1) &&
+  /function _staminaRecoverAmount/.test(shopCodeV1),
+  '体力不足不影响体力 = 症状只是个标签');
+ok('V1 症状必须真的接进结算与判定',
+  /_symptomFactor\(/.test(shopCodeV1) &&
+  /_appraisalTuning\(\)/.test(shopCodeV1),
+  '症状表与结算脱节 = 数据表是摆设');
+
+/* 判据 6：中毒不自动消退，必须用解毒针清除。 */
+ok('V1 中毒必须是持久症状',
+  /persistent:\s*true/.test(shopCodeV1) &&
+  /key:\s*'poison'[\s\S]{0,300}?persistent:\s*true/.test(shopCodeV1),
+  '中毒会自己好 = 「需解毒针清除」没实现');
+ok('V1 到期消退必须放过持久症状',
+  /if \(!def \|\| def\.persistent\) return;/.test(shopCodeV1),
+  '持久症状也按天消退 = 中毒不用解毒针');
+ok('V1 必须有用解毒物的出口',
+  /useAntidote: function/.test(shopCodeV1) &&
+  /function useAntidote/.test(shopCodeV1),
+  '没有出口 = 玩家没法解毒');
+ok('V1 解毒必须真的移除中毒并消耗解毒物',
+  /delete h\.symptoms\.poison;/.test(shopCodeV1) &&
+  /Core\.remove\(state\.grid, itemId\);/.test(shopCodeV1),
+  '不消耗 = 解毒针可以无限用');
+ok('V1 非解毒物必须被拒',
+  /reason:\s*'not_antidote'/.test(shopCodeV1),
+  '什么都能解毒 = 铁锭也能救命');
+
+/* 判据 7：界面上看得见。 */
+ok('V1 界面必须有 renderSurvival',
+  /function renderSurvival/.test(uiCodeV1) &&
+  /renderSurvival:\s*renderSurvival/.test(uiCodeV1),
+  '没有渲染函数 = 面板不显示');
+ok('V1 界面必须写出症状的具体影响',
+  /symptom-effects/.test(uiCodeV1) &&
+  /survival__effect/.test(uiCodeV1),
+  '只写「你发烧了」= 玩家不知道它值不值得花解毒针');
+ok('V1 页面必须有生存面板挂载点',
+  /id="wl-survival"/.test(src('wasteland.html')),
+  '挂载点不在 = 面板永远不显示');
+ok('V1 顶栏必须显示需求与症状',
+  /id="wl-stat-needs"/.test(src('wasteland.html')) &&
+  /wl-stat-needs/.test(shopCodeV1),
+  '顶栏不显示 = 玩家一进游戏不知道自己快饿死了');
+ok('V1 shop 必须把生存面板挂上去',
+  /getElementById\('wl-survival'\)/.test(shopCodeV1) &&
+  /UI\.renderSurvival\(/.test(shopCodeV1),
+  '不挂 = 面板生成了但没人看');
+ok('V1 界面不许自己带一份生存层口径',
+  !/SURVIVAL_/.test(uiCodeV1) &&
+  !/state\.needs/.test(uiCodeV1) &&
+  !/negotiateFactor/.test(uiCodeV1),
+  '界面自己算 = 第二份口径（D52 的教训）');
+
+/* 迁移：旧存档读档不许崩。 */
+ok('V1 迁移必须补齐生存层状态',
+  /_migrateSurvival\(\);/.test(shopCodeV1) &&
+  /function _migrateSurvival/.test(shopCodeV1),
+  '不补 = 旧存档一读就崩');
+
+/* 测试登记。 */
+ok('V1 契约测试文件存在',
+  existsSync(resolve(root, 'tests/survival-layer-contract.cjs')),
+  '文件不在 = 契约没写');
+ok('V1 变异测试文件存在',
+  existsSync(resolve(root, 'tests/survival-layer-contract-mutation.cjs')),
+  '文件不在 = 变异测试没写');
+ok('V1 变异套件全部变异都被抓住',
+  (() => {
+    const r = spawnSync(process.execPath,
+      [resolve(root, 'tests/survival-layer-contract-mutation.cjs')],
+      {cwd: root, encoding: 'utf8'});
+    const out = (r.stdout || '') + (r.stderr || '');
+    const t = out.match(/变异测试结果：\s*(\d+)\s*\/\s*(\d+)/) || [];
+    const all = Number(t[2] || 0), got = Number(t[1] || 0);
+    const missed = (out.match(/^MISSED/gm) || []).length;
+    const skipped = (out.match(/^SKIP/gm) || []).length;
+    return all > 0 && got === all && missed === 0 && skipped === 0;
+  })(),
+  '变异漏网 = 测试在守门这件事上是假的');
+ok('V1 测试脚本必须登记进 package.json',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return !!(pkg.scripts['test:survival'] &&
+              pkg.scripts['test:survival:mutation']);
+  })(),
+  '脚本不登记 = 没人会跑，等于没写');
+ok('V1 契约必须进默认 test 链',
+  (() => {
+    const pkg = JSON.parse(src('package.json'));
+    return /survival-layer-contract\.cjs/.test(pkg.scripts.test);
   })(),
   '不进默认链 = CI 跑不到');
 

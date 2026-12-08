@@ -1084,6 +1084,49 @@ img.wl-machine-buy__icon { width: 18px; height: 18px; vertical-align: -4px; }
 }
 .wl-search__log-row b { color: var(--wl-amber); font-size: 10px; }
 
+/* ══ 生存面板 —— v0.1 缺口 V1 ══════════════════════════════════
+ * 两条需求条 + 症状卡 + 解毒区。
+ * 颜色约定：够用=暗绿，偏低=琥珀，中毒=红。 */
+.wl-survival { margin-top: 8px; }
+.wl-survival__bars { margin-top: 8px; }
+.wl-survival__need { margin-top: 7px; }
+.wl-survival__need-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.wl-survival__need-label { font-size: 11px; color: #d5e2e9; }
+.wl-survival__need-value { font-size: 10px; color: var(--wl-muted); font-variant-numeric: tabular-nums; }
+.wl-survival__track {
+  margin-top: 3px; height: 8px; border: 1px solid var(--wl-rule); border-radius: 3px;
+  background: #0d1a26; overflow: hidden;
+}
+.wl-survival__fill { height: 100%; background: rgba(122, 176, 138, .45); border-right: 1px solid #7ab08a; transition: width .25s ease; }
+.wl-survival__fill--low { background: rgba(226, 96, 92, .32); border-right-color: #e2605c; }
+.wl-survival__need--low .wl-survival__need-value { color: #e2605c; }
+.wl-survival__need-meta { margin-top: 3px; font-size: 10px; line-height: 1.55; color: var(--wl-muted); }
+.wl-survival__imbalance { margin: 9px 0 0 !important; font-size: 11px; color: var(--wl-amber); }
+.wl-survival__imbalance--ok { color: var(--wl-muted); }
+.wl-survival__risk { margin: 6px 0 0 !important; font-size: 11px; color: #b9cbd8; font-variant-numeric: tabular-nums; }
+.wl-survival__status { margin: 8px 0 0 !important; font-size: 11px; color: var(--wl-muted); }
+.wl-survival__symptoms { margin-top: 8px; }
+.wl-survival__symptom {
+  margin-top: 6px; padding: 7px 9px;
+  border: 1px solid var(--wl-rule); border-radius: 5px; background: #132330;
+}
+/* 中毒不会自己好 —— 这张卡必须一直红着，玩家不能以为等两天就完了。 */
+.wl-survival__symptom--persistent { border-color: #6d3a3a; background: #1d1620; }
+.wl-survival__symptom-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.wl-survival__symptom-head b { font-size: 12px; color: var(--wl-accent); }
+.wl-survival__symptom-meta { font-size: 10px; color: var(--wl-muted); }
+.wl-survival__symptom-desc { margin: 3px 0 0 !important; font-size: 10px; line-height: 1.6; color: var(--wl-muted); }
+.wl-survival__symptom-effects { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 5px; }
+.wl-survival__effect {
+  padding: 2px 6px; border: 1px solid var(--wl-rule); border-radius: 3px;
+  font-size: 10px; color: var(--wl-amber); font-variant-numeric: tabular-nums;
+}
+.wl-survival__antidote { margin-top: 9px; padding: 7px 9px; border: 1px solid #6d3a3a; border-radius: 5px; background: #1d1620; }
+.wl-survival__antidote-title { font-size: 10px; color: #e2605c; letter-spacing: .06em; }
+.wl-survival__antidote-row { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 7px; }
+.wl-survival__antidote-empty { margin: 4px 0 0 !important; font-size: 10px; line-height: 1.6; color: var(--wl-muted); }
+.wl-survival__stamina { margin: 8px 0 0 !important; font-size: 11px; color: #b9cbd8; }
+
 /* ══ 黑市面板 —— v0.1 缺口 V4 ══════════════════════════════════
  * 挂在搜查压力面板下面 —— 两条线是同一件事的两面：
  * 搜查是「官方盯上你」，黑市是「你自己走进去」。

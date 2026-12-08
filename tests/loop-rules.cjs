@@ -317,17 +317,39 @@ function emptyGrid(live) {
 /* ══ 五、柜台上的货算「还有生意可做」 ═══════════════════════ */
 {
   let s = createSession(undefined, makeRnd(0x105));
-  let st = s.state();
+   let st = s.state();
   const npc = st.todayNPCs.find(n => n.offers && n.offers.length);
   s.callbacks.queue.cb.onActivate(npc.id);
   st = s.state();
-  const ids = Object.keys(st.grid.items);
-  s.callbacks.counter.onSlotDrop({itemId: ids[0], slotIdx: 0}, 0);
+  /* 【为什么不能直接拿 ids[0]】
+   * 开局仓库里第一件是矿泉水 —— 属于 water 品类。
+   * 生存层（v0.1 缺口 V1）每天结算会**取用**仓库里的一件 water，
+   * 于是「柜台上的货回到仓库」这一条就会被吃饭吃掉了：
+   * 货确实回来了，但又被取用掉，仓库里还是 0 件。
+   *
+   * 这一条守的是「柜台的货不许凭空消失」，
+   * 所以这里摆一件**不会被取用**的货（废铁，杂项），
+   * 让「仓库里有几件」这个数只可能由柜台归还决定。 */
+  const core = s.window.WastelandCore;
+  const probeItem = core.createItem('junk_metal', {quality: 3, genuine: true, origin: 'trade'});
+  for (let r = 0; r < st.grid.rows; r++) {
+    let placed = false;
+    for (let c = 0; c < st.grid.cols; c++) {
+      if (core.canPlace(st.grid, probeItem, c, r)) {
+        core.place(st.grid, probeItem, c, r); placed = true; break;
+      }
+    }
+    if (placed) break;
+  }
+  st = s.state();
+  const probeId = Object.keys(st.grid.items).find(id => st.grid.items[id].item.skuId === 'junk_metal');
+  assert.ok(probeId, 'the probe item must land in the warehouse');
+  s.callbacks.counter.onSlotDrop({itemId: probeId, slotIdx: 0}, 0);
   st = s.state();
   assert.equal(st.counterState.slots.filter(Boolean).length, 1, 'the item must be on the counter');
 
   /* 制造「槽位有货但 npcId 为空」的状态 */
-  s = rewrite(s, live => {
+   s = rewrite(s, live => {
     live.counterState.npcId = null;
     live.counterState.npc   = null;
     emptyGrid(live);
@@ -354,8 +376,27 @@ function emptyGrid(live) {
   const npc = st.todayNPCs.find(n => n.offers && n.offers.length);
   s.callbacks.queue.cb.onActivate(npc.id);
   st = s.state();
-  const ids = Object.keys(st.grid.items);
-  s.callbacks.counter.onSlotDrop({itemId: ids[0], slotIdx: 0}, 0);
+  /* 【为什么摆废铁而不是直接拿 ids[0]】
+   * ids[0] 通常是开局那瓶矿泉水 —— 属于 water 品类，
+   * 生存层每天结算会**取用**仓库里的一件 water。
+   * 于是「柜台上还有货 = 还有生意可做」这条会被吃饭干扰：
+   * 货从柜台回到仓库后又被取用，仓库空了，
+   * 判死的那条路就说不清是「柜台没货」还是「吃掉了」。 */
+  const core = s.window.WastelandCore;
+  const probeItem = core.createItem('junk_metal', {quality: 3, genuine: true, origin: 'trade'});
+  for (let r = 0; r < st.grid.rows; r++) {
+    let placed = false;
+    for (let c = 0; c < st.grid.cols; c++) {
+      if (core.canPlace(st.grid, probeItem, c, r)) {
+        core.place(st.grid, probeItem, c, r); placed = true; break;
+      }
+    }
+    if (placed) break;
+  }
+  st = s.state();
+  const probeId = Object.keys(st.grid.items).find(id => st.grid.items[id].item.skuId === 'junk_metal');
+  assert.ok(probeId, 'the probe item must land in the warehouse');
+  s.callbacks.counter.onSlotDrop({itemId: probeId, slotIdx: 0}, 0);
 
   /* 仓库清空、金币归零、今天没有别的访客 —— 只剩柜台上那件货 */
   s = rewrite(s, live => {

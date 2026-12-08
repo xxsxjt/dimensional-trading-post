@@ -234,12 +234,34 @@ function stock(st, core, specs) {
   return placed;
 }
 
+/* 仓库摆的货。
+ *
+ * 【为什么这里没有食物与水】
+ *   生存层（v0.1 缺口 V1）每天结算会从仓库里**取用**一件 food 与一件 water
+ *   —— 粮食本来就是拿来吃的，不是拿来卖的。
+ *   这个套件守的是「安保失窃的损失幅度」，
+ *   如果摆的是食物/水，它们会被生存层吃掉，
+ *   于是「仓库少了几件」这个断言就分不清是**失窃**还是**吃饭**了。
+ *   所以这里只用不会被取用的品类，
+ *   让「少一件」这个数只可能来自失窃。
+ *
+ * 【第一件是「受害者」】
+ *   失窃挑的是**最便宜的那件**（见 src/wasteland-shop.js 的 _settleFacilities），
+ *   而下面几条断言按「第一件」定位受害者。
+ *   所以第一件必须同时满足三条：
+ *     1. 最便宜（价格 ¤3，其余几件都更贵）；
+ *     2. 起点是 3 级 —— LV1 要打掉 2 级，
+ *        从 3 掉到 1 才有差别；从 1 起就夹住了，看不出等级差异；
+ *     3. 不属于会被生存层取用的品类。
+ *   废塑料（杂项、品质货、¤3）三条全中。
+ *   （原���这里摆的是水杯 —— 它属于 water 品类，会被生存层吃掉，
+ *     所以换成了同样形状的杂项货。） */
 const WAREHOUSE = [
-  { sku: 'water_cup',        quality: 1 },
-  { sku: 'iron_ingot_1kg',   quality: 3 },
-  { sku: 'canned_meat',      quality: 3 },
-  { sku: 'fuel_jerrycan_5l', quality: 5 },
-  { sku: 'circuit_board',    quality: 5 }
+  { sku: 'junk_plastic',    quality: 3 },
+  { sku: 'iron_ingot_1kg',  quality: 3 },
+  { sku: 'rivets_bag',      quality: 3 },
+  { sku: 'fuel_jerrycan_5l',quality: 5 },
+  { sku: 'circuit_board',   quality: 5 }
 ];
 
 /* 造一局：安保等级 lv、仓库摆好货。
@@ -453,7 +475,7 @@ test('D71 LV1 把品质/纯度打坏 2 级', function () {
   });
   const s2 = endDayWithTheft(s);
   const after = s2.state();
-  /* 被偷的是最便宜的那件：水杯（纯度货，puritySystem）。 */
+  /* 被偷的是最便宜的那件：废塑料（品质货，quality）。 */
   const victimId = beforeItems.map(function (e) { return e.id; })
     .filter(function (id) { return after.grid.items[id]; })[0];
   assert.ok(victimId, 'the victim must still be in the warehouse at LV1');

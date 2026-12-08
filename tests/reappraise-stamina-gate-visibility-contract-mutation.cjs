@@ -54,18 +54,28 @@ const MUTATIONS = [
     to: `      current: (state.playerSkill && state.playerSkill.health) || 0,`
   },
   {
-    /* 姿态函数不再返回恢复量 —— 界面无从知道每天恢复多少。 */
+    /* 姿态函数不再返回恢复量 —— 界面无从知道每天恢复多少。
+     *
+     * 锚点必须打在**真正决定有效恢复量的那一行**上。
+     * 以前这里写的是 `recover: STAMINA_RECOVER`，
+     * 但生存层（V1）落地后，`recover` 改由 _staminaRecoverAmount() 算出
+     * （症状与营养失衡都会压恢复量），基准常量则挪到了 baseRecover。
+     * 锚点还停在旧写法 → 脚本报 SKIP → **源码根本没被改**，
+     * 而 SKIP 被算成「漏网」—— 那一轮变异测试是假红。
+     * 现在改的是 _staminaRecoverAmount() 的返回 —— 改这里，
+     * 恢复量对界面来说真的变成 0。 */
     name: 'M4 姿态函数不再返回恢复量',
     file: SHOP,
-    from: `      recover: STAMINA_RECOVER`,
-    to: `      recover: 0`
+    from: `    return Math.max(0, Math.round(STAMINA_RECOVER * f));`,
+    to: `    return 0;`
   },
   {
-    /* 姿态函数不再返回上限。 */
+    /* 姿态函数不再返回上限。
+     * 同 M4：锚点打在 _staminaMax() 的返回上。 */
     name: 'M5 姿态函数不再返回上限',
     file: SHOP,
-    from: `      max: STAMINA_MAX,`,
-    to: `      max: 0,`
+    from: `    return Math.max(10, Math.round(STAMINA_MAX * f));`,
+    to: `    return 0;`
   },
   {
     /* 界面开始自己知道 shop 的常量名 —— 抄了一份口径。 */

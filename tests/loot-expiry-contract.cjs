@@ -152,6 +152,32 @@ function loadRealUI(core) {
     {filename: 'wasteland-ui.js'});
   return uiWindow.WastelandUI;
 }
+/* ── 保质期测试用的货 ──────────────────────────────────────────
+ *
+ * 【为什么不用面包】
+ *   生存层（v0.1 缺口 V1）每天结算会从仓库里**取用**一件 food 与一件 water。
+ *   面包属于 food —— 它会在结算当天被吃掉，
+ *   于是「仓库里那件货会不会过期」这件事根本没机会发生：
+ *   货先没了，测试看到的是「消失」而不是「过期」。
+ *
+ * 【为什么用电路板】
+ *   这件货同时躲开两条会把它弄没的管道：
+ *     ① 生存层的取用 —— 只吃 food / water，电路板是 tech，不在其中；
+ *     ② 夜间失窃 —— 挑的是**最便宜**的那件，
+ *        电路板 ¤65，比开局仓库里的任何一件都贵，
+ *        所以不会被偷走（这一套推进了 3 天，失窃照样可能触发）。
+ *   然后用 createItem 的 expiry 覆盖参数把保质期钉成原来那几个数
+ *   （5 天 / 365 天）。测的仍然是同一条管道、同样的天数。
+ *
+ * 【不要按 skuId 找货】
+ *   开局仓库里本来就有电路板，按 skuId 找会抓到那件**没有保质期**的。
+ *   这一套要按**实例 id** 定位。 */
+const EXPIRING_SKU = 'circuit_board';   /* tech，不被取用，也不会被偷 */
+function createExpiring(Core, expiryDays, quality) {
+  return Core.createItem(EXPIRING_SKU, {quality: quality == null ? 2 : quality,
+    expiry: expiryDays});
+}
+
 /* 往待领区塞一件货 */
 function putInLoot(s, skuId, mutate) {
   return rewrite(s, live => {
@@ -175,8 +201,8 @@ function advanceDays(s, n) {
 /* ══ 一、D22：待领区的货会过期 ═══════════════════════════ */
 {
   let s = prep(createSession(undefined, makeRnd(0xD22)));
-  s = putInLoot(s, 'bread_loaf');          /* expiryDays = 5 */
-  assert.equal(s.state().returnedLoot[0].expiry, 5, 'the bread starts with a 5-day shelf life');
+  s = putInLoot(s, EXPIRING_SKU, it => { it.expiry = 5; });   /* 5 天保质期 */
+  assert.equal(s.state().returnedLoot[0].expiry, 5, 'the item starts with a 5-day shelf life');
   s = advanceDays(s, 8);
   assert.equal(s.state().returnedLoot.length, 0,
     'a 5-day shelf life must run out inside the claim area, got: ' +
@@ -187,7 +213,7 @@ function advanceDays(s, n) {
 /* ══ 二、D22：保质期按天递减，不是冻结 ═══════════════════ */
 {
   let s = prep(createSession(undefined, makeRnd(0xD22b)));
-  s = putInLoot(s, 'painkiller');          /* expiryDays = 365 */
+  s = putInLoot(s, EXPIRING_SKU, it => { it.expiry = 365; });   /* 365 天保质期 */
   const start = s.state().returnedLoot[0].expiry;
   s = advanceDays(s, 10);
   const now = s.state().returnedLoot[0].expiry;
@@ -211,7 +237,7 @@ function advanceDays(s, n) {
 /* ══ 四、D23：临期告警进得了事件流 ═══════════════════════ */
 {
   let s = prep(createSession(undefined, makeRnd(0xD23)));
-  s = putInLoot(s, 'bread_loaf');
+  s = putInLoot(s, EXPIRING_SKU, it => { it.expiry = 5; });
   const texts = [];
   for (let d = 0; d < 5; d++) {
     s.endDay();
@@ -232,7 +258,7 @@ function advanceDays(s, n) {
   s = rewrite(s, live => {
     const Core = s.window.WastelandCore;
     const g = live.grid;
-    const b = Core.createItem('bread_loaf', {quality: 2});
+    const b = createExpiring(Core, 5, 2);
     for (let r = 0; r < g.rows; r++) for (let c = 0; c < g.cols; c++) {
       if (Core.canPlace(g, b, c, r)) { Core.place(g, b, c, r); return; }
     }
@@ -253,23 +279,31 @@ function advanceDays(s, n) {
   /* 同一款面包，一件放仓库、一件放待领区，跑同样天数。
      两边的 expiry 递减必须一模一样 —— 待领区不能是特例。 */
   let s = prep(createSession(undefined, makeRnd(0xD22d)));
+  /* id 要在 rewrite 之外抓住 —— getState() 不保证把临时字段原样吐回来。 */
+  const ids = {};
   s = rewrite(s, live => {
     const Core = s.window.WastelandCore;
     const g = live.grid;
-    const inGrid = Core.createItem('bread_loaf', {quality: 2});
+    const inGrid = createExpiring(Core, 5, 2);
+    /* 按实例 id 找，不要按 skuId 找 ——
+     * 开局仓库里本来就有电路板，按 skuId 找会抓到那件**没有保质期**的，
+     * 于是「两件货起点保质期相同」这条就变成 null !== 5 了。 */
+    ids.inGrid = inGrid.id;
     for (let r = 0; r < g.rows; r++) for (let c = 0; c < g.cols; c++) {
       if (Core.canPlace(g, inGrid, c, r)) { Core.place(g, inGrid, c, r); break; }
     }
-    const inLoot = Core.createItem('bread_loaf', {quality: 2});
+    const inLoot = createExpiring(Core, 5, 2);
+    ids.inLoot = inLoot.id;
     inLoot.origin = 'salvage';
     live.returnedLoot = [inLoot];
   });
-  const startGrid = Object.values(s.state().grid.items).filter(e => e.item.skuId === 'bread_loaf')[0].item.expiry;
-  const startLoot = s.state().returnedLoot[0].expiry;
+  const startGrid = s.state().grid.items[ids.inGrid].item.expiry;
+  const startLoot = s.state().returnedLoot.filter(i => i.id === ids.inLoot)[0].expiry;
   assert.equal(startGrid, startLoot, 'both copies start with the same shelf life');
   s = advanceDays(s, 3);
-  const g = Object.values(s.state().grid.items || {}).map(e => e.item).filter(i => i && i.skuId === 'bread_loaf')[0];
-  const l = (s.state().returnedLoot || []).filter(i => i && i.skuId === 'bread_loaf')[0];
+  const gItem = s.state().grid.items[ids.inGrid];
+  const l = (s.state().returnedLoot || []).filter(i => i.id === ids.inLoot)[0];
+  const g = gItem && gItem.item;
   assert.ok(g && l, 'both copies must still be there after 3 days');
   assert.equal(g.expiry, l.expiry,
     'the warehouse and the claim area must settle identically, grid=' + g.expiry + ' loot=' + l.expiry);
@@ -292,7 +326,7 @@ function advanceDays(s, n) {
       g.cells[i] = it.id;
       g.items[it.id] = {item: it, x: i % g.cols, y: Math.floor(i / g.cols)};
     }
-    const b = Core.createItem('bread_loaf', {quality: 2});
+    const b = createExpiring(Core, 5, 2);
     b.origin = 'salvage';
     live.returnedLoot = [b];
   });
@@ -332,7 +366,7 @@ function advanceDays(s, n) {
   let s = prep(createSession(undefined, makeRnd(0xD22c7)));
   s = rewrite(s, live => {
     const Core = s.window.WastelandCore;
-    const b = Core.createItem('bread_loaf', {quality: 2});
+    const b = createExpiring(Core, 5, 2);
     b.origin = 'salvage';
     const w = Core.createItem('whisky_700', {quality: 3});
     w.origin = 'salvage';

@@ -242,12 +242,41 @@ function scenarioRefused(seed) {
     live.auction.currentBid = 80;
     live.auction.round = 4; live.auction.maxRounds = 5;
   });
-  /* 把仓库塞满 —— 每格都要新实例，同一个实例只能放一次。 */
+  /* 把仓库塞满 —— 每格都要新实例，同一个实例只能放一次。
+   *
+   * 【为什么先把吃的喝的清掉】
+   *   生存层（v0.1 缺口 V1）每天结算会从仓库里**取用**一件 food 与一件 water。
+   *   开局仓库里就有矿泉水和罐头 —— 它们会被吃掉，
+   *   于是结算时腾出一格，拍卖的货就**放得下**了，
+   *   快照于是说 playerWon=true。
+   *   这一条守的是「仓库满时拒绝交货」，
+   *   所以必须保证结算那一刻仓库真的是**一格不空**，
+   *   而且不会因为吃饭而腾出格子。 */
   const live = s2.state();
+  const keep = [];
+  Object.keys(live.grid.items || {}).forEach(function (id) {
+    const it = live.grid.items[id].item;
+    if (it && (it.category === 'food' || it.category === 'water')) {
+      core.remove(live.grid, id);
+    } else {
+      keep.push(id);
+    }
+  });
   for (let row = 0; row < live.grid.rows; row++) {
     for (let col = 0; col < live.grid.cols; col++) {
       const filler = core.createItem('map_fragment', {quality:2, origin:'trade'});
       if (core.canPlace(live.grid, filler, col, row)) core.place(live.grid, filler, col, row);
+    }
+  }
+  /* 一格都不能空 —— 否则「仓库放不下」这个前提就不成立。 */
+  for (let i = 0; i < live.grid.cells.length; i++) {
+    if (live.grid.cells[i] == null) {
+      const filler = core.createItem('map_fragment', {quality:2, origin:'trade'});
+      const c = i % live.grid.cols, r = Math.floor(i / live.grid.cols);
+      if (!core.canPlace(live.grid, filler, c, r)) {
+        throw new Error('the warehouse could not be filled at cell ' + i);
+      }
+      core.place(live.grid, filler, c, r);
     }
   }
   s2.values.set(SAVE_KEY, JSON.stringify(live));
