@@ -6,6 +6,5 @@
     "request": 10000
   },
   "subpackages": [],
-  "permission": {},
-  "workers": ""
+  "permission": {}
 }

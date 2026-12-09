@@ -159,7 +159,8 @@
     "test:minigame:shim": "node tests/minigame-domshim-contract.cjs",
     "test:minigame:layout": "node tests/minigame-layout-contract.cjs",
     "test:minigame:loop": "node tests/minigame-core-loop-contract.cjs",
-    "test:minigame": "node tests/minigame-domshim-contract.cjs && node tests/minigame-layout-contract.cjs && node tests/minigame-core-loop-contract.cjs",
+    "test:minigame:wx": "node tests/minigame-wx-runtime-contract.cjs",
+    "test:minigame": "node tests/minigame-domshim-contract.cjs && node tests/minigame-layout-contract.cjs && node tests/minigame-core-loop-contract.cjs && node tests/minigame-wx-runtime-contract.cjs",
     "minigame:assets": "node tools/minigame/assets-pipeline.mjs",
     "minigame:build": "node minigame/build.mjs"
   },

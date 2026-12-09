@@ -85,6 +85,9 @@ function makeGame(seed) {
     process: { env: {} },
     /* 只装载不自动启动 —— 否则帧循环会一直跑，测试永远不退出 */
     __MINIGAME_NO_AUTOBOOT: true,
+    /* 逻辑层装载器：真机用 logic-wx.js（普通 require），
+     * 测试用 logic-node.js（vm 沙箱，每个实例独立不串档）。 */
+    __MINIGAME_LOGIC_LOADER__: require(path.join(MG_DIR, 'logic-node.js')),
     /* game.js 用 __dirname 找仓库根 —— vm 里要补上 */
     __dirname: MG_DIR,
     __filename: gameModulePath

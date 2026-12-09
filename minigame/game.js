@@ -25,37 +25,23 @@ var ShimDocument = require('./domshim.js').ShimDocument;
 
 /* ══ 3. 逻辑层 ═══════════════════════════════════════════════ */
 
-/* 逻辑层是**脚本**（IIFE，挂到 root 上），不是模块。
- * 这里用 vm 把它们跑在一个受控的全局里。 */
-var fs = require('node:fs');
-var path = require('node:path');
-var vm = require('node:vm');
-
-var ROOT = path.join(__dirname, '..');
-
-function loadLogic(document, storage) {
-  var win = {
-    document: document,
-    localStorage: {
-      getItem: function (k) { return storage.getItem(k); },
-      setItem: function (k, v) { storage.setItem(k, v); },
-      removeItem: function (k) { storage.removeItem(k); }
-    }
-  };
-  var context = vm.createContext({
-    window: win,
-    document: document,
-    console: console,
-    Math: Math, Date: Date, JSON: JSON, Object: Object, Array: Array,
-    String: String, Number: Number, Boolean: Boolean,
-    parseInt: parseInt, parseFloat: parseFloat, isNaN: isNaN
-  });
-  ['wasteland-core', 'wasteland-npc', 'wasteland-shop'].forEach(function (f) {
-    var code = fs.readFileSync(path.join(ROOT, 'src', f + '.js'), 'utf8');
-    vm.runInContext(code, context, { filename: f + '.js' });
-  });
-  return win;
-}
+/* 逻辑层是**脚本**（IIFE，挂到 window 上），不是模块。
+ *
+ * 【双装载器】
+ *   真机：logic-wx.js —— 普通 require，无 Node 依赖。
+ *   测试：logic-node.js —— vm 沙箱，每个实例独立不串档。
+ *
+ * 【为什么不能在这里直接 require src/ 下的三个文件】
+ *   1. shop.js 结尾是 `}(window));` —— 小游戏运行时没有 window，
+ *      必须先在全局上造一个（logic-wx.js 负责）。
+ *   2. 测试要多个干净实例 —— 沙箱隔离（logic-node.js 负责）。
+ *
+ * 装载器通过全局 __MINIGAME_LOGIC_LOADER__ 注入，
+ * 缺省就是 logic-wx.js（真机路径）。 */
+var defaultLoader = require('./logic-wx.js');
+var logicLoader = (typeof __MINIGAME_LOGIC_LOADER__ !== 'undefined' && __MINIGAME_LOGIC_LOADER__)
+  ? __MINIGAME_LOGIC_LOADER__
+  : defaultLoader;
 
 /* ══ 4. canvas UI 层 ════════════════════════════════════════ */
 
@@ -123,7 +109,7 @@ function Game(canvas) {
   /* 每个实例一份存储 —— 不能用模块级单例（require 缓存会让所有实例串档）。 */
   this.storage = makeStorage(wxApi) || Storage;
 
-  this.win = loadLogic(this.doc, this.storage);
+  this.win = logicLoader.load(this.doc, this.storage);
   this.uiData = {};
   this.win.WastelandUI = makeUi(this.doc, this);
 
@@ -230,6 +216,14 @@ Game.prototype.tick = function () {
   this.frame++;
   this.handleTouch();
   this.draw();
+};
+
+/* 切回前台时重画一帧。
+ *
+ * 小游戏切后台再回来时 canvas 会被重建、内容可能丢失，
+ * 所以这里补画一帧 —— 不用重启整个游戏（那会丢存档状态）。 */
+Game.prototype.redraw = function () {
+  try { this.draw(); } catch (e) { console.error('[minigame] 重画失败：' + e.message); }
 };
 
 /* ══ 触摸 ═══════════════════════════════════════════════════ */
@@ -359,13 +353,54 @@ function boot() {
  *
  * 测试用 vm 装载本文件时，会设 __MINIGAME_NO_AUTOBOOT = true，
  * 这样它就能自己造实例、自己控制帧循环。
- * 真机和小游戏运行时没有这个标记，照常自动启动。 */
-if (typeof __MINIGAME_NO_AUTOBOOT === 'undefined') {
-  if (typeof wx !== 'undefined' && wx.onShow) {
-    wx.onShow(boot);
-  } else {
-    boot();
+ * 真机和小游戏运行时没有这个标记，照常自动启动。
+ *
+ * 【踩过的坑: 不能只靠 wx.onShow 来启动】
+ *   早先这里只注册 `wx.onShow(boot)` —— 在开发者工具里**永远不启动**。
+ *
+ *   原因: 小游戏运行时的 onShow 是「**从后台切回前台**」时触发的。
+ *   而模块加载时游戏**已经可见**了 —— 那一刻没有 onShow 事件。
+ *   于是 boot 永远不跑, 画面停在欢迎页, 一片空白。
+ *   （实测: GameGlobal.__minigame 是 undefined，但 wx.createCanvas() 正常。）
+ *
+ *   修法: 两路都上。
+ *     · 立刻 boot()  —— 保证「打开就能看」。
+ *     · 再挂 wx.onShow —— 处理「切后台再回来」，那时 canvas 要重建。
+ *   两条路都要幂等: 已经启动过就不重复启动。 */
+var booted = false;
+
+function boot() {
+  if (booted) return;
+  booted = true;
+  var canvas = wxApi && wxApi.createCanvas ? wxApi.createCanvas() : null;
+  if (!canvas) {
+    console.error('[minigame] 没有 canvas，无法启动');
+    booted = false;
+    return;
   }
+  var game = new Game(canvas);
+  game.start();
+  if (typeof globalThis !== 'undefined') globalThis.__minigame = game;
+  if (typeof console !== 'undefined' && console.log) {
+    console.log('[minigame] 已启动 · 第 ' + (game.state ? game.state.day : '?') + ' 天');
+  }
+}
+
+if (typeof __MINIGAME_NO_AUTOBOOT === 'undefined') {
+  /* 立刻启动 —— 见上面的说明。 */
+  boot();
+  /* 再挂 onShow：切后台回来时 canvas 会重建，要重新画。 */
+  if (typeof wx !== 'undefined' && wx.onShow) {
+    wx.onShow(function () {
+      var g = typeof globalThis !== 'undefined' ? globalThis.__minigame : null;
+      if (g && typeof g.redraw === 'function') g.redraw();
+    });
+  }
+}
+
+/* 临时探针钩子：让外部能把探针模块塞进来跑。 */
+if (typeof __MINIGAME_PROBE__ !== 'undefined' && __MINIGAME_PROBE__) {
+  try { require(__MINIGAME_PROBE__); } catch (e) { console.error('[probe-hook] ' + e.message); }
 }
 
 module.exports = { Game: Game, boot: boot };

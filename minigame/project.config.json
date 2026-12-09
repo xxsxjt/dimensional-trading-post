@@ -2,7 +2,7 @@
   "description": "界门交易 · 微信小游戏版（core-loop 批次）",
   "compileType": "game",
   "libVersion": "3.5.5",
-  "appid": "touristappid",
+  "appid": "wx8ddfd7df8a1f2cc6",
   "projectname": "dimensional-trading-post-minigame",
   "setting": {
     "es6": true,
