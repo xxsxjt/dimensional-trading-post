@@ -245,7 +245,12 @@ console.log('\n[9] 连续结算');
   ok(!threw, '9.1 连结算三天不崩' + (threw ? '：' + threw.message : ''));
   const st = game.win.WastelandShop.getState();
   ok(st.day === 4, '9.2 三天后是第 4 天（实际 ' + st.day + '）');
-}
+  /* 结算屏的「回去」按钮不能再推一天 —— 只负责展示。 */
+  let threw2 = null;
+  try { game.screens.dayend.onNext(); } catch (e) { threw2 = e; }
+  ok(!threw2 && game.screen === 'grid', '9.3 结算屏回去按钮进入仓库屏（实际 ' + game.screen + '）');
+  ok(game.win.WastelandShop.getState().day === 4,
+    '9.4 回去按钮没有多推一天（实际 ' + game.win.WastelandShop.getState().day + '）');}
 
 /* ══ 10. 主菜单按钮真的接上了 ═══════════════════════════════ */
 

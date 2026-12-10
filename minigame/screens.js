@@ -418,8 +418,18 @@ TopBar.prototype.build = function () {
 TopBar.prototype.refresh = function () {
   var st = this.game.state;
   if (!st) return;
-  this.left.textContent = '第 ' + st.day + ' 天';
-  this.right.textContent = '¤ ' + (st.gold || 0);
+  this.left.textContent = '第 ' + st.day + ' 天' +
+    (st.week ? ' · 第 ' + st.week + ' 周' : '');
+  /* 余额标出冻结款（对齐浏览器版）：出价领先期间那笔钱不能再花，
+   * 只显示全额会让玩家高估可用资金。
+   * 冻结额的口径和 shop 内部一致：只有玩家领先且拍卖未结束时才算。 */
+  var auc = st.auction;
+  var escrow = (auc && !auc.done && auc.currentLeader === 'player')
+    ? Math.max(0, Number(auc.currentBid) || 0) : 0;
+  var gold = st.gold || 0;
+  this.right.textContent = escrow > 0
+    ? '¤ ' + (gold - escrow).toLocaleString() + '（¤' + escrow.toLocaleString() + ' 冻结）'
+    : '¤ ' + gold.toLocaleString();
 };
 
 /* ══ 结算 ═══════════════════════════════════════════════════ */
@@ -447,11 +457,12 @@ DayEndScreen.prototype.build = function () {
   this.log = log;
 
   var next = doc.createElement('button');
-  next.textContent = '开始第 ' + ((this.game.state ? this.game.state.day : 1) + 1) + ' 天';
+  next.textContent = '回到仓库';
   next.style.cssText = 'display:block;width:100%;height:50px;font-size:16px;font-weight:bold;' +
     'color:#0b1420;background:#79e7ee;border-radius:12px;text-align:center';
   next.addEventListener('click', function () { self.onNext(); });
   root.appendChild(next);
+  this.nextBtn = next;
 
   return root;
 };
@@ -460,6 +471,10 @@ DayEndScreen.prototype.refresh = function () {
   var doc = this.doc;
   var log = this.log;
   log.innerHTML = '';
+  /* 第几天要在这里写：build 时 endDay 已经推进过，按 build 时的值拼
+   * 「开始第 N+1 天」会多算一天。 */
+  var st = this.game.state;
+  if (this.nextBtn && st) this.nextBtn.textContent = '回到仓库（现在是第 ' + st.day + ' 天）';
   var entry = this.game.uiData.renderEventLog;
   var events = (entry && entry.data && entry.data.events) || [];
   if (!events.length) {
@@ -478,7 +493,9 @@ DayEndScreen.prototype.refresh = function () {
 };
 
 DayEndScreen.prototype.onNext = function () {
-  this.game.goScreen('shop');
+  /* 对齐浏览器版：结算屏只是「看今天」，确认后回到主界面，
+   * 而不是再触发一次 endDay（那会凭空多推一天）。 */
+  this.game.goScreen('grid');
 };
 
 module.exports = {

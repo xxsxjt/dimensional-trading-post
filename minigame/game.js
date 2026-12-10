@@ -338,17 +338,6 @@ Game.prototype.say = function (msg, ms) {
 
 /* ══ 启动 ═══════════════════════════════════════════════════ */
 
-function boot() {
-  var canvas = wxApi && wxApi.createCanvas ? wxApi.createCanvas() : null;
-  if (!canvas) {
-    console.error('[minigame] 没有 canvas，无法启动');
-    return;
-  }
-  var game = new Game(canvas);
-  game.start();
-  if (typeof globalThis !== 'undefined') globalThis.__minigame = game;
-}
-
 /* 自动启动 —— 但测试要能只「装载」不「跑」。
  *
  * 测试用 vm 装载本文件时，会设 __MINIGAME_NO_AUTOBOOT = true，
