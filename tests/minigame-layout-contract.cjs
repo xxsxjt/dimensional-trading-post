@@ -241,4 +241,42 @@ console.log('\n【10】真实场景');
   ok(cells[10].rect.y > cells[0].rect.y, '10.3 第十一格在下一行');
 }
 
+/* ── 11. text-align 要真的生效（按钮上的居中） ─────────────── */
+
+console.log('\n【11】文字对齐');
+{
+  const doc = new shim.ShimDocument();
+  const root = doc.createElement('div');
+  root.style.cssText = 'display:block;padding:0;width:200px';
+  const label = doc.createElement('div');
+  label.textContent = '成交';
+  label.style.cssText = 'text-align:center;font-size:13px';
+  root.appendChild(label);
+
+  const ctx = fakeCtx();
+  const drawn = [];
+  ctx.fillText = (t, x) => drawn.push({ t: t, x: x });
+  const eng = new canvas.LayoutEngine(ctx, { width: 375, height: 667 });
+  eng.layout(root, 0, 0, 375, 667);
+  const painter = new canvas.Painter(ctx, null);
+  painter.paint(root, 0, 0);
+
+  ok(drawn.length === 1, '11.1 画了一行字');
+  ok(drawn[0].x > 0, '11.2 居中时不是从左边开始（x=' + drawn[0].x + '）');
+}
+
+/* ── 12. grid 列数和声明一致（不许被压成 5 列） ───────────── */
+
+console.log('\n【12】grid 列数');
+{
+  const doc = new shim.ShimDocument();
+  const root = doc.createElement('div');
+  root.style.cssText = 'display:grid;--wl-cols:10;padding:0';
+  for (let i = 0; i < 100; i++) root.appendChild(doc.createElement('div'));
+  const eng = new canvas.LayoutEngine(fakeCtx(), { width: 375, height: 667 });
+  eng.layout(root, 0, 0, 375, 667);
+  ok(Math.abs(root.children[0].rect.width - 37.5) < 0.01, '12.1 十列每格 37.5 宽');
+  ok(root.children[9].rect.y === root.children[0].rect.y, '12.2 第一行十格同一行');  ok(root.children[10].rect.y > root.children[0].rect.y, '12.3 第十一格换行');
+}
+
 console.log(`\ncanvas 布局契约：${passed} 项通过`);

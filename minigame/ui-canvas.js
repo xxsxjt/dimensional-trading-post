@@ -215,7 +215,9 @@ LayoutEngine.prototype.gridCols = function (node) {
     var n = parseInt(String(raw), 10);
     if (n > 0) return n;
   }
-  /* 从子节点的 grid-column 推断 */
+  /* 从子节点的 grid-column 推断。
+   * 裸数字（grid-column: 3）和区间写法（grid-column: 3 / span 2）都认，
+   * 取起始列的最大值。 */
   var cols = 1;
   for (var i = 0; i < node.children.length; i++) {
     var cm = /grid-column:\s*(\d+)/.exec(this.styleOf(node.children[i])['grid-column'] || '');
@@ -325,6 +327,10 @@ LayoutEngine.prototype.layout = function (node, x, y, width, height) {
       }
     }
   } else if (disp === 'grid') {
+    /* 列数由 gridCols 定（--wl-cols 或 grid-column 推断）。
+     * 仓库格子是 10 列，屏幕只有 5 列宽时它照样是 10 列 ——
+     * 每一格窄一点，但不能把 10 列挤成 5 列，
+     * 不然格位坐标（x,y）和画出来的位置就对不上了。 */
     var cols = Math.max(1, this.gridCols(node));
     var cw2 = innerW / cols;
     /* 行高：同一行里最高的那个格子决定。
@@ -423,8 +429,15 @@ Painter.prototype.paint = function (node, offsetX, offsetY) {
       } else cur = test;
     }
     if (cur && lines.length < 7) lines.push(cur);
+    /* text-align：按钮上写着 text-align:center，不认就永远靠左。 */
+    var align = (s['text-align'] || 'left').toLowerCase();
     for (var li = 0; li < lines.length; li++) {
-      ctx.fillText(lines[li], x, y + li * lh);
+      var lx = x;
+      if (align === 'center' || align === 'right' || align === 'end') {
+        var lw = ctx.measureText(lines[li]).width;
+        lx = align === 'center' ? x + (maxW - lw) / 2 : x + maxW - lw;
+      }
+      ctx.fillText(lines[li], lx, y + li * lh);
     }
     ctx.restore();
     node.textHeight = lines.length * lh;

@@ -163,8 +163,10 @@ GridScreen.prototype.refresh = function () {
   var grid = this.grid;
   grid.innerHTML = '';
   var cols = data.cols || 10;
-  grid.style.cssText = 'display:grid;--wl-cols:' + Math.min(cols, 5) + ';padding:0';
+  var rows = data.rows || 8;
+  grid.style.cssText = 'display:grid;--wl-cols:' + cols + ';padding:0';
 
+  /* 占用表：一件 w×h 的货占多格，只有左上角那格画内容。 */
   var occupied = {};
   (data.cells || []).forEach(function (item) {
     for (var y = 0; y < (item.h || 1); y++) {
@@ -174,20 +176,23 @@ GridScreen.prototype.refresh = function () {
     }
   });
 
-  var rows = Math.max(8, Math.ceil((data.cells || []).length / Math.max(1, Math.min(cols, 5))) + 2);
   for (var r = 0; r < rows; r++) {
-    for (var c = 0; c < Math.min(cols, 5); c++) {
+    for (var c = 0; c < cols; c++) {
       var item = occupied[c + ',' + r];
       var cell = doc.createElement('div');
-      cell.style.cssText = 'min-height:56px;border:1px solid #1a2f3d;padding:3px';
+      cell.style.cssText = 'min-height:34px;border:1px solid #1a2f3d;padding:1px;overflow:hidden';
+      /* 每个格位都要是真节点 —— 以前多格货在非原点直接 continue，
+       * grid 的子节点数就和 rows×cols 对不上，后面所有格子整体错位。 */
       if (item) {
-        if (item.x !== c || item.y !== r) continue;
-        cell.style.border = '1px solid #79e7ee';
-        cell.style.background = '#12293a';
-        var nm = doc.createElement('div');
-        nm.textContent = (item.icon || '📦') + ' ' + (item.name || '货物');
-        nm.style.cssText = 'font-size:10px;color:#e6eef5';
-        cell.appendChild(nm);
+        var isOrigin = item.x === c && item.y === r;
+        cell.style.border = '1px solid ' + (item.contraband ? '#ff7e8e' : '#79e7ee');
+        cell.style.background = item.contraband ? '#2a1620' : '#12293a';
+        if (isOrigin) {
+          var nm = doc.createElement('div');
+          nm.textContent = (item.icon || '📦') + (item.contraband ? ' ⚠' : '');
+          nm.style.cssText = 'font-size:11px;color:#e6eef5;text-align:center';
+          cell.appendChild(nm);
+        }
         (function (captured, target) {
           target.addEventListener('click', function () { self.onSelect(captured.id); });
         })(item, cell);
