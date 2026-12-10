@@ -398,9 +398,4 @@ if (typeof __MINIGAME_NO_AUTOBOOT === 'undefined') {
   }
 }
 
-/* 临时探针钩子：让外部能把探针模块塞进来跑。 */
-if (typeof __MINIGAME_PROBE__ !== 'undefined' && __MINIGAME_PROBE__) {
-  try { require(__MINIGAME_PROBE__); } catch (e) { console.error('[probe-hook] ' + e.message); }
-}
-
 module.exports = { Game: Game, boot: boot };

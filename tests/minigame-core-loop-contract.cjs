@@ -247,4 +247,37 @@ console.log('\n[9] 连续结算');
   ok(st.day === 4, '9.2 三天后是第 4 天（实际 ' + st.day + '）');
 }
 
+/* ══ 10. 主菜单按钮真的接上了 ═══════════════════════════════ */
+
+console.log('\n[10] 主菜单按钮');
+{
+  const env = makeGame(12345);
+  const game = new env.game(env.canvas);
+  ok(typeof game.screens.menu.onNewGame === 'function', '10.1 开新店有处理函数');
+  ok(typeof game.screens.menu.onContinue === 'function', '10.2 继续营业有处理函数');
+
+  /* 先造一个存档，再点「开新店」—— 存档必须被清掉，且进入仓库屏。 */
+  const endBtn = game.doc.getElementById('wl-end-day-btn');
+  ok(endBtn && typeof endBtn.onclick === 'function', '10.3 能先推进一天造出存档');
+  endBtn.onclick();
+  ok(!!env.storage.getItem('xxsxWastelandShopV1'), '10.4 存档已写入');
+
+  let threw = null;
+  try { game.screens.menu.onNewGame(); } catch (e) { threw = e; }
+  ok(!threw && !game.fatal, '10.5 点开新店不报错' + (threw ? '：' + threw.message : (game.fatal ? '：' + game.fatal : '')));
+  ok(game.screen === 'grid', '10.6 开新店后进入仓库屏（实际 ' + game.screen + '）');
+  /* 进屏后 shop 会立刻再存一次档 —— 所以不能断言「键不存在」，
+   * 要断言「存档已经回到第 1 天」，也就是旧进度确实被清掉了。 */
+  const freshRaw = env.storage.getItem('xxsxWastelandShopV1');
+  const fresh = freshRaw ? JSON.parse(freshRaw) : null;
+  ok(fresh && fresh.day === 1, '10.7 开新店后存档回到第 1 天（实际 ' + (fresh && fresh.day) + '）');
+
+  /* 继续营业：有存档时点继续，也应该进仓库屏。 */
+  game.goScreen('menu');
+  let threw2 = null;
+  try { game.screens.menu.onContinue(); } catch (e) { threw2 = e; }
+  ok(!threw2, '10.8 点继续营业不报错' + (threw2 ? '：' + threw2.message : ''));
+  ok(game.screen === 'grid', '10.9 继续营业后进入仓库屏（实际 ' + game.screen + '）');
+}
+
 console.log('\n小游戏核心循环契约：' + passed + ' 项通过');

@@ -100,6 +100,21 @@ MenuScreen.prototype.refresh = function () {
   }
 };
 
+/* 开新店：清掉存档、重新进游戏拿到初始状态，再进仓库屏。
+ * 和浏览器版 startGame(true) 同义：先 removeItem，再 enter。 */
+MenuScreen.prototype.onNewGame = function () {
+  var shop = this.game.win.WastelandShop;
+  try { shop.restart(); } catch (e) {}
+  this.game._mount();
+  if (this.game.fatal) return;
+  this.game.goScreen('grid');
+};
+
+/* 继续营业：存档已在 enter() 时载入，直接进仓库屏。 */
+MenuScreen.prototype.onContinue = function () {
+  this.game.goScreen('grid');
+};
+
 /* ══ 仓库 ═══════════════════════════════════════════════════ */
 
 function GridScreen(game) {
